@@ -48,6 +48,7 @@ int main(int argc, char **argv) {
   vrc::registerFoldONNXRepeatedMatMulOperandPass();
   vrc::registerMergeONNXSiblingMatMulNBitsPass();
   vrc::registerExternalizeONNXGraphConstantsPass();
+  vrc::registerDeduplicateONNXStaticTensorsPass();
   vrc::registerLowerONNXToUdonHostPass();
   vrc::registerValidateONNXHostGraphPass();
   vrc::registerPlanONNXHostGraphPass();

@@ -258,6 +258,7 @@ repo-private udoncl-onnx-frontend
   udoncl-merge-onnx-sibling-matmulnbits
   udoncl-externalize-onnx-initializers
   udoncl-externalize-onnx-graph-constants
+  udoncl-deduplicate-onnx-static-tensors
   udoncl-lower-onnx-to-host
   udoncl-validate-onnx-host-graph
   udoncl-plan-onnx-host-graph

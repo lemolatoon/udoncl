@@ -2,6 +2,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
@@ -28,7 +29,9 @@ StringRef dataTypeName(Type element) {
   return {};
 }
 
-SmallVector<char> tensorBytes(DenseElementsAttr value) {
+} // namespace
+
+SmallVector<char> staticTensorBytes(DenseElementsAttr value) {
   auto type = cast<ShapedType>(value.getType());
   Type element = type.getElementType();
   size_t elementBytes = element.getIntOrFloatBitWidth() / 8;
@@ -47,7 +50,12 @@ SmallVector<char> tensorBytes(DenseElementsAttr value) {
           static_cast<char>(splat.extractBitsAsZExtValue(8, byte * 8)));
   return result;
 }
-} // namespace
+
+std::string staticTensorPayloadPath(StringRef directory, int64_t id) {
+  llvm::SmallString<256> path(directory);
+  llvm::sys::path::append(path, "tensor_" + std::to_string(id) + ".bytes");
+  return path.str().str();
+}
 
 bool isStaticTensorRepresentable(DenseElementsAttr value) {
   auto type =
@@ -66,7 +74,7 @@ replaceWithStaticTensor(ModuleOp module, Operation *operation,
     return failure();
   }
   auto type = cast<RankedTensorType>(value.getType());
-  SmallVector<char> bytes = tensorBytes(value);
+  SmallVector<char> bytes = staticTensorBytes(value);
 
   std::string symbol = ("__udoncl_static_tensor_" + Twine(id)).str();
   while (module.lookupSymbol(symbol))
@@ -83,8 +91,7 @@ replaceWithStaticTensor(ModuleOp module, Operation *operation,
     stride *= type.getDimSize(dimension);
   }
   if (!directory.empty()) {
-    llvm::SmallString<256> path(directory);
-    llvm::sys::path::append(path, "tensor_" + std::to_string(id) + ".bytes");
+    std::string path = staticTensorPayloadPath(directory, id);
     std::error_code error;
     llvm::raw_fd_ostream stream(path, error, llvm::sys::fs::OF_None);
     if (error) {

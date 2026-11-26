@@ -82,6 +82,31 @@ def ExternalizeONNXGraphConstantsPass : Pass<"udoncl-externalize-onnx-graph-cons
            /*default=*/"", "Directory receiving external static tensor payloads">
   ];
 }
+def DeduplicateONNXStaticTensorsPass : Pass<"udoncl-deduplicate-onnx-static-tensors", "mlir::ModuleOp"> {
+  let summary = "Share one immutable static tensor resource between byte-identical payloads";
+  let description = [{
+    Runs after udoncl-externalize-onnx-graph-constants, once every
+    initializer and graph constant is a record of udoncl.static_tensors.
+    Records with the same layout, byte length and SHA-256 are candidates; a
+    candidate joins an earlier record only when their payloads (inline data,
+    or `tensor_<id>.bytes` in the static data directory) compare equal byte
+    for byte.
+
+    A static tensor resource is its row-major payload read as little-endian
+    words, and its Device texture depends on the byte length alone, so the
+    bytes decide what a resource holds, not the element type or shape. Each
+    declaration therefore keeps its own type (and inline value); only its
+    resource id moves to the shared record. The duplicate records and their
+    payload files are removed, and the remaining resources are renumbered
+    contiguously from zero in their original order, because the Unity static
+    tensor table is indexed by id. A module without duplicates is unchanged.
+  }];
+  let dependentDialects = ["mlir::func::FuncDialect"];
+  let options = [
+    Option<"staticDataDirectory", "static-data-directory", "std::string",
+           /*default=*/"", "Directory holding external static tensor payloads">
+  ];
+}
 def BoundONNXShapeOperandsPass : Pass<"udoncl-bound-onnx-shape-operands", "mlir::ModuleOp"> {
   let summary = "Rewrite shape operands that depend on bounded ONNX dimensions into extent-free forms";
   let description = [{

@@ -68,6 +68,10 @@ def canonicalize(
                 f'static-data-directory={temporary_static_data}',
                 '--udoncl-externalize-onnx-graph-constants=' +
                 f'static-data-directory={temporary_static_data}',
+                # Byte-identical payloads (a tied embedding and output
+                # projection) are stored once.
+                '--udoncl-deduplicate-onnx-static-tensors=' +
+                f'static-data-directory={temporary_static_data}',
                 '--udoncl-lower-onnx-to-host',
                 '--udoncl-validate-onnx-host-graph',
                 '--udoncl-plan-onnx-host-graph',

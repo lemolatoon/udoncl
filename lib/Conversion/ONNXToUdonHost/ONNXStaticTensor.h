@@ -5,6 +5,8 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LLVM.h"
 
+#include <string>
+
 namespace vrc {
 /// Module attribute listing every immutable static tensor record.
 inline constexpr llvm::StringLiteral onnxStaticTensorsAttr =
@@ -17,6 +19,13 @@ inline constexpr llvm::StringLiteral onnxStaticTensorAttr =
 /// can hold: a ranked, static-shape, non-empty tensor of a byte-sized
 /// supported element type.
 bool isStaticTensorRepresentable(mlir::DenseElementsAttr value);
+
+/// The row-major little-endian payload of a representable `value`, with a
+/// splat expanded to every element.
+llvm::SmallVector<char> staticTensorBytes(mlir::DenseElementsAttr value);
+
+/// The payload file of static tensor `id` in a static data directory.
+std::string staticTensorPayloadPath(llvm::StringRef directory, int64_t id);
 
 /// Replaces the single-result `operation` producing `value` with a call to a
 /// new private declaration carrying a static tensor record with resource
