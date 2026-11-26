@@ -20,6 +20,151 @@ REQUIRED_ASSETS = (
 )
 
 
+# The one ByteLevel Split regex the compiler accepts (GPT-4-style, as used by
+# LFM2). Its matches are computed by a hand-written code-point scanner from
+# per-code-point classes, not by a regex engine.
+BYTE_LEVEL_SPLIT_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+# Scanner classes; the values are UDONTOKENIZERS_SPLIT_CLASS_*.
+SPLIT_CLASSES = ("other", "letter", "number", "space", "newline")
+# Contraction case-fold bits; the values are UDONTOKENIZERS_SPLIT_FOLD_*.
+# After an apostrophe a COMPLETES letter (s, t, m, d) ends a contraction, an
+# EXPECTS_E letter (r, v) or an EXPECTS_L letter (l) needs a second letter
+# with the E or L bit.
+SPLIT_FOLD_COMPLETES = 1
+SPLIT_FOLD_EXPECTS_E = 2
+SPLIT_FOLD_EXPECTS_L = 4
+SPLIT_FOLD_E = 8
+SPLIT_FOLD_L = 16
+SPLIT_CLASSES_PATH = Path(__file__).resolve().with_name("tokenizer_split_classes.json")
+
+
+def load_split_classes(path: Path = SPLIT_CLASSES_PATH) -> dict:
+    """The recorded classes and folds of BYTE_LEVEL_SPLIT_PATTERN."""
+    data = _load_json(path)
+    _require(
+        isinstance(data, dict)
+        and data.get("pattern") == BYTE_LEVEL_SPLIT_PATTERN
+        and data.get("classes") == list(SPLIT_CLASSES)
+        and isinstance(data.get("ranges"), list)
+        and isinstance(data.get("folds"), list),
+        f"malformed split class table {path}",
+    )
+    ranges = data["ranges"]
+    _require(
+        bool(ranges)
+        and ranges[0][0] == 0
+        and all(
+            ranges[index][0] < ranges[index + 1][0]
+            and ranges[index][1] != ranges[index + 1][1]
+            for index in range(len(ranges) - 1)
+        )
+        and all(0 <= value < len(SPLIT_CLASSES) for _start, value in ranges)
+        and ranges[-1][0] <= 0x10FFFF,
+        f"malformed split class ranges in {path}",
+    )
+    folds = data["folds"]
+    _require(
+        all(
+            folds[index][0] < folds[index + 1][0] for index in range(len(folds) - 1)
+        )
+        and all(0 < mask < 32 for _code_point, mask in folds),
+        f"malformed split folds in {path}",
+    )
+    return data
+
+
+def probe_split_classes() -> dict[str, object]:
+    """Classify every code point by probing the installed `tokenizers`.
+
+    Each probe is a short text whose split depends only on the class of the
+    probed character, so the result follows the regex engine's own Unicode
+    tables. Surrogates cannot occur in decoded text and are recorded as
+    `other`.
+    """
+
+    from tokenizers import Regex, pre_tokenizers
+
+    split = pre_tokenizers.Split(
+        Regex(BYTE_LEVEL_SPLIT_PATTERN), behavior="isolated", invert=False
+    )
+
+    def pieces(text: str) -> list[str]:
+        return [piece for piece, _offsets in split.pre_tokenize_str(text)]
+
+    other, letter, number, space, newline = range(len(SPLIT_CLASSES))
+    ranges: list[list[int]] = []
+    letters = []
+    for code_point in range(0x110000):
+        if 0xD800 <= code_point <= 0xDFFF:
+            value = other
+        else:
+            character = chr(code_point)
+            if len(pieces("a" + character)) == 1:
+                value = letter
+                letters.append(code_point)
+            elif len(pieces("1" + character)) == 1:
+                value = number
+            elif len(pieces("!" + character)) == 2:
+                value = space
+            elif len(pieces(character + "!")) == 2:
+                value = newline
+            else:
+                value = other
+        if not ranges or ranges[-1][1] != value:
+            ranges.append([code_point, value])
+    folds = []
+    for code_point in letters:
+        character = chr(code_point)
+        mask = 0
+        if pieces(f"'{character}a")[0] == f"'{character}":
+            mask |= SPLIT_FOLD_COMPLETES
+        elif pieces(f"'{character}ea")[0] == f"'{character}e":
+            mask |= SPLIT_FOLD_EXPECTS_E
+        elif pieces(f"'{character}la")[0] == f"'{character}l":
+            mask |= SPLIT_FOLD_EXPECTS_L
+        if pieces(f"'r{character}a")[0] == f"'r{character}":
+            mask |= SPLIT_FOLD_E
+        if pieces(f"'l{character}a")[0] == f"'l{character}":
+            mask |= SPLIT_FOLD_L
+        if mask:
+            folds.append([code_point, mask])
+    return {"ranges": ranges, "folds": folds}
+
+
+def write_split_classes(path: Path = SPLIT_CLASSES_PATH) -> None:
+    """Record a fresh probe; run with the pinned `tokenizers` release."""
+
+    import tokenizers
+
+    probed = probe_split_classes()
+    lines = [
+        "{",
+        '  "description": "Classes and contraction folds of the ByteLevel Split '
+        f"regex, probed from tokenizers {tokenizers.__version__} (Oniguruma, "
+        'Unicode 16.0) by compile_tokenizer_tables.py --probe-split-classes",',
+        f'  "tokenizers": {json.dumps(tokenizers.__version__)},',
+        f'  "pattern": {json.dumps(BYTE_LEVEL_SPLIT_PATTERN)},',
+        f'  "classes": {json.dumps(list(SPLIT_CLASSES))},',
+        '  "ranges": [',
+    ]
+    ranges = probed["ranges"]
+    lines += [
+        f"    [{start}, {value}]{',' if index + 1 < len(ranges) else ''}"
+        for index, (start, value) in enumerate(ranges)
+    ]
+    lines += ["  ],", '  "folds": [']
+    folds = probed["folds"]
+    lines += [
+        f"    [{code_point}, {mask}]{',' if index + 1 < len(folds) else ''}"
+        for index, (code_point, mask) in enumerate(folds)
+    ]
+    lines += ["  ]", "}", ""]
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
 def _digest(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -659,10 +804,21 @@ def compile_bundle(bundle: Path, output: Path, *, symbol: str) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("bundle", type=Path)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("bundle", type=Path, nargs="?")
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--symbol", default="tinyllama_tokenizer")
+    parser.add_argument(
+        "--probe-split-classes",
+        action="store_true",
+        help="re-record tokenizer_split_classes.json from the installed tokenizers",
+    )
     args = parser.parse_args()
+    if args.probe_split_classes:
+        write_split_classes()
+        print(SPLIT_CLASSES_PATH)
+        return
+    if args.bundle is None or args.output is None:
+        parser.error("a tokenizer bundle and --output are required")
     try:
         manifest = compile_bundle(args.bundle, args.output, symbol=args.symbol)
     except (OSError, ValueError) as error:
