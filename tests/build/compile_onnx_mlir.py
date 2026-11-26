@@ -159,6 +159,24 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertLess(
             command.index('--udoncl-merge-onnx-sibling-matmulnbits'),
             externalize)
+        # Deduplication compares the payloads of every initializer and graph
+        # constant record, so it runs once both are externalized and before
+        # the Host graph reads their resource ids.
+        constants = next(
+            index for index, value in enumerate(command)
+            if str(value).startswith(
+                '--udoncl-externalize-onnx-graph-constants='))
+        deduplicate = next(
+            index for index, value in enumerate(command)
+            if str(value).startswith(
+                '--udoncl-deduplicate-onnx-static-tensors='))
+        self.assertLess(externalize, constants)
+        self.assertEqual(deduplicate, constants + 1)
+        self.assertLess(deduplicate,
+                        command.index('--udoncl-lower-onnx-to-host'))
+        self.assertEqual(
+            command[deduplicate].split('static-data-directory=', 1)[1],
+            command[externalize].split('static-data-directory=', 1)[1])
         self.assertLess(command.index('--udoncl-validate-onnx-host-graph'),
                         command.index('--udoncl-plan-onnx-host-graph'))
         self.assertLess(command.index('--udoncl-plan-onnx-host-graph'),

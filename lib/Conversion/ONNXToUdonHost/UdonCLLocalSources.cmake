@@ -3,6 +3,7 @@
 set(VRC_ONNX_LOCAL_PASS_SOURCES
   "${CMAKE_CURRENT_LIST_DIR}/BoundONNXShapeOperands.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/CanonicalizeONNXLibraryPatterns.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/DeduplicateONNXStaticTensors.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXDepthwiseConv.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXGroupQueryAttention.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXRotaryEmbedding.cpp"
