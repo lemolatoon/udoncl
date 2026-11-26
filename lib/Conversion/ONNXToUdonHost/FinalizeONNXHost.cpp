@@ -2444,6 +2444,16 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
                      constant(shape->sliceWords), constant(shape->indexWords)});
       return success();
     }
+    if (isDeviceGatherBlockQuantizedNode(graph, node)) {
+      const TensorRecord &data = graph.tensors[node.inputs[0]];
+      dispatch("__vrc_opencl_dispatch_udononnx_gather_block_quantized_q4",
+               ValueRange{buffer(node.inputs[1]), buffer(node.inputs[0]),
+                          buffer(node.inputs[2]), buffer(node.inputs[3]),
+                          output, elementCountOf(node.output),
+                          constant(2 * data.type.getDimSize(1)),
+                          constant(data.type.getDimSize(0))});
+      return success();
+    }
     if (isDeviceQ4Node(graph, node)) {
       const TensorRecord &activation = graph.tensors[node.inputs[0]];
       int64_t k = integerAttribute(node, "K", 0);
@@ -2746,6 +2756,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   declarations.require(
       "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points",
       {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32}, {i32});
+  declarations.require(
+      "__vrc_opencl_dispatch_udononnx_gather_block_quantized_q4",
+      {i32, i32, i32, i32, i32, i32, i32, i32}, {i32});
   declarations.require("__vrc_opencl_dispatch_udonaten_arena_rms_norm_reduce",
                        {i32, i32, i32, i32}, {i32});
   declarations.require("__vrc_opencl_dispatch_udonaten_arena_rms_norm_finalize",

@@ -14,6 +14,7 @@ cuDNN.
 | RMSNorm | ATen `rms_norm(input, normalized_shape, weight=None, eps=None)` and the fused CUDA layer-norm kernel | UdonATen | normalized shape and optional weight/epsilon semantics; no cuDNN alpha/beta |
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
+| ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
 
 Authoritative sources:
 
@@ -207,6 +208,26 @@ onnxruntime 1.23.2 (`core/graph/contrib_ops/contrib_defs.cc`,
   every position of `Concat(past, new)`; the mask values are never read.
   With `DIMENSION_ALIASES total_sequence_length=past_sequence_length+1` the
   presents are in-place Concats of their pasts.
+- `com.microsoft::GatherBlockQuantized` (the 4-bit embedding) has no ONNX
+  rewrite and gets an UdonONNXOperators kernel. Ownership check: PyTorch
+  has no CUDA quantized-embedding kernel; ATen's `quantized::embedding_4bit`
+  and `embedding_bag_4bit_rowwise_offsets` are CPU (FBGEMM) operators, and
+  TorchAO's int4 weight-only embedding (`IntxWeightOnlyConfig`,
+  `torchao/quantization/quant_api.py`) dequantizes and calls ATen
+  `embedding` (`index_select`). The operator of the graph is therefore the
+  ONNX Runtime contrib contract (`quantization_defs.cc`,
+  `gather_block_quantized.cc`: 4-bit values two per uint8, low nibble
+  first, `(q - zero point) * scale` per block of the quantize axis), owned
+  like `MatMulNBits` by UdonONNXOperators. A rewrite into supported
+  operators is not possible: a dequantized f32 table (the UdonATen
+  embedding path) is 512 MiB for LFM2, twice the 256 MiB a static tensor
+  may hold, and gathering the packed words needs integer shifts and masks
+  that the f32 Device operators do not have (raw words through an f32
+  Gather are not bit safe). `udononnx_gather_block_quantized_q4` is a
+  private kernel of that contract (gather_axis 0, quantize_axis 1, block
+  32, explicit packed zero points, INT64 indices, limits in
+  `include/udoncl/onnx_device_limits.h`); it adds no public API, and an
+  out-of-range index gives zeros instead of an ONNX Runtime error.
 
 # ArgMax
 

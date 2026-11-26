@@ -418,6 +418,39 @@ def matmul_nbits_zero_points():
     run_case("matmul_nbits_zero_points", model, feeds, (1e-4, 1e-5))
 
 
+@case
+def gather_block_quantized():
+    """The LFM2 embedding: com.microsoft::GatherBlockQuantized of uint8
+    data [V, H / 2] (two 4-bit values per byte, low nibble first), scales
+    [V, H / 32] and packed uint8 zero points [V, H / 64], gather_axis 0,
+    quantize_axis 1, at token ids 0, V - 1, a negative id and one in
+    between, then an RmsNorm as in the model."""
+    rng = np.random.default_rng(0x6B)
+    vocab, hidden = 4096, 2048
+    data, scales, zero_points = quantized_block_weights(rng, vocab, hidden)
+    nodes = [
+        helper.make_node("GatherBlockQuantized", ["data", "input_ids", "scales", "zero_points"], ["embedded"],
+                         domain="com.microsoft", bits=4, block_size=32, gather_axis=0, quantize_axis=1),
+        helper.make_node("SimplifiedLayerNormalization", ["embedded", "w"], ["normed"], epsilon=1e-5),
+    ]
+    model = save_model(
+        "gather_block_quantized",
+        nodes,
+        [value("input_ids", TensorProto.INT64, [1, 4])],
+        [value("embedded", TensorProto.FLOAT, [1, 4, hidden]), value("normed", TensorProto.FLOAT, [1, 4, hidden])],
+        [
+            tensor("data", data.reshape(vocab, hidden // 2)),
+            tensor("scales", scales),
+            tensor("zero_points", zero_points),
+            tensor("w", rng.standard_normal(hidden).astype(np.float32)),
+        ],
+    )
+    feeds = {"input_ids": np.array([[0, vocab - 1, -3, 1234]], np.int64)}
+    # The dequantized embedding is exact: (q - zero point) * scale is one
+    # rounding of exactly representable operands.
+    run_case("gather_block_quantized", model, feeds, (1e-6, 1e-5))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

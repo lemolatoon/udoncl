@@ -18,6 +18,8 @@ StringRef providerFor(StringRef operation, StringRef domain,
   if (operation == "Custom") {
     if (domain == "com.microsoft" && functionName == "MatMulNBits")
       return "udononnxMatMulNBits";
+    if (domain == "com.microsoft" && functionName == "GatherBlockQuantized")
+      return "udononnxGatherBlockQuantized";
     if (domain == "com.lemolatoon.udoncl" && functionName == "RmsNorm")
       return "udonatenRmsNorm";
     if (domain == "com.lemolatoon.udoncl" &&

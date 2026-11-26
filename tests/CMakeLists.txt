@@ -747,6 +747,12 @@ add_test(NAME udononnx-matmul-nbits-q4-lowering
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/udononnx-matmul-nbits-q4"
 )
+add_test(NAME udononnx-gather-block-quantized-lowering
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udononnx_gather_block_quantized_bundle.py"
+    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
+    "${PROJECT_BINARY_DIR}/tests/udononnx-gather-block-quantized"
+)
 add_test(NAME unity-synthesized-kernel-bundle
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/unity_synthesized_dispatch.py"

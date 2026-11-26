@@ -77,6 +77,7 @@ bool isLibraryKernel(llvm::StringRef name) {
       "udononnx_expand_f32",
       "udononnx_concat2_f32",
       "udononnx_gather_axis0_f32",
+      "udononnx_gather_block_quantized_q4",
       "udononnx_cast_i64_f32",
       "udononnx_equal_f32",
       "udononnx_where_f32",

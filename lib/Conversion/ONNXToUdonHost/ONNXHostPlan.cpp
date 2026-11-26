@@ -838,6 +838,43 @@ bool isDeviceQ4Node(const GraphRecord &graph, const NodeRecord &node) {
          scales.type.getNumElements() == n * blocks;
 }
 
+bool isDeviceGatherBlockQuantizedNode(const GraphRecord &graph,
+                                      const NodeRecord &node) {
+  if (node.operation != "GatherBlockQuantized" ||
+      node.provider != "udononnxGatherBlockQuantized" ||
+      node.inputs.size() != 4 ||
+      llvm::any_of(node.inputs, [](int64_t input) { return input < 0; }))
+    return false;
+  const TensorRecord &data = graph.tensors[node.inputs[0]];
+  const TensorRecord &indices = graph.tensors[node.inputs[1]];
+  const TensorRecord &scales = graph.tensors[node.inputs[2]];
+  const TensorRecord &zeroPoints = graph.tensors[node.inputs[3]];
+  const TensorRecord &output = graph.tensors[node.output];
+  if (!data.type.getElementType().isInteger(8) || data.type.getRank() != 2 ||
+      data.staticResourceId < 0 || scales.staticResourceId < 0 ||
+      zeroPoints.staticResourceId < 0 ||
+      !scales.type.getElementType().isF32() ||
+      !zeroPoints.type.getElementType().isInteger(8) ||
+      !indices.type.getElementType().isInteger(64) ||
+      !output.type.getElementType().isF32() ||
+      integerAttribute(node, "bits", 4) != 4 ||
+      integerAttribute(node, "block_size", 128) != UDONCL_GBQ_BLOCK_ELEMENTS ||
+      integerAttribute(node, "gather_axis", 0) != 0 ||
+      integerAttribute(node, "quantize_axis", 1) != 1)
+    return false;
+  int64_t rows = data.type.getDimSize(0);
+  int64_t columns = 2 * data.type.getDimSize(1);
+  int64_t blocks = columns / UDONCL_GBQ_BLOCK_ELEMENTS;
+  int64_t positions = indices.type.getNumElements();
+  return rows >= 1 && rows <= UDONCL_GBQ_MAX_ROWS && columns >= 1 &&
+         columns <= UDONCL_GBQ_MAX_COLUMNS &&
+         columns % UDONCL_GBQ_BLOCK_ELEMENTS == 0 && positions >= 1 &&
+         positions * columns <= UDONCL_GBQ_MAX_WORDS &&
+         scales.type.getNumElements() == rows * blocks &&
+         zeroPoints.type.getNumElements() == rows * ((blocks + 1) / 2) &&
+         output.type.getNumElements() == positions * columns;
+}
+
 // Split-K cost model. A Blit of a GEMV-shaped kernel is latency-bound when it
 // launches few fragments: each fragment's reduction is one dependent chain
 // that the GPU cannot hide behind other fragments. The model estimates one
@@ -1212,6 +1249,8 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
     return false;
   if (node.operation == "MatMulNBits")
     return isDeviceQ4Node(graph, node);
+  if (node.operation == "GatherBlockQuantized")
+    return isDeviceGatherBlockQuantizedNode(graph, node);
   if (node.operation == "RmsNorm")
     return isDeviceRmsNormNode(graph, node);
   if (node.operation == "Gather")

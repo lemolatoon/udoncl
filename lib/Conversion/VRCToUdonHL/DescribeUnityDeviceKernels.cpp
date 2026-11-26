@@ -144,6 +144,23 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {10, 1, UDONCL_Q4_MAX_SPLITS},
         {11, 0, UDONCL_Q4_MAX_SPLITS}},
        FragmentCost{0, {6, 7, 10}, {{9, 38}, {11, 1}}}},
+      // (indices, packed data, scales, packed zero points, output, words,
+      //  columns, rows): INT64 indices of at most UDONCL_GBQ_MAX_WORDS
+      // outputs, and a table of the limits of udoncl/onnx_device_limits.h.
+      {251,
+       "udononnx_gather_block_quantized_q4",
+       {2 * UDONCL_GBQ_MAX_WORDS / UDONCL_GBQ_BLOCK_ELEMENTS,
+        int64_t{UDONCL_GBQ_MAX_ROWS} * UDONCL_GBQ_MAX_COLUMNS / 8,
+        int64_t{UDONCL_GBQ_MAX_ROWS} * UDONCL_GBQ_MAX_COLUMNS /
+            UDONCL_GBQ_BLOCK_ELEMENTS,
+        (int64_t{UDONCL_GBQ_MAX_ROWS} *
+             ((UDONCL_GBQ_MAX_COLUMNS / UDONCL_GBQ_BLOCK_ELEMENTS + 1) / 2) +
+         3) /
+            4},
+       {{5, 1, UDONCL_GBQ_MAX_WORDS},
+        {6, UDONCL_GBQ_BLOCK_ELEMENTS, UDONCL_GBQ_MAX_COLUMNS},
+        {7, 1, UDONCL_GBQ_MAX_ROWS}},
+       std::nullopt},
       {236,
        "udondnn_arena_softmax_forward",
        {},

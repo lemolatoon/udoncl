@@ -153,6 +153,7 @@ struct LowerOpenCLAOTIntrinsicsPass
           name == "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4" ||
           name ==
               "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points" ||
+          name == "__vrc_opencl_dispatch_udononnx_gather_block_quantized_q4" ||
           name == "__vrc_opencl_dispatch_udononnx_gather_copy" ||
           name == "__vrc_opencl_dispatch_udononnx_unary_f32" ||
           name == "__vrc_opencl_dispatch_udononnx_transpose_f32" ||
@@ -238,6 +239,9 @@ struct LowerOpenCLAOTIntrinsicsPass
         arguments = {i32, i32, i32, i32, i32, i32};
       else if (name == "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4")
         arguments = {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32};
+      else if (name ==
+               "__vrc_opencl_dispatch_udononnx_gather_block_quantized_q4")
+        arguments = {i32, i32, i32, i32, i32, i32, i32, i32};
       else if (name ==
                "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points")
         arguments = {i32, i32, i32, i32, i32, i32,
@@ -520,6 +524,8 @@ struct LowerOpenCLAOTIntrinsicsPass
             name ==
             "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points";
         bool gather = name == "__vrc_opencl_dispatch_udononnx_gather_copy";
+        bool gatherBlockQuantized =
+            name == "__vrc_opencl_dispatch_udononnx_gather_block_quantized_q4";
         bool unary = name == "__vrc_opencl_dispatch_udononnx_unary_f32";
         bool transpose = name == "__vrc_opencl_dispatch_udononnx_transpose_f32";
         bool slice = name == "__vrc_opencl_dispatch_udononnx_slice_f32";
@@ -533,6 +539,7 @@ struct LowerOpenCLAOTIntrinsicsPass
         bool scatterNDF32 =
             name == "__vrc_opencl_dispatch_udononnx_scatter_nd_f32";
         unsigned bufferCount = matmulNBitsQ4ZeroPoints             ? 6
+                               : gatherBlockQuantized              ? 5
                                : matmulNBitsQ4                     ? 5
                                : rmsFinalize                       ? 4
                                : whereF32 || scatterNDF32          ? 4
@@ -562,6 +569,7 @@ struct LowerOpenCLAOTIntrinsicsPass
                            : matmulNBits             ? 219
                            : matmulNBitsQ4           ? 235
                            : matmulNBitsQ4ZeroPoints ? 250
+                           : gatherBlockQuantized    ? 251
                            : gather                  ? 220
                            : unary                   ? 222
                            : transpose               ? 238
@@ -618,6 +626,8 @@ struct LowerOpenCLAOTIntrinsicsPass
           scalarKinds.append(4, rewriter.getStringAttr("i32"));
         } else if (gather) {
           scalarKinds.append(1, rewriter.getStringAttr("i32"));
+        } else if (gatherBlockQuantized) {
+          scalarKinds.append(3, rewriter.getStringAttr("i32"));
         } else if (unary) {
           scalarKinds.append(2, rewriter.getStringAttr("i32"));
         } else if (transpose) {
@@ -659,7 +669,8 @@ struct LowerOpenCLAOTIntrinsicsPass
                  transpose || expand || arenaBatchedSgemmLarge)
           globalSize = rewriter.getDenseI32ArrayAttr({8192, 16, 1});
         else if (matmulNBits || unary || slice || concat || axis0Gather ||
-                 castI64F32 || equalF32 || whereF32 || scatterNDF32)
+                 gatherBlockQuantized || castI64F32 || equalF32 || whereF32 ||
+                 scatterNDF32)
           globalSize = rewriter.getDenseI32ArrayAttr({16384, 1, 1});
         else
           globalSize = rewriter.getDenseI32ArrayAttr({10800, 1, 1});

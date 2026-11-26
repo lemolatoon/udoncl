@@ -28,4 +28,14 @@
 #define UDONCL_Q4_MAX_SPLITS 64
 #define UDONCL_Q4_SURFACE_WORDS 131072
 
+/* udononnx_gather_block_quantized_q4 (GatherBlockQuantized with 4-bit
+ * uint8 data, block size 32, gather_axis 0, quantize_axis 1): rows of the
+ * table, unpacked columns (a multiple of the block), and output words. The
+ * packed table then fills at most one 8192 x 8192-word Device buffer
+ * texture. */
+#define UDONCL_GBQ_MAX_ROWS 65536
+#define UDONCL_GBQ_MAX_COLUMNS 8192
+#define UDONCL_GBQ_BLOCK_ELEMENTS 32
+#define UDONCL_GBQ_MAX_WORDS 16384
+
 #endif

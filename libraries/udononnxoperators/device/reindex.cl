@@ -155,6 +155,50 @@ __kernel void udononnx_gather_axis0_f32(__global const float *data,
   output[gid] = value;
 }
 
+/* com.microsoft::GatherBlockQuantized with 4-bit uint8 data, gather_axis 0
+ * and quantize_axis 1 (the quantized embedding of a decoder): data is
+ * [rows, columns / 2] bytes, two elements per byte with the even column in
+ * the low nibble; scales are [rows, columns / 32] and zero_points the packed
+ * [rows, ceil(columns / 64)] bytes, two per byte with the even block in the
+ * low nibble. Every byte tensor is little-endian words. Output element
+ * (position p, column c) is (q - zero point) * scale of row indices[p]
+ * (ONNX Runtime contrib_ops/cpu/quantization/gather_block_quantized.cc).
+ * Indices are INT64 as two words; a negative index counts from the end and
+ * an out-of-range index gives zero without reading outside the textures. */
+__kernel void udononnx_gather_block_quantized_q4(
+    __global const uint *indices, __global const uint *data,
+    __global const float *scales, __global const uint *zero_points,
+    __global float *output, int words, int columns, int rows) {
+  size_t gid = UDONONNX_REINDEX_GID();
+  float value = 0.0f;
+  if (gid < (size_t)words) {
+    uint column = (uint)(gid % (size_t)columns);
+    uint position = (uint)(gid / (size_t)columns);
+    uint low = indices[position * 2u];
+    uint high = indices[position * 2u + 1u];
+    int selected = (int)low;
+    int representable = high == 0u || high == 0xffffffffu;
+    if (representable && selected < 0)
+      selected += rows;
+    int valid = representable && selected >= 0 && selected < rows;
+    uint row = (uint)selected % (uint)rows;
+    uint blocks = (uint)columns / 32u;
+    uint block = column / 32u;
+    uint byte = row * ((uint)columns / 2u) + column / 2u;
+    uint quantized =
+        (data[byte / 4u] >> ((byte % 4u) * 8u + (column % 2u) * 4u)) & 15u;
+    uint zero_byte = row * ((blocks + 1u) / 2u) + block / 2u;
+    uint zero = (zero_points[zero_byte / 4u] >>
+                 ((zero_byte % 4u) * 8u + (block % 2u) * 4u)) &
+                15u;
+    float scale = scales[row * blocks + block];
+    float dequantized = ((float)quantized - (float)zero) * scale;
+    if (valid)
+      value = dequantized;
+  }
+  output[gid] = value;
+}
+
 /* ONNX INT64-to-FP32 conversion without requiring 64-bit fragment integers.
  * The two's-complement source is reconstructed from little-endian uint32
  * words and converted with the rounding behavior of FP32 arithmetic. */

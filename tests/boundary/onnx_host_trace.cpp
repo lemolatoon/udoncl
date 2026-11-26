@@ -184,6 +184,14 @@ public:
                             asInt(a[7]), asInt(a[8]), asInt(a[9]),
                             asInt(a[10]));
       });
+    } else if (name == "udononnx_gather_block_quantized_q4") {
+      expect(8);
+      forEachWord(a[4], udononnx_reindex_cpu_gid, [&] {
+        udononnx_gather_block_quantized_q4(
+            unsignedWords(a[0]), unsignedWords(a[1]), floats(a[2]),
+            unsignedWords(a[3]), floats(a[4]), asInt(a[5]), asInt(a[6]),
+            asInt(a[7]));
+      });
     } else if (name == "udononnx_gather_axis0_f32") {
       expect(7);
       forEachWord(a[2], udononnx_reindex_cpu_gid, [&] {

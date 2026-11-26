@@ -180,6 +180,12 @@ std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
 /// words of udonblas_arena_sgemm_strided_batched.
 bool needsLargeBatchedSgemm(const DeviceMatMulShape &shape);
 bool isDeviceQ4Node(const GraphRecord &graph, const NodeRecord &node);
+/// A com.microsoft::GatherBlockQuantized node that
+/// udononnx_gather_block_quantized_q4 runs: 4-bit uint8 data, block size 32,
+/// gather_axis 0, quantize_axis 1, explicit packed zero points, INT64
+/// indices, within the limits of udoncl/onnx_device_limits.h.
+bool isDeviceGatherBlockQuantizedNode(const GraphRecord &graph,
+                                      const NodeRecord &node);
 /// Whether a Device Q4 MatMulNBits node has explicit packed uint8 zero
 /// points (udononnx_matmul_nbits_q4_zero_points) instead of the implicit 8.
 bool hasDeviceQ4ZeroPoints(const NodeRecord &node);
