@@ -157,6 +157,40 @@ def split():
     run_case("split", model, {"x": projected}, (0.0, 0.0))
 
 
+@case
+def depthwise_conv():
+    """The LFM2 short convolution over one new position: the conv state
+    past_conv [1, C, 3] and B * x [1, C, 1] are concatenated, a depthwise
+    Conv with kernel 3 and no pads gives two positions, and the last one is
+    the output; the last 3 positions of the window are present_conv."""
+    rng = np.random.default_rng(0xC0)
+    channels = 64
+    nodes = [
+        helper.make_node("Concat", ["past_conv", "bx"], ["window"], axis=2),
+        helper.make_node("Conv", ["window", "w"], ["convolved"], group=channels, kernel_shape=[3]),
+        helper.make_node("Slice", ["convolved", "last", "end", "axis"], ["y"]),
+        helper.make_node("Slice", ["window", "cache_start", "end", "axis"], ["present_conv"]),
+    ]
+    model = save_model(
+        "depthwise_conv",
+        nodes,
+        [value("past_conv", TensorProto.FLOAT, [1, channels, 3]), value("bx", TensorProto.FLOAT, [1, channels, 1])],
+        [value("y", TensorProto.FLOAT, [1, channels, 1]), value("present_conv", TensorProto.FLOAT, [1, channels, 3])],
+        [
+            tensor("w", rng.standard_normal((channels, 1, 3)).astype(np.float32)),
+            tensor("last", np.array([-1], np.int64)),
+            tensor("cache_start", np.array([-3], np.int64)),
+            tensor("end", np.array([2**63 - 1], np.int64)),
+            tensor("axis", np.array([2], np.int64)),
+        ],
+    )
+    feeds = {
+        "past_conv": rng.standard_normal((1, channels, 3)).astype(np.float32),
+        "bx": rng.standard_normal((1, channels, 1)).astype(np.float32),
+    }
+    run_case("depthwise_conv", model, feeds, (1e-6, 1e-6))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

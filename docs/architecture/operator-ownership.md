@@ -170,6 +170,12 @@ onnxruntime 1.23.2 (`core/graph/contrib_ops/contrib_defs.cc`,
 - ONNX `Split` (ATen `split_with_sizes`, a view) is one unit-step `Slice`
   per result (`udoncl-decompose-onnx-split`); the Slices stay
   UdonONNXOperators re-indexing nodes and fuse into their readers.
+- A depthwise 1-D `Conv` (group = channels, one input channel per group,
+  no pads, unit strides and dilations, constant weight; the LFM2 short
+  convolution) is `sum_k Slice(X, k) * W[:, 0, k]` in ascending k
+  (`udoncl-decompose-onnx-depthwise-conv`). Its products and sums are the
+  UdonATen pointwise operators and fuse into one synthesized kernel; no
+  UdonDNN convolution backend is used or added.
 
 # ArgMax
 

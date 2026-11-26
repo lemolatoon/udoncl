@@ -158,6 +158,37 @@ public:
                           asInt(a[11]), asFloat(a[12]), asFloat(a[13]),
                           asFloat(a[14]));
                     });
+    } else if (name == "udononnx_slice_f32") {
+      expect(16);
+      forEachWord(a[1], udononnx_reindex_cpu_gid, [&] {
+        udononnx_slice_f32(floats(a[0]), floats(a[1]), asInt(a[2]), asInt(a[3]),
+                           asInt(a[4]), asInt(a[5]), asInt(a[6]), asInt(a[7]),
+                           asInt(a[8]), asInt(a[9]), asInt(a[10]), asInt(a[11]),
+                           asInt(a[12]), asInt(a[13]), asInt(a[14]),
+                           asInt(a[15]));
+      });
+    } else if (name == "udononnx_transpose_f32") {
+      expect(8);
+      forEachWord(a[1], udononnx_reindex_cpu_gid, [&] {
+        udononnx_transpose_f32(floats(a[0]), floats(a[1]), asInt(a[2]),
+                               asInt(a[3]), asInt(a[4]), asInt(a[5]),
+                               asInt(a[6]), asInt(a[7]));
+      });
+    } else if (name == "udononnx_expand_f32") {
+      expect(11);
+      forEachWord(a[1], udononnx_reindex_cpu_gid, [&] {
+        udononnx_expand_f32(floats(a[0]), floats(a[1]), asInt(a[2]),
+                            asInt(a[3]), asInt(a[4]), asInt(a[5]), asInt(a[6]),
+                            asInt(a[7]), asInt(a[8]), asInt(a[9]),
+                            asInt(a[10]));
+      });
+    } else if (name == "udononnx_gather_axis0_f32") {
+      expect(7);
+      forEachWord(a[2], udononnx_reindex_cpu_gid, [&] {
+        udononnx_gather_axis0_f32(floats(a[0]), unsignedWords(a[1]),
+                                  floats(a[2]), asInt(a[3]), asInt(a[4]),
+                                  asInt(a[5]), asInt(a[6]));
+      });
     } else if (name == "udonaten_arena_rms_norm_reduce") {
       expect(4);
       forEachWord2D(a[1], udonaten_arena_rms_cpu_gid_x,

@@ -120,6 +120,19 @@ def DecomposeONNXSplitPass : Pass<"udoncl-decompose-onnx-split", "mlir::ModuleOp
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def DecomposeONNXDepthwiseConvPass : Pass<"udoncl-decompose-onnx-depthwise-conv", "mlir::ModuleOp"> {
+  let summary = "Rewrite a depthwise 1-D ONNX Conv into Slices, products and sums";
+  let description = [{
+    Runs on ranked ONNX graphs after udoncl-infer-onnx-shapes. A Conv of
+    X[N, C, L] with a constant weight W[C, 1, K], group C, no pads and unit
+    strides and dilations computes Y[n, c, t] = sum_k X[n, c, t + k] *
+    W[c, 0, k] (+ B[c]). It becomes K Slices of X along the length axis,
+    each multiplied by the weight column W[:, 0, k] as a [C, 1] constant,
+    added in ascending k, plus the bias as a [C, 1] constant. The Device
+    fuses them into one pointwise kernel.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }
