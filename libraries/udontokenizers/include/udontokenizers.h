@@ -133,8 +133,9 @@ typedef struct udontokenizers_model {
   ((symbol_capacity) * 6)
 
 /* One-shot encode: optional BOS, added-token splitting, normalization and
- * byte-fallback BPE, matching Hugging Face `Tokenizer.encode(text)`. The
- * token IDs are copied to `output`. */
+ * byte-fallback BPE, or ByteLevel pre-tokenization and BPE, matching Hugging
+ * Face `Tokenizer.encode(text)` of tokenizers 0.22.1. The token IDs are
+ * copied to `output`. */
 udontokenizersStatus_t
 udontokenizersEncode(const udontokenizers_model_t *model, udon_string_t input,
                      udon_int32_array_t output, int32_t output_capacity,
@@ -219,7 +220,11 @@ udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
 
 /* A chat template compiled at build time into per-role literal prefixes and
  * suffixes around the message content plus a generation prompt. Lengths of
- * -1 mark roles the template does not render. */
+ * -1 mark roles the template does not render. A BOS token that the template
+ * renders itself is not in the literals; an encoder begun with special tokens
+ * adds it. When the generated manifest records omits_empty_first_system, the
+ * template drops a first system message with empty content and callers do not
+ * append one. */
 #define UDONTOKENIZERS_CHAT_ROLE_SYSTEM 0
 #define UDONTOKENIZERS_CHAT_ROLE_USER 1
 #define UDONTOKENIZERS_CHAT_ROLE_ASSISTANT 2
@@ -261,7 +266,9 @@ udontokenizersStatus_t udontokenizersEncoderAppendChatMessagePartRaw(
  * same tokens as encoding the whole conversation in one text.
  *
  * For TinyLlama, appending a user turn after an assistant reply that ended
- * with `</s>` encodes "\n<|user|>\n{content}</s>\n". */
+ * with `</s>` encodes "\n<|user|>\n{content}</s>\n"; for LFM2, after
+ * `<|im_end|>`, it encodes "\n<|im_start|>user\n{content}<|im_end|>\n". The
+ * end-of-sequence token also ends a ByteLevel pre-tokenizer piece. */
 udontokenizersStatus_t udontokenizersEncoderAppendChatTurnRaw(
     const udontokenizers_model_t *model,
     const udontokenizers_chat_template_t *chat,

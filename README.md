@@ -217,11 +217,40 @@ udoncl_add_unity_library(my-tokenizer-unity-library
   HOST_LIBRARIES my_tokenizer UdonTokenizers::UdonTokenizers)
 ```
 
-`TOKENIZER_DIRECTORY` contains the four verified Hugging Face assets. Generated
+`TOKENIZER_DIRECTORY` contains the verified Hugging Face assets. Generated
 `.c`, `.h`, and manifest files remain in the consumer build tree. For TinyLlama,
 `python scripts/fetch_tinyllama_tokenizer.py` fetches and verifies the
 tokenizer assets (and `python scripts/fetch_tinyllama_onnx.py` fetches the
-model).
+model); for LFM2.5-1.2B-JP, `python scripts/fetch_lfm2_tokenizer.py` does.
+
+UdonTokenizers mirrors the semantics of Hugging Face `tokenizers` 0.22.1 (the
+version pinned in `scripts/requirements-onnx.txt`): the same token IDs from
+`Tokenizer.encode`, the same text from `Tokenizer.decode`, and chat-template
+literals that encode like `apply_chat_template`. It accepts two tokenizer
+families, each only in the exact configuration it implements; the table
+compiler rejects anything else with an error that names the setting:
+
+- SentencePiece-style BPE with byte fallback (TinyLlama): a Prepend/Replace
+  normalizer and no pre-tokenizer. The bundle has `tokenizer.json`,
+  `tokenizer.model`, `tokenizer_config.json` and `special_tokens_map.json`.
+- ByteLevel BPE (LFM2): no normalizer, the GPT-4-style `Split` regex followed
+  by `ByteLevel`, and a ByteLevel decoder. The bundle has `tokenizer.json`,
+  `tokenizer_config.json` and optionally `chat_template.jinja`, which takes
+  precedence over the template in `tokenizer_config.json`. There is no regex
+  engine: a code-point scanner matches exactly that one pattern from
+  per-code-point classes probed from `tokenizers` 0.22.1 (Unicode 16.0), and
+  the decoder holds a UTF-8 sequence split across tokens until it completes,
+  so streamed text is never broken.
+
+The generated header of a ByteLevel model also defines
+`<SYMBOL>_VOCAB_COUNT`, the number of token IDs, and
+`<SYMBOL>_MAX_ENCODER_SYMBOLS` with `<SYMBOL>_ENCODER_WORKSPACE_WORDS`: one
+encode holds at most that many UTF-8 bytes and added tokens (32,767 for LFM2,
+set by its merge count rather than by any context capacity), and a workspace
+of that many words accepts every such text. A template that renders the BOS
+token itself (LFM2) has it removed from the compiled literals: begin the
+encoder with special tokens to add it, which equals Hugging Face encoding the
+rendered text without special tokens.
 
 ## Tutorials
 

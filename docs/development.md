@@ -64,6 +64,20 @@ weights sit next to the graph under the filename it references.
 `tokenizer_config.json`, `chat_template.jinja`, `config.json`, and
 `generation_config.json`. Both commands accept `--cache` and `--offline` and
 honor `UDONCL_MODEL_CACHE`. See `docs/dependencies.md` for the model license.
+The same table compiler handles the LFM2 ByteLevel tokenizer:
+
+```text
+python scripts/compile_tokenizer_tables.py <printed-lfm2-tokenizer-directory> --output build/lfm2-tokenizer-tables --symbol lfm2_tokenizer
+```
+
+Its Split pre-tokenizer uses `scripts/tokenizer_split_classes.json`, the
+per-code-point classes and contraction case folds recorded from the pinned
+`tokenizers` release. The `byte-level-split-classes` test probes the
+installed `tokenizers` again and fails if they differ; after a deliberate
+`tokenizers` upgrade, re-record them with
+`python scripts/compile_tokenizer_tables.py --probe-split-classes`. The
+`lfm2-tokenizer-*` and `udontokenizers-cmake-byte-level` tests compare the
+generated tables with `tokenizers` and jinja2, like the TinyLlama ones.
 
 ## Dependency and build directory layout
 
