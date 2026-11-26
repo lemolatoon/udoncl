@@ -25,12 +25,8 @@ renderer, library kernels as their CPU builds. It requires
 
 import json
 import math
-import os
 from pathlib import Path
-import re
 import shutil
-import struct
-import subprocess
 import sys
 
 compiler, optimizer, frontend, runner, output = sys.argv[1:]
@@ -40,31 +36,22 @@ if output.exists():
 output.mkdir(parents=True)
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from onnx_host_interpreter import Host, Pointer  # noqa: E402
-
-environment = dict(os.environ)
-if sys.platform != "win32":
-    icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
-    assert icds, "install mesa-vulkan-drivers and libvulkan-dev"
-    environment["VK_DRIVER_FILES"] = environment["VK_ICD_FILENAMES"] = str(icds[0])
+from onnx_native_harness import (  # noqa: E402
+    POISON,
+    Harness,
+    Session as NativeSession,
+    as_float,
+    float_words,
+    read_words,
+)
 
 BOUND = 8
 HEADS, KV_HEADS, HEAD_DIM = 4, 2, 8
-POISON = 0x7FC00001
 INVALID_VALUE = 1
 
 
-def run(command, **kwargs):
-    result = subprocess.run(
-        [str(value) for value in command],
-        text=True,
-        capture_output=True,
-        env=environment,
-        timeout=600,
-        **kwargs,
-    )
-    assert result.returncode == 0, (command, result.stdout, result.stderr)
-    return result
+harness = Harness(compiler, optimizer, frontend, runner, output)
+run = harness.run
 
 
 model = output / "bounded_kv.onnx"
@@ -84,114 +71,16 @@ run(
 oracle = json.loads(oracle_path.read_text(encoding="utf-8"))
 assert [case["past"] for case in oracle["cases"]] == [0, 1, 5, BOUND]
 
-vertex = output / "fullscreen.hlsl"
-vertex.write_text(
-    "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0, 1); }\n",
-    encoding="utf-8",
-)
-
-
-def spirv(asset, stage):
-    """The fragment or vertex shader in the form the native renderer takes."""
-    if sys.platform == "win32":
-        return asset
-    glslang = shutil.which("glslangValidator")
-    assert glslang, "install glslang-tools"
-    binary = asset.with_suffix(".spv")
-    run([glslang, "-D", "-V", "-S", stage, "-e", stage, "--auto-map-locations", asset, "-o", binary])
-    return binary
-
-
-vertex_shader = spirv(vertex, "vert")
-
-
 partial_kernels = {}
 
 
 def compile_library(name, dimension):
     """The finalized Host module of the fixture and its fused kernels."""
-    host = output / f"{name}.mlir"
-    run(
-        [
-            sys.executable,
-            root / "scripts/compile_onnx_mlir.py",
-            model,
-            "-o",
-            host,
-            "--frontend",
-            frontend,
-            "--dimension",
-            "batch=1",
-            "--dimension",
-            "sequence=1",
-            *dimension,
-            "--lower-to-host",
-        ]
+    host, kernels, partial = harness.compile_library(
+        model, name, ["--dimension", "batch=1", "--dimension", "sequence=1", *dimension]
     )
-    generic = output / f"{name}.generic.mlir"
-    pretty = output / f"{name}.pretty.mlir"
-    run([optimizer, host, "--mlir-print-op-generic", "-o", generic])
-    run([optimizer, host, "-o", pretty])
-    text = pretty.read_text(encoding="utf-8")
-    start = text.index("gpu.module @udononnx_fused_kernels {")
-    depth = 0
-    for end in range(text.index("{", start), len(text)):
-        depth += {"{": 1, "}": -1}.get(text[end], 0)
-        if depth == 0:
-            break
-    carrier = output / f"{name}-kernels.mlir"
-    carrier.write_text(text[start : end + 1] + "\n", encoding="utf-8")
-    # The partial-output kernels: an in-place Concat writes only new rows.
-    partial_kernels[name] = re.findall(
-        r"gpu\.func @(\w+)\(.*vrc\.output_granule", text[start : end + 1]
-    )
-    kernels = []
-    for index, match in enumerate(
-        re.finditer(
-            r"gpu\.func @(\w+)\((.*?)\) kernel attributes \{(.*?)known_grid_size = array<i32: (\d+), (\d+), (\d+)>",
-            carrier.read_text(encoding="utf-8"),
-        )
-    ):
-        kernel, arguments, _, width, height, depth_ = match.groups()
-        sizes = [int(size) for size in re.findall(r"memref<(\d+)xf32>", arguments)]
-        scalars = len(re.findall(r":\s*i32", arguments))
-        width, height = int(width), int(height)
-        assert int(depth_) == 1 and sizes[-1] == width * height, (kernel, sizes)
-        config = output / f"{name}-{kernel}.json"
-        kernel_id = 4096 + index
-        config.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "profile": "gather-f32",
-                    "local_size": [1, 1, 1],
-                    "global_offset": [0, 0, 0],
-                    "kernel": kernel,
-                    "kernel_id": kernel_id,
-                    "words": width * height,
-                    "global_size": [width, height, 1],
-                    "input_words": sizes[:-1],
-                }
-            ),
-            encoding="utf-8",
-        )
-        bundle = output / f"{name}-{kernel}-bundle"
-        run(
-            [
-                compiler,
-                "--emit-native-device-bundle",
-                config,
-                "--device-mlir",
-                carrier,
-                "-o",
-                bundle,
-            ]
-        )
-        fragment = spirv(bundle / f"kernels/kernel_{kernel_id}.hlsl", "frag")
-        kernels.append(
-            f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars}"
-        )
-    return Host(generic.read_text(encoding="utf-8")), kernels
+    partial_kernels[name] = partial
+    return host, kernels
 
 
 def flatten(values):
@@ -202,70 +91,9 @@ def flatten(values):
         yield values
 
 
-def float_words(values):
-    return list(struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values)))
-
-
-class Session:
-    """One interpreted Host and the trace of everything it ran."""
-
+class Session(NativeSession):
     def __init__(self, name, host, kernels):
-        self.name = name
-        self.host = host
-        self.lines = [f"vertex {vertex_shader}", *kernels]
-        self.saves = []
-        self.queue = Pointer("opaque", 0x51)
-        assert host.call("udononnxGeneratedCreate", 0, self.queue) == 0
-        self.flush()
-
-    def flush(self):
-        for entry in self.host.trace:
-            if entry[0] == "buffer":
-                self.lines.append(f"buffer {entry[1]:x} {entry[2]}")
-            elif entry[0] == "words":
-                self.lines.append(
-                    f"words {entry[1]:x} {len(entry[2])} " + " ".join(f"{word:x}" for word in entry[2])
-                )
-            elif entry[0] == "dispatch":
-                self.lines.append(
-                    f"dispatch {entry[1]} {len(entry[2])} " + " ".join(f"{word:x}" for word in entry[2])
-                )
-            elif entry[0] == "copy":
-                self.lines.append("copy " + " ".join(f"{value:x}" if index < 2 else str(value) for index, value in enumerate(entry[1:])))
-            else:
-                raise AssertionError(entry)
-        self.host.trace.clear()
-
-    def buffer(self, words, contents=None, poison=True):
-        pointer = self.host.create_buffer(words)
-        self.flush()
-        if poison:
-            self.lines.append(f"fill {pointer.key:x} {POISON:x}")
-        if contents is not None:
-            self.lines.append(
-                f"words {pointer.key:x} {len(contents)} " + " ".join(f"{word:x}" for word in contents)
-            )
-        return pointer
-
-    def bind(self, output_, index, pointer, extent=0, pitch=0):
-        return self.host.call("udononnxGeneratedBindMemory", 0, output_, index, pointer, extent, pitch)
-
-    def run(self):
-        status = self.host.call("udononnxGeneratedRun", 0, self.queue, Pointer("alloca", 0))
-        self.flush()
-        return status
-
-    def save(self, pointer, words, label):
-        path = output / f"{self.name}-{label}.bin"
-        self.lines.append(f"save {pointer.key:x} {words} {path}")
-        self.saves.append(path)
-        return path
-
-    def execute(self):
-        trace = output / f"{self.name}.trace"
-        trace.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
-        result = run([runner, trace])
-        print(f"{self.name}: {result.stdout.strip()}")
+        super().__init__(harness, name, host, kernels)
 
 
 def pitched(values, rows, pitch):
@@ -327,15 +155,6 @@ def bind_case(session, case, past_pitch, present_pitch, mask_pitch, present_exte
     ]
     assert statuses == [0] * 9, statuses
     return attention, present_key, present_value
-
-
-def read_words(path):
-    data = path.read_bytes()
-    return list(struct.unpack(f"<{len(data) // 4}I", data))
-
-
-def as_float(word):
-    return struct.unpack("<f", struct.pack("<I", word))[0]
 
 
 bounded_host, bounded_kernels = compile_library("bounded", ["--dimension-bound", f"past={BOUND}"])
