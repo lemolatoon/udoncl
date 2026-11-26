@@ -83,10 +83,15 @@ struct TypeONNXContribResultsPass
       if (Type element = contractElementType(operation)) {
         Value result = operation->getResult(0);
         auto type = cast<TensorType>(result.getType());
-        if (type.getElementType() != element) {
-          previous[result] = type.getElementType();
+        // The importer typed every reader with the element type of the
+        // first input, even when it gave a graph output its declared type
+        // afterwards.
+        Type imported = cast<TensorType>(operation->getOperand(0).getType())
+                            .getElementType();
+        if (imported != element)
+          previous[result] = imported;
+        if (type.getElementType() != element)
           result.setType(withElementType(type, element));
-        }
         return;
       }
       if (operation->getNumOperands() == 0 ||
@@ -99,10 +104,14 @@ struct TypeONNXContribResultsPass
       Type element = cast<TensorType>(source.getType()).getElementType();
       for (Value result : operation->getResults()) {
         auto type = dyn_cast<TensorType>(result.getType());
-        if (!type || type.getElementType() != found->second)
+        // A graph output already has its declared type, but its readers
+        // were typed from the copied one.
+        if (!type || (type.getElementType() != found->second &&
+                      type.getElementType() != element))
           continue;
-        previous[result] = type.getElementType();
-        result.setType(withElementType(type, element));
+        previous[result] = found->second;
+        if (type.getElementType() != element)
+          result.setType(withElementType(type, element));
       }
     });
   }
