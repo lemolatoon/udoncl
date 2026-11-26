@@ -41,6 +41,7 @@ UDONCL_EXPORT int32_t tokenize_first(udon_string_t text) {
   model.merge_hash_slots = 0;
   model.merge_hash_mask = 0;
   model.merge_hash_multiplier = 0;
+  model.pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_NONE;
   status =
       udontokenizersEncodeRaw(&model, text, token_ids, 4, &count, workspace,
                               UDONTOKENIZERS_ENCODER_WORKSPACE_WORDS(16));

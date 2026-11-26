@@ -153,7 +153,8 @@ static int32_t valid_model(const udontokenizers_model_t *model) {
       model->bos_token_id < -1 || model->added_token_count < 0 ||
       (model->added_token_count &&
        (!model->added_token_ids || !model->added_token_offsets ||
-        !model->added_token_code_units)))
+        !model->added_token_code_units)) ||
+      model->pre_tokenizer != UDONTOKENIZERS_PRE_TOKENIZER_NONE)
     return 0;
   return 1;
 }

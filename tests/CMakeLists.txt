@@ -885,6 +885,12 @@ add_test(NAME tinyllama-tokenizer-tables
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/tinyllama-tokenizer-tables"
 )
+add_test(NAME lfm2-tokenizer-tables
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_tables.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-tables"
+)
 add_test(NAME tinyllama-tokenizer-oracle
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_tokenizer_oracle.py"

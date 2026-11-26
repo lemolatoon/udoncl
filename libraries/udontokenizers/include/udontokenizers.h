@@ -18,9 +18,42 @@ typedef enum udontokenizersStatus {
   UDONTOKENIZERS_STATUS_INVALID_TOKEN = 5
 } udontokenizersStatus_t;
 
-/* Decoder piece kinds; non-negative kinds are byte-fallback byte values. */
+/* Decoder piece kinds; non-negative kinds are byte-fallback byte values.
+ * ORDINARY and SPECIAL pieces are UTF-16 text. BYTES and SPECIAL_BYTES pieces
+ * (ByteLevel models) hold one byte value per code unit; SPECIAL pieces of
+ * either form are dropped when special tokens are skipped. */
 #define UDONTOKENIZERS_PIECE_ORDINARY (-1)
 #define UDONTOKENIZERS_PIECE_SPECIAL (-2)
+#define UDONTOKENIZERS_PIECE_BYTES (-3)
+#define UDONTOKENIZERS_PIECE_SPECIAL_BYTES (-4)
+
+/* Pre-tokenizers. NONE encodes each text between added tokens as one BPE
+ * word (SentencePiece-style models). BYTE_LEVEL_SPLIT is Hugging Face
+ * Sequence[Split(pattern, Isolated), ByteLevel(add_prefix_space=false,
+ * use_regex=false)] for exactly the pattern
+ *   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|
+ *    ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
+ * matched by a code-point scanner over the split classes below; each match
+ * is one BPE word of UTF-8 bytes. */
+#define UDONTOKENIZERS_PRE_TOKENIZER_NONE 0
+#define UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT 1
+
+/* Split classes: OTHER is any code point outside the others, LETTER is
+ * \p{L}, NUMBER is \p{N}, NEWLINE is CR or LF, SPACE is any other \s. */
+#define UDONTOKENIZERS_SPLIT_CLASS_OTHER 0
+#define UDONTOKENIZERS_SPLIT_CLASS_LETTER 1
+#define UDONTOKENIZERS_SPLIT_CLASS_NUMBER 2
+#define UDONTOKENIZERS_SPLIT_CLASS_SPACE 3
+#define UDONTOKENIZERS_SPLIT_CLASS_NEWLINE 4
+
+/* Case-insensitive contraction letters after an apostrophe: COMPLETES ends
+ * 's, 't, 'm and 'd; EXPECTS_E starts 're and 've; EXPECTS_L starts 'll; E
+ * and L are the second letters. */
+#define UDONTOKENIZERS_SPLIT_FOLD_COMPLETES 1
+#define UDONTOKENIZERS_SPLIT_FOLD_EXPECTS_E 2
+#define UDONTOKENIZERS_SPLIT_FOLD_EXPECTS_L 4
+#define UDONTOKENIZERS_SPLIT_FOLD_E 8
+#define UDONTOKENIZERS_SPLIT_FOLD_L 16
 
 typedef struct udontokenizers_model {
   /* scalar_values and merges are sorted for deterministic binary lookup. */
@@ -68,6 +101,20 @@ typedef struct udontokenizers_model {
   const int32_t *merge_hash_slots;
   int32_t merge_hash_mask;
   int32_t merge_hash_multiplier;
+  /* One of UDONTOKENIZERS_PRE_TOKENIZER_*. BYTE_LEVEL_SPLIT models have no
+   * scalar entries and no normalizer: every character becomes the
+   * byte_token_ids of its UTF-8 bytes. Their split classes are ranges: code
+   * points from split_class_starts[i] (ascending, the first is 0) up to the
+   * next start have class split_class_values[i]. split_fold_scalars
+   * (ascending) lists the code points with UDONTOKENIZERS_SPLIT_FOLD_* bits
+   * split_fold_masks. */
+  int32_t pre_tokenizer;
+  const int32_t *split_class_starts;
+  const int32_t *split_class_values;
+  int32_t split_class_count;
+  const int32_t *split_fold_scalars;
+  const int32_t *split_fold_masks;
+  int32_t split_fold_count;
 } udontokenizers_model_t;
 
 /* Encoder workspace: caller-owned int32 words used while one text is encoded.

@@ -120,6 +120,7 @@ static int test_text_layer(void) {
   model.merge_hash_slots = 0;
   model.merge_hash_mask = 0;
   model.merge_hash_multiplier = 0;
+  model.pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_NONE;
 
   /* Added tokens split normalized segments; every segment gets the prefix. */
   EXPECT(udontokenizersEncodeRaw(&model, &text, tokens, 16, &count, workspace,
@@ -504,6 +505,7 @@ static int test_merge_order(void) {
   model.merge_hash_slots = 0;
   model.merge_hash_mask = 0;
   model.merge_hash_multiplier = 0;
+  model.pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_NONE;
 
   for (round = 0; round < 3000; ++round) {
     int32_t merge_count = random_below(MERGES + 1);
@@ -660,6 +662,7 @@ int main(void) {
   model.merge_hash_slots = 0;
   model.merge_hash_mask = 0;
   model.merge_hash_multiplier = 0;
+  model.pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_NONE;
 
   EXPECT(udontokenizersEncode(&model, &text, &tokens, 8, &token_count,
                               workspace, WORKSPACE_WORDS) ==
