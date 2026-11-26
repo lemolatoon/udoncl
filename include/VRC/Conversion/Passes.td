@@ -13,6 +13,25 @@ def LowerONNXToUdonHostPass : Pass<"udoncl-lower-onnx-to-host", "mlir::ModuleOp"
   let summary = "Lower typed ONNX dialect operations directly to Udon library calls";
   let dependentDialects = ["mlir::arith::ArithDialect", "mlir::func::FuncDialect"];
 }
+def TypeONNXContribResultsPass : Pass<"udoncl-type-onnx-contrib-results", "mlir::ModuleOp"> {
+  let summary = "Give ONNX Runtime contrib-op results the element type of their contract";
+  let description = [{
+    Runs first, on the module the ONNX-MLIR importer produced. The importer
+    gives every result of a custom-domain node the element type of the
+    node's first input, and every node after it the element type it derives
+    from its operands, so an operator whose ONNX Runtime contract types its
+    result otherwise starts a chain of wrongly typed results that the
+    verifier rejects (for example a float activation typed ui8).
+
+    com.microsoft::GatherBlockQuantized returns the element type of its
+    scales (input 2), not of its packed data. The pass sets that type and
+    then re-derives, in program order, the results of every custom node and
+    of every listed standard operator whose result has the element type the
+    importer copied from its first operand: such a result takes the new
+    element type of that operand. Results typed by an attribute or by
+    another operand (Cast, Shape, ...) are left alone.
+  }];
+}
 def SpecializeONNXInputsPass : Pass<"udoncl-specialize-onnx-inputs", "mlir::ModuleOp"> {
   let summary = "Specialize public ONNX tensor inputs from explicit dimension bindings";
   let description = [{

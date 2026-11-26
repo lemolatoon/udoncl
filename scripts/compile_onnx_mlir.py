@@ -36,8 +36,11 @@ def canonicalize(
             f'dimensions={";".join(dimensions)} ' +
             f'dimension-bounds={";".join(dimension_bounds)} ' +
             f'input-shapes={";".join(input_shapes)}')
+        # The importer types a contrib-op result like its first input; the
+        # module verifies only once those results have their contract types.
         command = [
-            frontend, model, specialization, '--udoncl-infer-onnx-shapes',
+            frontend, model, '--udoncl-type-onnx-contrib-results',
+            specialization, '--udoncl-infer-onnx-shapes',
             '--verify-each=false', '--shape-inference',
             '--simplify-shape-related-ops-onnx', '--constprop-onnx',
             '--standard-func-return', '--canonicalize',

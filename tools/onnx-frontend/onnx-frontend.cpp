@@ -36,6 +36,7 @@ static llvm::cl::opt<bool> emitBytecode("emit-bytecode",
 int main(int argc, char **argv) {
   llvm::InitLLVM init(argc, argv);
   mlir::registerAllPasses();
+  vrc::registerTypeONNXContribResultsPass();
   vrc::registerSpecializeONNXInputsPass();
   vrc::registerBoundONNXShapeOperandsPass();
   vrc::registerSimplifyONNXEmptyConcatPass();

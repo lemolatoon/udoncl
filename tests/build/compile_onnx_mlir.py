@@ -62,6 +62,15 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertIn('--mlir-elide-elementsattrs-if-larger=64', command)
         self.assertTrue(self.output.is_file())
 
+    def test_contrib_results_are_typed_before_any_other_pass(self):
+        # The importer types a GatherBlockQuantized result like its packed
+        # data; the module only verifies once the contract type is set, so
+        # this runs before the first pass that verifies it.
+        command = self.run_pipeline('onnx.Return\n')
+        self.assertEqual(command[2], '--udoncl-type-onnx-contrib-results')
+        self.assertTrue(str(command[3]).startswith(
+            '--udoncl-specialize-onnx-inputs='))
+
     def test_shape_specialization_is_repo_owned(self):
         command = self.run_pipeline(
             'onnx.Return\n', dimensions=['batch_size=1'],
