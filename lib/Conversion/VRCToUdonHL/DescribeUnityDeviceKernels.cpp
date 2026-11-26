@@ -55,8 +55,10 @@ enum class SiteContract {
   Fixed,
   /// udononnx_gather_axis0_f32 reads an immutable table of any shape the
   /// planner accepts: its inner and axis bounds, and so the table capacity,
-  /// cover the largest table a site gathers from, and at least the
-  /// TinyLlama embedding (32000 x 2048 words).
+  /// are the largest constant table shape its sites gather from (the
+  /// TinyLlama embedding is 32000 x 2048 words, the LFM2 rotary caches
+  /// 128000 x 32). A fixed floor per dimension would combine the widest
+  /// table with the longest one into a capacity no word-texel input holds.
   GatherAxis0,
 };
 
@@ -489,7 +491,7 @@ struct DescribeUnityDeviceKernelsPass
       if (contract->site == SiteContract::GatherAxis0) {
         // (data, indices, output, output words, inner words, axis extent,
         //  index words): at most 16384 output words and INT64 indices.
-        int64_t inner = 2048, axis = 32000;
+        int64_t inner = 1, axis = 1;
         for (runtime::DispatchOp dispatch : kernelSites.dispatches) {
           std::optional<int64_t> siteInner = constantArgument(dispatch, 4);
           std::optional<int64_t> siteAxis = constantArgument(dispatch, 5);

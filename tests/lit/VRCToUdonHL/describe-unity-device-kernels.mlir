@@ -117,3 +117,84 @@ module attributes {
     return %status : i32
   }
 }
+
+// -----
+
+// The axis-0 Gather table bounds are the largest constant table shape its
+// sites read, and nothing more: the LFM2 rotary caches are 128000 rows of 32
+// words, a 4096000-word table. A fixed floor of the TinyLlama embedding
+// width (2048 words) would make the bound 128000 x 2048 words, more than a
+// word-texel input can address.
+
+// CHECK-LABEL: module attributes
+// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 3 : i64, max = 16384 : i64, min = 1 : i64}, {index = 4 : i64, max = 32 : i64, min = 1 : i64}, {index = 5 : i64, max = 128000 : i64, min = 1 : i64}, {index = 6 : i64, max = 2 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"], global_offset = [0, 0, 0], global_size = [32, 1, 1], input_words = [4096000, 32768], kernel = "udononnx_gather_axis0_f32", kernel_id = 242 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 32 : i64}]
+module {
+  func.func @rotary(%cos: !vrc.buffer, %sin: !vrc.buffer, %positions: !vrc.buffer, %cos_out: !vrc.buffer, %sin_out: !vrc.buffer) {
+    %words = arith.constant 32 : i32
+    %axis = arith.constant 128000 : i32
+    %index_words = arith.constant 2 : i32
+    %cos_desc = vrc.dispatch_desc_create %words, %words, %axis, %index_words {
+      kernel_id = 242 : i32, scalar_kinds = ["i32", "i32", "i32", "i32"]
+    } : (i32, i32, i32, i32) -> !vrc.dispatch_desc
+    %cos_event = vrc.dispatch %cos_desc(%cos, %positions, %cos_out) {
+      argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"],
+      resource_accesses = ["read", "read", "write"],
+      global_offset = array<i32: 0, 0, 0>,
+      global_size = array<i32: 32, 1, 1>,
+      kernel_id = 242 : i32,
+      local_size = array<i32: 1, 1, 1>
+    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer, !vrc.buffer) -> !vrc.event
+    %sin_desc = vrc.dispatch_desc_create %words, %words, %axis, %index_words {
+      kernel_id = 242 : i32, scalar_kinds = ["i32", "i32", "i32", "i32"]
+    } : (i32, i32, i32, i32) -> !vrc.dispatch_desc
+    %sin_event = vrc.dispatch %sin_desc(%sin, %positions, %sin_out) {
+      argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"],
+      resource_accesses = ["read", "read", "write"],
+      global_offset = array<i32: 0, 0, 0>,
+      global_size = array<i32: 32, 1, 1>,
+      kernel_id = 242 : i32,
+      local_size = array<i32: 1, 1, 1>
+    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer, !vrc.buffer) -> !vrc.event
+    return
+  }
+}
+
+// -----
+
+// The TinyLlama embedding (32000 rows of 2048 words) and a smaller table
+// share the bounds of the embedding.
+
+// CHECK-LABEL: module attributes
+// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 3 : i64, max = 16384 : i64, min = 1 : i64}, {index = 4 : i64, max = 2048 : i64, min = 1 : i64}, {index = 5 : i64, max = 32000 : i64, min = 1 : i64}, {index = 6 : i64, max = 2 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"], global_offset = [0, 0, 0], global_size = [2048, 1, 1], input_words = [65536000, 32768], kernel = "udononnx_gather_axis0_f32", kernel_id = 242 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 2048 : i64}]
+module {
+  func.func @embed(%table: !vrc.buffer, %small: !vrc.buffer, %tokens: !vrc.buffer, %hidden: !vrc.buffer, %rows: !vrc.buffer) {
+    %words = arith.constant 2048 : i32
+    %axis = arith.constant 32000 : i32
+    %small_inner = arith.constant 32 : i32
+    %small_axis = arith.constant 2048 : i32
+    %index_words = arith.constant 2 : i32
+    %embed_desc = vrc.dispatch_desc_create %words, %words, %axis, %index_words {
+      kernel_id = 242 : i32, scalar_kinds = ["i32", "i32", "i32", "i32"]
+    } : (i32, i32, i32, i32) -> !vrc.dispatch_desc
+    %embed = vrc.dispatch %embed_desc(%table, %tokens, %hidden) {
+      argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"],
+      resource_accesses = ["read", "read", "write"],
+      global_offset = array<i32: 0, 0, 0>,
+      global_size = array<i32: 2048, 1, 1>,
+      kernel_id = 242 : i32,
+      local_size = array<i32: 1, 1, 1>
+    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer, !vrc.buffer) -> !vrc.event
+    %small_desc = vrc.dispatch_desc_create %words, %small_inner, %small_axis, %index_words {
+      kernel_id = 242 : i32, scalar_kinds = ["i32", "i32", "i32", "i32"]
+    } : (i32, i32, i32, i32) -> !vrc.dispatch_desc
+    %small_event = vrc.dispatch %small_desc(%small, %tokens, %rows) {
+      argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"],
+      resource_accesses = ["read", "read", "write"],
+      global_offset = array<i32: 0, 0, 0>,
+      global_size = array<i32: 2048, 1, 1>,
+      kernel_id = 242 : i32,
+      local_size = array<i32: 1, 1, 1>
+    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer, !vrc.buffer) -> !vrc.event
+    return
+  }
+}
