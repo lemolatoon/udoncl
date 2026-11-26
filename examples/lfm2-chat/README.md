@@ -130,4 +130,7 @@ tables and the real ArgMax kernel, and checks every export against Hugging
 Face `tokenizers` and the chat template, including the conv state copies,
 both restore paths and the ArgMax over the first 64400 logits.
 `lfm2-real-onnx-native` decodes the real q4 graph natively against ONNX
-Runtime with the same bindings.
+Runtime with the same bindings. `lfm2-chat-unity-library`
+(`tests/build/lfm2_chat_unity_library.py`) builds this example against the
+installed SDK with the cached model and tokenizer, and fails if the Unity
+library stops compiling to Udon assembly; it does not run it.
