@@ -90,6 +90,7 @@ class Harness:
         synthesized kernels and the names of its partial-output kernels.
         """
         host = self.output / f"{name}.mlir"
+        static_data = self.output / f"{name}-static"
         self.run(
             [
                 sys.executable,
@@ -101,6 +102,8 @@ class Harness:
                 self.frontend,
                 *arguments,
                 "--lower-to-host",
+                "--static-data-directory",
+                static_data,
             ]
         )
         generic = self.output / f"{name}.generic.mlir"
@@ -164,7 +167,7 @@ class Harness:
                 )
                 fragment = self.spirv(bundle / f"kernels/kernel_{kernel_id}.hlsl", "frag")
                 kernels.append(f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars}")
-        return Host(generic.read_text(encoding="utf-8")), kernels, partial
+        return Host(generic.read_text(encoding="utf-8"), static_data.as_posix()), kernels, partial
 
 
 class Session:
@@ -186,6 +189,8 @@ class Session:
                 self.lines.append(f"buffer {entry[1]:x} {entry[2]}")
             elif entry[0] == "words":
                 self.lines.append(f"words {entry[1]:x} {len(entry[2])} " + " ".join(f"{word:x}" for word in entry[2]))
+            elif entry[0] == "load":
+                self.lines.append(f"load {entry[1]:x} {entry[3]} {entry[2]}")
             elif entry[0] == "dispatch":
                 self.lines.append(f"dispatch {entry[1]} {len(entry[2])} " + " ".join(f"{word:x}" for word in entry[2]))
             elif entry[0] == "copy":

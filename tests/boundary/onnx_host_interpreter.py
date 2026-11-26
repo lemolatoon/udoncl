@@ -9,7 +9,9 @@ the Device and OpenCL calls they make recorded instead of executed:
   kernel with its raw 32-bit arguments (buffer handles and scalars, in kernel
   argument order);
 - `__vrc_opencl_static_tensor` returns the handle of a static tensor whose
-  words come from the module's `udoncl.static_tensors`;
+  words come from the module's `udoncl.static_tensors`, or, for a tensor
+  externalized to the static data directory, from its `tensor_<id>.bytes`
+  (recorded as a load of that file);
 - buffer copies, fills and uploads are recorded too;
 - buffers the Host creates get fresh handles.
 
@@ -258,7 +260,8 @@ def _dense_values(text: str):
 
 
 def static_tensor_words(module_text: str) -> dict:
-    """The Device words of every static tensor of the module, by id."""
+    """The Device words of every static tensor of the module, by id; the
+    byte length of a tensor whose payload is externalized."""
     tensors = {}
     start = module_text.find("udoncl.static_tensors = [")
     if start < 0:
@@ -271,6 +274,9 @@ def static_tensor_words(module_text: str) -> dict:
         for part in _split_top(entry):
             key, _, value = part.partition(" = ")
             fields[key.strip()] = value.strip()
+        if "data" not in fields:
+            tensors[_integer_attribute(fields["id"])] = _integer_attribute(fields["byte_length"])
+            continue
         data = fields["data"]
         dense = data[data.index("<") + 1 : _matching(data, data.index("<"), "<", ">")]
         shape_text = re.search(r"tensor<([^>]*)>", data[data.rindex(":") :]).group(1)
@@ -305,7 +311,8 @@ def static_tensor_words(module_text: str) -> dict:
 class Host:
     """The generated dispatchers of one finalized ONNX Host module."""
 
-    def __init__(self, generic_text: str):
+    def __init__(self, generic_text: str, static_data_directory=None):
+        self.static_data_directory = static_data_directory
         self.text = generic_text
         lines = generic_text.splitlines()
         self.functions = _parse_functions(lines)
@@ -370,8 +377,16 @@ class Host:
         if callee == "__vrc_opencl_static_tensor":
             identifier, _ = arguments
             if identifier not in self.static_handles:
-                pointer = self.create_buffer(len(self.static_tensors[identifier]))
-                self.trace.append(("words", pointer.key, self.static_tensors[identifier]))
+                tensor = self.static_tensors[identifier]
+                if isinstance(tensor, int):
+                    if self.static_data_directory is None:
+                        raise InterpreterError(f"static tensor {identifier} is externalized")
+                    pointer = self.create_buffer((tensor + 3) // 4)
+                    path = f"{self.static_data_directory}/tensor_{identifier}.bytes"
+                    self.trace.append(("load", pointer.key, path, tensor))
+                else:
+                    pointer = self.create_buffer(len(tensor))
+                    self.trace.append(("words", pointer.key, tensor))
                 self.static_handles[identifier] = pointer.key
             return self.static_handles[identifier]
         if callee == "__vrc_opencl_await":

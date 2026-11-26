@@ -10,6 +10,7 @@
 //   buffer <handle> <words>
 //   words <handle> <count> <word>...         (hexadecimal words)
 //   fill <handle> <word>
+//   load <handle> <bytes> <path>             (a static tensor payload)
 //   dispatch <kernel> <count> <argument>...  (hexadecimal 32-bit words)
 //   copy <source> <destination> <source-byte> <destination-byte> <bytes>
 //   save <handle> <words> <path>
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -34,10 +36,14 @@ size_t udonblas_arena_sgemm_cpu_gid_y;
 size_t udondnn_large_pointwise_cpu_gid_x;
 size_t udondnn_large_pointwise_cpu_gid_y;
 size_t udononnx_unary_cpu_gid;
+size_t udonaten_arena_rms_cpu_gid_x;
+size_t udonaten_arena_rms_cpu_gid_y;
 
 #include "../../libraries/udonblas/device/arena_sgemm.cl"
 #include "../../libraries/udononnxoperators/device/reindex.cl"
 #include "../../libraries/udononnxoperators/device/unary.cl"
+// It maps sqrt to sqrtf for the CPU build.
+#include "../../libraries/udonaten/device/arena_rms_norm.cl"
 // Last: it maps exp to expf for the CPU build.
 #include "../../libraries/udondnn/device/large_pointwise.cl"
 
@@ -152,6 +158,22 @@ public:
                           asInt(a[11]), asFloat(a[12]), asFloat(a[13]),
                           asFloat(a[14]));
                     });
+    } else if (name == "udonaten_arena_rms_norm_reduce") {
+      expect(4);
+      forEachWord2D(a[1], udonaten_arena_rms_cpu_gid_x,
+                    udonaten_arena_rms_cpu_gid_y, [&] {
+                      udonaten_arena_rms_norm_reduce(floats(a[0]), floats(a[1]),
+                                                     asInt(a[2]), asInt(a[3]));
+                    });
+    } else if (name == "udonaten_arena_rms_norm_finalize") {
+      expect(8);
+      forEachWord2D(a[3], udonaten_arena_rms_cpu_gid_x,
+                    udonaten_arena_rms_cpu_gid_y, [&] {
+                      udonaten_arena_rms_norm_finalize(
+                          floats(a[0]), floats(a[1]), floats(a[2]),
+                          floats(a[3]), asInt(a[4]), asInt(a[5]), asFloat(a[6]),
+                          asInt(a[7]));
+                    });
     } else if (name == "udononnx_unary_f32") {
       expect(4);
       forEachWord(a[1], udononnx_unary_cpu_gid, [&] {
@@ -215,8 +237,11 @@ int main(int argc, char **argv) {
                           kernel.hlsl, kernel.width, kernel.height,
                           kernel.inputs});
     // Constructing the session compiles every fragment; a rejected shader
-    // throws with the compiler diagnostics.
-    native_opencl::Session session("", bindings, vertex);
+    // throws with the compiler diagnostics. A trace without synthesized
+    // kernels needs no renderer.
+    std::optional<native_opencl::Session> session;
+    if (!bindings.empty())
+      session.emplace("", bindings, vertex);
 
     Executor executor;
     for (const auto &[name, kernel] : fused)
@@ -235,6 +260,16 @@ int main(int argc, char **argv) {
         size_t count = std::stoul(command[2]);
         for (size_t index = 0; index < count; ++index)
           buffer.at(index) = hex(command[3 + index]);
+      } else if (verb == "load") {
+        Words &buffer = executor.buffer(hex(command[1]));
+        size_t bytes = std::stoul(command[2]);
+        std::ifstream payload(command[3], std::ios::binary);
+        if (!payload || bytes > buffer.size() * 4)
+          throw std::runtime_error("cannot load " + command[3]);
+        payload.read(reinterpret_cast<char *>(buffer.data()),
+                     static_cast<std::streamsize>(bytes));
+        if (payload.gcount() != static_cast<std::streamsize>(bytes))
+          throw std::runtime_error("short payload " + command[3]);
       } else if (verb == "fill") {
         Words &buffer = executor.buffer(hex(command[1]));
         std::fill(buffer.begin(), buffer.end(), hex(command[2]));
@@ -262,7 +297,7 @@ int main(int argc, char **argv) {
         Words result(kernel.words);
         // The draw starts from the target's words, which a partial-output
         // kernel keeps where it writes nothing.
-        if (!session.drawGather(
+        if (!session->drawGather(
                 kernel.id, inputs.data(), inputs.size(), kernel.words * 4,
                 reinterpret_cast<const unsigned char *>(scalars.data()),
                 scalars.size() * 4,
@@ -297,7 +332,8 @@ int main(int argc, char **argv) {
       }
     }
     std::cout << "dispatches=" << dispatches << " draws=" << draws
-              << " device=\"" << session.deviceName() << "\"\n";
+              << " device=\"" << (session ? session->deviceName() : "none")
+              << "\"\n";
     return 0;
   } catch (const std::exception &failure) {
     std::cerr << failure.what() << "\n";
