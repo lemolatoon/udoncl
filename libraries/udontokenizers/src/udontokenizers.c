@@ -1189,21 +1189,30 @@ static udontokenizersStatus_t invalidate_run(udontokenizers_decoder_t *decoder,
   return UDONTOKENIZERS_STATUS_SUCCESS;
 }
 
+/* Ends an open byte run. An incomplete UTF-8 sequence at its end is invalid:
+ * a byte-fallback run then becomes one U+FFFD per byte, a ByteLevel run
+ * gets one U+FFFD for the incomplete sequence. */
 static udontokenizersStatus_t end_run(udontokenizers_decoder_t *decoder,
                                       int32_t *output) {
   udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
-  if (decoder->run_bytes && !decoder->run_invalid && decoder->pending_remaining)
-    status = invalidate_run(decoder, output);
+  if (decoder->run_bytes && decoder->pending_remaining) {
+    if (decoder->run_byte_level)
+      status = emit_unit(decoder, output, UDONTOKENIZERS_REPLACEMENT_CHARACTER);
+    else if (!decoder->run_invalid)
+      status = invalidate_run(decoder, output);
+  }
   decoder->run_bytes = 0;
   decoder->run_invalid = 0;
+  decoder->run_byte_level = 0;
   decoder->pending_remaining = 0;
   return status;
 }
 
 /* Makes every written unit final. Called only while no byte-fallback run is
- * open. The leading strip is decided here, on units that can no longer
- * change: while it is still pending no unit is final yet, so removing a
- * leading unit moves only the units of this call. */
+ * open; an open ByteLevel run has written nothing yet. The leading strip is
+ * decided here, on units that can no longer change: while it is still pending
+ * no unit is final yet, so removing a leading unit moves only the units of this
+ * call. */
 static void finalize_units(const udontokenizers_model_t *model,
                            udontokenizers_decoder_t *decoder, int32_t *output) {
   while (decoder->strip_pending > 0 && decoder->count > 0) {
@@ -1220,8 +1229,80 @@ static void finalize_units(const udontokenizers_model_t *model,
   decoder->final_count = decoder->count;
 }
 
+/* Starts a UTF-8 sequence at `byte`: emits an ASCII byte, holds a valid
+ * leading byte with the range of its first continuation byte, and returns 0
+ * for a byte that cannot start a sequence. */
+static int32_t start_sequence(udontokenizers_decoder_t *decoder,
+                              int32_t *output, int32_t byte,
+                              udontokenizersStatus_t *status) {
+  decoder->pending_lower = 0x80;
+  decoder->pending_upper = 0xbf;
+  if (byte <= 0x7f) {
+    *status = emit_unit(decoder, output, byte);
+  } else if (byte >= 0xc2 && byte <= 0xdf) {
+    decoder->pending_scalar = byte & 0x1f;
+    decoder->pending_remaining = 1;
+  } else if (byte >= 0xe0 && byte <= 0xef) {
+    /* Selects, not branches: Udon lowers no switch over a narrowed byte. */
+    decoder->pending_scalar = byte & 0x0f;
+    decoder->pending_remaining = 2;
+    decoder->pending_lower = byte == 0xe0 ? 0xa0 : 0x80;
+    decoder->pending_upper = byte == 0xed ? 0x9f : 0xbf;
+  } else if (byte >= 0xf0 && byte <= 0xf4) {
+    decoder->pending_scalar = byte & 0x07;
+    decoder->pending_remaining = 3;
+    decoder->pending_lower = byte == 0xf0 ? 0x90 : 0x80;
+    decoder->pending_upper = byte == 0xf4 ? 0x8f : 0xbf;
+  } else {
+    return 0;
+  }
+  return 1;
+}
+
+/* One byte of a ByteLevel token. Hugging Face joins the bytes of all tokens
+ * and decodes them with String::from_utf8_lossy, which replaces each maximal
+ * invalid subsequence with one U+FFFD: a byte that cannot start a sequence,
+ * or the valid start of a sequence that the next byte does not continue (that
+ * byte is then decoded again). Nothing is written for the bytes of an
+ * incomplete sequence, so every written unit is final. */
+static udontokenizersStatus_t
+decode_level_byte(udontokenizers_decoder_t *decoder, int32_t *output,
+                  int32_t byte) {
+  udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
+  if (decoder->run_bytes && !decoder->run_byte_level) {
+    status = end_run(decoder, output);
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return status;
+  }
+  decoder->run_byte_level = 1;
+  ++decoder->run_bytes;
+  if (decoder->pending_remaining) {
+    if (byte >= decoder->pending_lower && byte <= decoder->pending_upper) {
+      decoder->pending_scalar = (decoder->pending_scalar << 6) | (byte & 0x3f);
+      decoder->pending_lower = 0x80;
+      decoder->pending_upper = 0xbf;
+      if (--decoder->pending_remaining)
+        return UDONTOKENIZERS_STATUS_SUCCESS;
+      return emit_scalar(decoder, output, decoder->pending_scalar);
+    }
+    decoder->pending_remaining = 0;
+    status = emit_unit(decoder, output, UDONTOKENIZERS_REPLACEMENT_CHARACTER);
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return status;
+  }
+  if (!start_sequence(decoder, output, byte, &status))
+    status = emit_unit(decoder, output, UDONTOKENIZERS_REPLACEMENT_CHARACTER);
+  return status;
+}
+
 static udontokenizersStatus_t decode_byte(udontokenizers_decoder_t *decoder,
                                           int32_t *output, int32_t byte) {
+  udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
+  if (decoder->run_bytes && decoder->run_byte_level) {
+    status = end_run(decoder, output);
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return status;
+  }
   if (!decoder->run_bytes)
     decoder->run_start = decoder->count;
   ++decoder->run_bytes;
@@ -1237,31 +1318,9 @@ static udontokenizersStatus_t decode_byte(udontokenizers_decoder_t *decoder,
       return UDONTOKENIZERS_STATUS_SUCCESS;
     return emit_scalar(decoder, output, decoder->pending_scalar);
   }
-  decoder->pending_lower = 0x80;
-  decoder->pending_upper = 0xbf;
-  if (byte <= 0x7f)
-    return emit_unit(decoder, output, byte);
-  if (byte >= 0xc2 && byte <= 0xdf) {
-    decoder->pending_scalar = byte & 0x1f;
-    decoder->pending_remaining = 1;
-  } else if (byte >= 0xe0 && byte <= 0xef) {
-    decoder->pending_scalar = byte & 0x0f;
-    decoder->pending_remaining = 2;
-    if (byte == 0xe0)
-      decoder->pending_lower = 0xa0;
-    else if (byte == 0xed)
-      decoder->pending_upper = 0x9f;
-  } else if (byte >= 0xf0 && byte <= 0xf4) {
-    decoder->pending_scalar = byte & 0x07;
-    decoder->pending_remaining = 3;
-    if (byte == 0xf0)
-      decoder->pending_lower = 0x90;
-    else if (byte == 0xf4)
-      decoder->pending_upper = 0x8f;
-  } else {
+  if (!start_sequence(decoder, output, byte, &status))
     return invalidate_run(decoder, output);
-  }
-  return UDONTOKENIZERS_STATUS_SUCCESS;
+  return status;
 }
 
 udontokenizersStatus_t udontokenizersDecoderBeginRaw(
@@ -1282,6 +1341,7 @@ udontokenizersStatus_t udontokenizersDecoderBeginRaw(
   decoder->pending_lower = 0x80;
   decoder->pending_upper = 0xbf;
   decoder->status = UDONTOKENIZERS_STATUS_SUCCESS;
+  decoder->run_byte_level = 0;
   if (model->vocab_count <= 0 || !model->piece_offsets ||
       !model->piece_code_units || !model->piece_kinds ||
       model->decoder_strip_scalar < -1 ||
@@ -1299,7 +1359,7 @@ udontokenizersDecoderAppendRaw(const udontokenizers_model_t *model,
                                udontokenizers_decoder_t *decoder,
                                int32_t token_id, int32_t *output) {
   int32_t kind;
-  udontokenizersStatus_t status;
+  udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
   if (!model || !decoder || !output)
     return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
   if (decoder->status != UDONTOKENIZERS_STATUS_SUCCESS)
@@ -1309,10 +1369,21 @@ udontokenizersDecoderAppendRaw(const udontokenizers_model_t *model,
     return UDONTOKENIZERS_STATUS_INVALID_TOKEN;
   }
   kind = model->piece_kinds[token_id];
-  if (kind == UDONTOKENIZERS_PIECE_SPECIAL && decoder->skip_special_tokens)
+  if ((kind == UDONTOKENIZERS_PIECE_SPECIAL ||
+       kind == UDONTOKENIZERS_PIECE_SPECIAL_BYTES) &&
+      decoder->skip_special_tokens)
     return UDONTOKENIZERS_STATUS_SUCCESS;
   if (kind >= 0) {
     status = decode_byte(decoder, output, kind & 0xff);
+  } else if (kind == UDONTOKENIZERS_PIECE_BYTES ||
+             kind == UDONTOKENIZERS_PIECE_SPECIAL_BYTES) {
+    const uint16_t *code_units = model->piece_code_units;
+    int32_t index = model->piece_offsets[token_id];
+    int32_t end = model->piece_offsets[token_id + 1];
+    for (; index < end && status == UDONTOKENIZERS_STATUS_SUCCESS; ++index)
+      status = decode_level_byte(decoder, output, code_units[index] & 0xff);
+    if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+      finalize_units(model, decoder, output);
   } else {
     status = end_run(decoder, output);
     if (status == UDONTOKENIZERS_STATUS_SUCCESS) {

@@ -282,14 +282,21 @@ udontokenizersStatus_t udontokenizersEncoderAppendChatGenerationPromptRaw(
     udontokenizers_encoder_t *encoder, int32_t *workspace);
 
 /* Incremental decode to UTF-16 code units (one per int32 element), matching
- * Hugging Face `decode` for Replace/ByteFallback/Fuse/Strip decoders. A run of
- * byte-fallback pieces that is not valid UTF-8 becomes one U+FFFD per byte.
+ * Hugging Face `decode` for Replace/ByteFallback/Fuse/Strip decoders and for
+ * the ByteLevel decoder. A run of byte-fallback pieces that is not valid
+ * UTF-8 becomes one U+FFFD per byte. ByteLevel pieces are joined into one
+ * byte string, whose maximal invalid UTF-8 subsequences become one U+FFFD
+ * each, as Rust's String::from_utf8_lossy; a skipped special token does not
+ * interrupt it.
  *
  * Streaming: the first `final_count` output units are final. The leading
  * strip is already applied to them and they never change, so they are always
  * a prefix of the text Finish produces. The units of an open byte-fallback
  * run are withheld until the run ends, because Hugging Face replaces the
- * whole run when any part of it is invalid UTF-8.
+ * whole run when any part of it is invalid UTF-8. A ByteLevel decoder holds
+ * only the bytes of an incomplete UTF-8 sequence at the end, across token
+ * boundaries, until a byte completes it or shows it invalid, so a streamed
+ * character is never split.
  *
  * StepRaw is the counterpart of Hugging Face `DecodeStream.step`: it appends
  * one token and reports the units that became final as
@@ -312,6 +319,7 @@ typedef struct udontokenizers_decoder {
   int32_t pending_lower;
   int32_t pending_upper;
   int32_t status;
+  int32_t run_byte_level;
 } udontokenizers_decoder_t;
 
 udontokenizersStatus_t udontokenizersDecoderBeginRaw(

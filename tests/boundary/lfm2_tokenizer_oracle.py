@@ -6,10 +6,15 @@ with udontokenizers.c into a C harness generated here. It compares:
 - udontokenizersPreTokenizeRaw with the pinned `pre_tokenize_str` on an
   edge-case corpus and seeded random text;
 - one-shot and bounded encoding with `Tokenizer.encode` (BOS included);
-- one-shot and streamed decoding with `Tokenizer.decode`.
+- one-shot and streamed decoding with `Tokenizer.decode`. After every
+  streamed token the final text is the text of all bytes so far except an
+  incomplete UTF-8 sequence at the end, which is held until it completes or
+  turns out invalid.
 """
 
 import importlib.util
+import itertools
+import json
 import os
 from pathlib import Path
 import random
@@ -136,6 +141,102 @@ oracle = [(utf16_units(text), tokenizer.encode(text).ids) for text in cases]
 assert sum(len(text.encode("utf-8")) for text in cases[-1:]) + 1 <= MAX_SYMBOLS
 too_long = utf16_units("あ" * (MAX_SYMBOLS // 3 + 1))
 
+# Decoding: ordinary and Japanese text, byte-level tokens that split UTF-8
+# sequences, invalid and truncated sequences, and special tokens kept or
+# skipped (Hugging Face joins the bytes around a skipped token).
+vocabulary = tokenizer.get_vocab()
+alphabet = table_compiler._byte_level_alphabet()
+byte = {value: vocabulary[alphabet[value]] for value in range(256)}
+special_ids = {
+    token["id"]
+    for token in json.loads((generated / "manifest.json").read_text(encoding="utf-8"))[
+        "added_tokens"
+    ]
+    if token["special"]
+}
+decode_cases = [tokenizer.encode(text).ids for text in cases[:14]]
+decode_cases += [
+    [byte[0xE3]],
+    [byte[0xE3], byte[0x81]],
+    [byte[0xE3], byte[0x81], byte[0x82]],
+    [byte[0xE3], 7, byte[0x81], byte[0x82]],
+    [byte[0xE3], 1, byte[0x81], 7, byte[0x82], 2],
+    [byte[0xF0], byte[0x9F], byte[0x8D], byte[0x9C], 7, byte[0xC3]],
+    [byte[0xE0], byte[0x80], byte[0x80], byte[0xED], byte[0xA0], byte[0x80]],
+    [byte[0xC0], byte[0xAF], byte[0xFF], byte[0x80], byte[0xF4], byte[0x90]],
+    [byte[0xF0], byte[0x9F], byte[0x41]],
+    [byte[0xE3], byte[0xE3], byte[0x81], byte[0x82]],
+    [10, 64011, 64014, 11, 7],
+    [],
+    [7],
+]
+vocabulary_size = tokenizer.get_vocab_size()
+multibyte = [
+    token_id
+    for piece, token_id in sorted(vocabulary.items(), key=lambda item: item[1])
+    if token_id not in special_ids and any(ord(character) >= 0x80 for character in piece)
+][:4000]
+for _ in range(80):
+    ids = []
+    for _ in range(generator.randrange(1, 20)):
+        kind = generator.randrange(10)
+        if kind < 4:
+            ids.append(byte[generator.choice([0x20, 0x41, 0xC3, 0xA9, 0xE3, 0x81, 0x82, 0xF0, 0x9F, 0x8D, 0x9C, 0xFF, 0xED, 0xA0, 0x80])])
+        elif kind < 5:
+            ids.append(generator.choice([1, 2, 6, 7, 10, 64011]))
+        elif kind < 8:
+            ids.append(generator.choice(multibyte))
+        else:
+            ids.append(generator.randrange(vocabulary_size))
+    decode_cases.append(ids)
+
+
+def incomplete_suffix(data: bytes) -> int:
+    """Length of the incomplete but valid UTF-8 sequence that ends `data`."""
+    for length in (3, 2, 1):
+        suffix = data[-length:]
+        if len(suffix) != length or not 0xC2 <= suffix[0] <= 0xF4:
+            continue
+        need = 2 if suffix[0] <= 0xDF else 3 if suffix[0] <= 0xEF else 4
+        if need <= length:
+            continue
+        for tail in itertools.product((0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF), repeat=need - length):
+            try:
+                (suffix + bytes(tail)).decode("utf-8")
+                return length
+            except UnicodeDecodeError:
+                pass
+    return 0
+
+
+def piece_bytes(token_id: int) -> bytes:
+    """The ByteLevel decoder's bytes of one token."""
+    piece = tokenizer.id_to_token(token_id)
+    if all(character in alphabet for character in piece):
+        return bytes(alphabet.index(character) for character in piece)
+    return piece.encode("utf-8")
+
+
+decode_oracle = []
+for ids in decode_cases:
+    for skip in (True, False):
+        expected = tokenizer.decode(ids, skip_special_tokens=skip)
+        # The final text after each token: the bytes so far without a
+        # trailing incomplete sequence, with each maximal invalid subsequence
+        # replaced (Python's "replace" follows the same Unicode practice as
+        # Rust's from_utf8_lossy).
+        data = b""
+        stream_lengths = []
+        for token_id in ids:
+            if not (skip and token_id in special_ids):
+                data += piece_bytes(token_id)
+            held = incomplete_suffix(data)
+            stream_lengths.append(
+                utf16_length(data[: len(data) - held].decode("utf-8", "replace"))
+            )
+        assert data.decode("utf-8", "replace") == expected, (ids, skip)
+        decode_oracle.append((ids, skip, utf16_units(expected), stream_lengths))
+
 
 def c_array(ctype: str, name: str, values) -> str:
     body = ", ".join(str(value) for value in values) or "0"
@@ -238,6 +339,47 @@ lines.extend(
         "  }",
     ]
 )
+for case_index, (ids, skip, expected, stream_lengths) in enumerate(decode_oracle):
+    lines.extend(
+        [
+            "  {",
+            c_array("int32_t", "ids", ids),
+            c_array("int32_t", "expected", expected),
+            c_array("int32_t", "stream_lengths", stream_lengths),
+            "    static int32_t units[1024];",
+            "    int32_t count = -1;",
+            "    int32_t index;",
+            "    int32_t streamed = 0;",
+            "    int32_t offset = -1;",
+            "    int32_t length = -1;",
+            "    udontokenizers_decoder_t decoder;",
+            f"    udontokenizersStatus_t status = udontokenizersDecoderBeginRaw(&model, &decoder, units, 1024, {int(skip)});",
+            f"    for (index = 0; status == UDONTOKENIZERS_STATUS_SUCCESS && index < {len(ids)}; ++index)",
+            "      status = udontokenizersDecoderAppendRaw(&model, &decoder, ids[index], units);",
+            "    if (status == UDONTOKENIZERS_STATUS_SUCCESS)",
+            "      status = udontokenizersDecoderFinishRaw(&model, &decoder, units, &count);",
+            f'    failures += check("decode", {case_index}, status, units, count, expected, {len(expected)});',
+            "    /* Streamed: the chunks tile the text, and after every token",
+            "     * exactly the bytes before a trailing incomplete sequence are",
+            "     * final. */",
+            f"    status = udontokenizersDecoderBeginRaw(&model, &decoder, units, 1024, {int(skip)});",
+            f"    for (index = 0; status == UDONTOKENIZERS_STATUS_SUCCESS && index < {len(ids)}; ++index) {{",
+            "      status = udontokenizersDecoderStepRaw(&model, &decoder, ids[index], units, &offset, &length);",
+            "      if (status != UDONTOKENIZERS_STATUS_SUCCESS)",
+            "        break;",
+            "      if (offset != streamed || offset + length != stream_lengths[index]) {",
+            f'        fprintf(stderr, "decode-stream {case_index}: token %d chunk %d+%d after %d, want %d\\n", (int)index, (int)offset, (int)length, (int)streamed, (int)stream_lengths[index]);',
+            "        ++failures;",
+            "      }",
+            "      streamed = offset + length;",
+            f'      failures += check("decode-stream-prefix", {case_index}, status, units, streamed, expected, streamed);',
+            "    }",
+            "    if (status == UDONTOKENIZERS_STATUS_SUCCESS)",
+            "      status = udontokenizersDecoderFinishRaw(&model, &decoder, units, &count);",
+            f'    failures += check("decode-stream", {case_index}, status, units, count, expected, {len(expected)});',
+            "  }",
+        ]
+    )
 lines.extend(["  return failures;", "}", ""])
 output.mkdir(parents=True, exist_ok=True)
 harness = output / "oracle.c"
@@ -278,5 +420,5 @@ result = subprocess.run([str(executable)])
 assert result.returncode == 0, f"LFM2 tokenizer oracle failures: {result.returncode}"
 print(
     "lfm2_tokenizer_oracle=passed "
-    f"pre_tokenize={len(split_oracle)} encode={len(oracle)}"
+    f"pre_tokenize={len(split_oracle)} encode={len(oracle)} decode={len(decode_oracle)}"
 )
