@@ -1,4 +1,4 @@
-// RUN: %vrc-opt --udoncl-decompose-onnx-group-query-attention %s | %FileCheck %s
+// RUN: %vrc-opt --split-input-file --udoncl-decompose-onnx-group-query-attention %s | %FileCheck %s
 
 // com.microsoft::GroupQueryAttention of one new position over a past of
 // `past` positions, under the contract that the attention mask is all ones:
@@ -76,3 +76,42 @@ module {
 // CHECK: %[[OUT:.*]] = "onnx.Reshape"(%[[CT]], %{{.*}}) {{.*}} -> tensor<1x1x32xf32>
 // CHECK-NOT: GroupQueryAttention
 // CHECK: onnx.Return %[[OUT]], %[[PRESENT_K]], %[[PRESENT_V]]
+
+// -----
+
+// With a static past the import folds Cast(mask.shape[1]) to a constant;
+// a constant equal to the static mask extent is the same contract.
+
+module {
+  func.func @static_past(
+      %query: tensor<1x1x32xf32>, %key: tensor<1x1x16xf32>,
+      %value: tensor<1x1x16xf32>, %mask: tensor<1x4xi64>,
+      %past_key: tensor<1x2x3x8xf32>, %past_value: tensor<1x2x3x8xf32>)
+      -> (tensor<1x1x32xf32>, tensor<1x2x4x8xf32>, tensor<1x2x4x8xf32>) {
+    %axes = onnx.Constant dense<1> : tensor<1xi64>
+    %one = onnx.Constant dense<1> : tensor<1xi64>
+    %four = onnx.Constant dense<4> : tensor<i32>
+    %none = "onnx.NoValue"() {value} : () -> none
+    %count = "onnx.ReduceSum"(%mask, %axes)
+        <{keepdims = 0 : si64, noop_with_empty_axes = 0 : si64}>
+        : (tensor<1x4xi64>, tensor<1xi64>) -> tensor<1xi64>
+    %last = "onnx.Sub"(%count, %one) : (tensor<1xi64>, tensor<1xi64>) -> tensor<1xi64>
+    %seqlens = "onnx.Cast"(%last) <{saturate = 1 : si64, to = i32}>
+        : (tensor<1xi64>) -> tensor<1xi32>
+    %attention:3 = "onnx.Custom"(%query, %key, %value, %past_key, %past_value,
+                                 %seqlens, %four, %none, %none)
+        <{function_name = "GroupQueryAttention"}>
+        {domain_name = "com.microsoft", kv_num_heads = 2 : si64,
+         num_heads = 4 : si64, scale = 1.250000e-01 : f32}
+        : (tensor<1x1x32xf32>, tensor<1x1x16xf32>, tensor<1x1x16xf32>,
+           tensor<1x2x3x8xf32>, tensor<1x2x3x8xf32>, tensor<1xi32>,
+           tensor<i32>, none, none)
+        -> (tensor<1x1x32xf32>, tensor<1x2x4x8xf32>, tensor<1x2x4x8xf32>)
+    "onnx.Return"(%attention#0, %attention#1, %attention#2)
+        : (tensor<1x1x32xf32>, tensor<1x2x4x8xf32>, tensor<1x2x4x8xf32>) -> ()
+  }
+}
+
+// CHECK-LABEL: func.func @static_past
+// CHECK: "onnx.Concat"({{.*}}) <{axis = 2 : si64}> : (tensor<1x2x3x8xf32>, tensor<1x2x1x8xf32>) -> tensor<1x2x4x8xf32>
+// CHECK-NOT: GroupQueryAttention

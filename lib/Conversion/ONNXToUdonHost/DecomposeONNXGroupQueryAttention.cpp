@@ -141,6 +141,18 @@ Value totalLengthMask(Value total) {
   return shape->getOperand(0);
 }
 
+/// Whether total_sequence_length is a constant that equals the static
+/// extent of the mask, the form Cast(mask.shape[1]) folds to when the mask
+/// has a static shape.
+bool isStaticExtent(Value total, Value mask) {
+  Operation *cast = producer(total, "onnx.Cast");
+  Value extent = cast && castsTo(cast, 32) ? cast->getOperand(0) : total;
+  auto values = onnx_rewrite::constantIntegers(extent);
+  auto type = dyn_cast<RankedTensorType>(mask.getType());
+  return values && values->size() == 1 && type && type.getRank() == 2 &&
+         !type.isDynamicDim(1) && (*values)[0] == type.getDimSize(1);
+}
+
 struct DecomposeONNXGroupQueryAttentionPass
     : impl::DecomposeONNXGroupQueryAttentionPassBase<
           DecomposeONNXGroupQueryAttentionPass> {
@@ -208,7 +220,8 @@ struct DecomposeONNXGroupQueryAttentionPass
     // The all-ones mask contract: both lengths come from one graph-input
     // mask whose extent is the past extent plus the new position.
     Value mask = seqlensMask(attention->getOperand(5));
-    if (!mask || mask != totalLengthMask(attention->getOperand(6)))
+    if (!mask || (mask != totalLengthMask(attention->getOperand(6)) &&
+                  !isStaticExtent(attention->getOperand(6), mask)))
       return;
     std::optional<Extent> maskExtent = inputExtent(mask, 1);
     std::optional<Extent> pastExtent = inputExtent(pastKey, 2);
