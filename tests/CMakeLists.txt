@@ -905,6 +905,13 @@ add_test(NAME lfm2-tokenizer-oracle
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-oracle"
     "${CMAKE_C_COMPILER}"
 )
+add_test(NAME lfm2-tokenizer-chat
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_chat.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-chat"
+    "${CMAKE_C_COMPILER}"
+)
 add_test(NAME tinyllama-conversation-text
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_conversation_text.py"
