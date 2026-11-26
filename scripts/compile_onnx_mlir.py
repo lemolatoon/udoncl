@@ -56,6 +56,7 @@ def canonicalize(
                 '--udoncl-decompose-onnx-split',
                 '--udoncl-decompose-onnx-depthwise-conv',
                 '--udoncl-decompose-onnx-rotary-embedding',
+                '--udoncl-decompose-onnx-group-query-attention',
                 '--udoncl-infer-onnx-shapes',
                 '--udoncl-bound-onnx-shape-operands',
                 '--udoncl-simplify-onnx-empty-concat',

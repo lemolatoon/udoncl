@@ -147,6 +147,24 @@ def DecomposeONNXRotaryEmbeddingPass : Pass<"udoncl-decompose-onnx-rotary-embedd
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def DecomposeONNXGroupQueryAttentionPass : Pass<"udoncl-decompose-onnx-group-query-attention", "mlir::ModuleOp"> {
+  let summary = "Rewrite one-position GroupQueryAttention under the all-ones mask contract";
+  let description = [{
+    Runs on ranked ONNX graphs after udoncl-infer-onnx-shapes. A
+    com.microsoft::GroupQueryAttention without rotary, local window,
+    softcap or attention bias, of one new position (S = 1), whose seqlens_k
+    is Cast(ReduceSum(mask, 1) - 1) and total_sequence_length
+    Cast(mask.shape[1]) of one graph-input mask whose extent is the past
+    extent + 1, attends to every position of Concat(past, new) when the mask
+    is all ones, which is the contract of a Host that binds it (the
+    TinyLlama Hosts do). It then becomes presents Concat(past, new) along
+    the sequence axis, query heads first, key and value heads repeated for
+    their query groups (Unsqueeze, Expand, Reshape), MatMul(Q, K^T * scale),
+    Softmax and MatMul with V, as a Llama export spells attention out. The
+    mask values are not read.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

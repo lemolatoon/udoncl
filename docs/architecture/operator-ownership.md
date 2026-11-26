@@ -183,8 +183,24 @@ onnxruntime 1.23.2 (`core/graph/contrib_ops/contrib_defs.cc`,
   (`udoncl-decompose-onnx-rotary-embedding`). ONNX Runtime's
   `RunRotaryEmbedding` forms the same two products and one sum per element.
   The rows are gathered once per cache and position ids for all layers.
-  Gather stays the UdonATen embedding/index-select owner, the rest the
-  pointwise and re-indexing owners of the TinyLlama rotary.
+  Gather keeps its UdonONNXOperators lowering, the rest the pointwise and
+  re-indexing owners of the TinyLlama rotary.
+- `com.microsoft::GroupQueryAttention` has no cuDNN/ATen counterpart of its
+  own: PyTorch spells grouped-query attention as `repeat_kv` and
+  `scaled_dot_product_attention` (ATen math attention = matmul, softmax,
+  matmul when no fused backend applies). For one new position, no rotary,
+  window, softcap or bias, `udoncl-decompose-onnx-group-query-attention`
+  rewrites it into `Concat(past, new)` presents, the Unsqueeze/Expand/
+  Reshape head repetition of a Llama export, `MatMul(Q, K^T * scale)`,
+  `Softmax` and `MatMul(P, V)`: UdonBLAS SGEMM, the UdonDNN softmax and
+  UdonONNXOperators re-indexing, as TinyLlama's attention. Its `seqlens_k`
+  and `total_sequence_length` must be exactly `Cast(ReduceSum(mask, 1) -
+  1)` and `Cast(mask.shape[1])` of one graph-input mask whose extent is the
+  past extent + 1. **Contract:** the Host binds an all-ones mask of
+  past + 1 positions (as the TinyLlama Hosts do), so the attention reads
+  every position of `Concat(past, new)`; the mask values are never read.
+  With `DIMENSION_ALIASES total_sequence_length=past_sequence_length+1` the
+  presents are in-place Concats of their pasts.
 
 # ArgMax
 

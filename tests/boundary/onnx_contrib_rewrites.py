@@ -223,6 +223,118 @@ def rotary_embedding():
     run_case("rotary_embedding", model, feeds, (1e-6, 1e-6))
 
 
+@case
+def group_query_attention():
+    """GroupQueryAttention of the LFM2 shape (32 query heads, 8 key/value
+    heads, head size 64, scale 1/8) for one new position, with seqlens_k and
+    total_sequence_length computed from an all-ones attention mask as the
+    ONNX Runtime GenAI export does. The past is bounded at 8 positions with
+    total_sequence_length = past_sequence_length + 1; the run covers pasts
+    of 0, 3 and 8 positions, bound densely."""
+    rng = np.random.default_rng(0x6A)
+    heads, kv_heads, head = 32, 8, 64
+    bound = 8
+    nodes = [
+        helper.make_node("ReduceSum", ["attention_mask", "one"], ["count"], keepdims=0),
+        helper.make_node("Sub", ["count", "one"], ["last"]),
+        helper.make_node("Cast", ["last"], ["seqlens_k"], to=TensorProto.INT32),
+        helper.make_node("Shape", ["attention_mask"], ["mask_shape"]),
+        helper.make_node("Gather", ["mask_shape", "index"], ["extent"], axis=0),
+        helper.make_node("Cast", ["extent"], ["total"], to=TensorProto.INT32),
+        helper.make_node(
+            "GroupQueryAttention",
+            ["q", "k", "v", "past_key", "past_value", "seqlens_k", "total", "", ""],
+            ["attention", "present_key", "present_value"],
+            domain="com.microsoft",
+            num_heads=heads,
+            kv_num_heads=kv_heads,
+            scale=0.125,
+            do_rotary=0,
+            local_window_size=-1,
+            softcap=0.0,
+        ),
+    ]
+    # Every input and output names the batch dimension: the ONNX-MLIR
+    # importer drops the onnx.dim_params entry of an output without symbolic
+    # dimensions and shifts the later ones onto the wrong outputs.
+    model = save_model(
+        "group_query_attention",
+        nodes,
+        [
+            value("q", TensorProto.FLOAT, ["batch_size", 1, heads * head]),
+            value("k", TensorProto.FLOAT, ["batch_size", 1, kv_heads * head]),
+            value("v", TensorProto.FLOAT, ["batch_size", 1, kv_heads * head]),
+            value("attention_mask", TensorProto.INT64, ["batch_size", "total_sequence_length"]),
+            value("past_key", TensorProto.FLOAT, ["batch_size", kv_heads, "past_sequence_length", head]),
+            value("past_value", TensorProto.FLOAT, ["batch_size", kv_heads, "past_sequence_length", head]),
+        ],
+        [
+            value("attention", TensorProto.FLOAT, ["batch_size", 1, heads * head]),
+            value("present_key", TensorProto.FLOAT, ["batch_size", kv_heads, "total_sequence_length", head]),
+            value("present_value", TensorProto.FLOAT, ["batch_size", kv_heads, "total_sequence_length", head]),
+        ],
+        [tensor("one", np.array([1], np.int64)), tensor("index", np.array(1, np.int64))],
+    )
+    reference = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    host, kernels, partial = harness.compile_library(
+        model,
+        "group_query_attention",
+        [
+            "--dimension",
+            "batch_size=1",
+            "--dimension-bound",
+            f"past_sequence_length={bound}",
+            "--dimension-alias",
+            "total_sequence_length=past_sequence_length+1",
+        ],
+    )
+    # The presents are in-place Concats of the pasts.
+    assert partial, "no partial-output kernel for the presents"
+    session = Session(harness, "group_query_attention", host, kernels)
+    checks = []
+    for past in (0, 3, bound):
+        feeds = {
+            "q": rng.standard_normal((1, 1, heads * head)).astype(np.float32),
+            "k": rng.standard_normal((1, 1, kv_heads * head)).astype(np.float32),
+            "v": rng.standard_normal((1, 1, kv_heads * head)).astype(np.float32),
+            "attention_mask": np.ones((1, past + 1), np.int64),
+            "past_key": rng.standard_normal((1, kv_heads, past, head)).astype(np.float32),
+            "past_value": rng.standard_normal((1, kv_heads, past, head)).astype(np.float32),
+        }
+        expected = reference.run(None, feeds)
+        statuses = []
+        for index, name in enumerate(["q", "k", "v", "attention_mask", "past_key", "past_value"]):
+            words = words_of(feeds[name])
+            pointer = session.buffer(max(len(words), 1), words)
+            if name == "attention_mask":
+                statuses.append(session.bind(0, index, pointer, past + 1, past + 1))
+            elif name.startswith("past"):
+                statuses.append(session.bind(0, index, pointer, past, past))
+            else:
+                statuses.append(session.bind(0, index, pointer))
+        outputs = [session.buffer(want.size) for want in expected]
+        statuses.append(session.bind(1, 0, outputs[0]))
+        statuses.append(session.bind(1, 1, outputs[1], past + 1, past + 1))
+        statuses.append(session.bind(1, 2, outputs[2], past + 1, past + 1))
+        assert statuses == [0] * 9, statuses
+        assert session.run() == 0
+        saved = [session.save(pointer, want.size, f"t{past}-output{index}") for index, (pointer, want) in enumerate(zip(outputs, expected))]
+        checks.append((past, expected, saved))
+    session.execute()
+    worst = 0.0
+    for past, expected, saved in checks:
+        for index, (want, path) in enumerate(zip(expected, saved)):
+            got = np.frombuffer(path.read_bytes(), np.float32).reshape(want.shape)
+            if index:
+                # The presents are copies of the past and the new key/value.
+                assert np.array_equal(got, want), (past, index)
+                continue
+            error = float(np.abs(got - want).max())
+            worst = max(worst, error)
+            assert error <= 1e-5, (past, error)
+    print(f"group_query_attention: pasts 0, 3, {bound} match ONNX Runtime, presents exact, worst attention error {worst:.3g}")
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

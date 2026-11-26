@@ -76,6 +76,17 @@ inline bool isNone(mlir::Value value) {
   return !value || mlir::isa<mlir::NoneType>(value.getType());
 }
 
+/// Gives `function` the result types its terminator returns, after a
+/// rewrite replaced a returned value by one of a more precise type.
+inline void updateResultTypes(mlir::func::FuncOp function) {
+  mlir::Operation *terminator = function.getBody().back().getTerminator();
+  if (!terminator || terminator->getOperandTypes() == function.getResultTypes())
+    return;
+  function.setType(mlir::FunctionType::get(function.getContext(),
+                                           function.getArgumentTypes(),
+                                           terminator->getOperandTypes()));
+}
+
 /// Builds the replacement operations of one rewrite: generic ONNX
 /// operations, and constants shared per function and value at the start of
 /// the function.
