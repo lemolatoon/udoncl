@@ -26,7 +26,9 @@ cmake --build build-lfm2 --target lfm2-chat
 The fetch scripts print the paths; `model_q4.onnx_data` stays next to
 `model_q4.onnx`. The artifact is `build-lfm2/udoncl/lfm2-chat/artifact`;
 import it with **Tools > udoncl > Import Artifacts...**, which installs the
-program under `Assets/udoncl-generated/lfm2_chat`.
+program under `Assets/udoncl-generated/lfm2_chat`. The **LFM2 Chat**
+Package Sample (`Lfm2Chat`) chats through it, one conversation shared by the
+players of an instance.
 
 Two cache variables shape the artifact:
 

@@ -65,12 +65,13 @@ def fixture_binding(fixture_name: str):
 
 # Each Package Sample, its U# script, and the binding it compiles against in
 # the Editor gate: the one the bundled example imports, or the stand-in for
-# the binding of the TinyLlama chat example, whose model is too large to
-# bundle.
+# the bindings of the TinyLlama and LFM2 chat examples, whose models are too
+# large to bundle.
 SAMPLES = (
     ("C and OpenCL SAXPY", "SaxpyCaller.cs", archived_binding("saxpy.zip.bytes")),
     ("ONNX MNIST", "MnistClassifier.cs", archived_binding("onnx-mnist.zip.bytes")),
     ("TinyLlama Chat", "TinyLlamaChat.cs", fixture_binding("tinyllama-chat-binding.cs.txt")),
+    ("LFM2 Chat", "Lfm2Chat.cs", fixture_binding("lfm2-chat-binding.cs.txt")),
 )
 
 

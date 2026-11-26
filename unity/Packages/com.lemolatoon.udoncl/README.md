@@ -32,8 +32,9 @@ methods of a generated U# binding like any other library. See
 imports these artifacts through **Tools → udoncl → Import Artifacts...**.
 
 The **ONNX MNIST** Package Sample classifies a hand-drawn digit with the
-MNIST binding; the **TinyLlama Chat** Package Sample chats through the binding
-of the user-built TinyLlama chat example (`examples/tinyllama-chat`).
+MNIST binding; the **TinyLlama Chat** and **LFM2 Chat** Package Samples chat
+through the bindings of the user-built chat examples (`examples/tinyllama-chat`
+and `examples/lfm2-chat`).
 
 ## Import
 

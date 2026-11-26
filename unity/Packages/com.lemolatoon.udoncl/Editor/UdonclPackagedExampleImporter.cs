@@ -38,6 +38,7 @@ namespace Lemolatoon.Udoncl.Editor
         private const string SampleValidationRoot = "Assets/UdonclSampleValidation";
         private const string TinyLlamaChatSample = "TinyLlama Chat";
         private const string TinyLlamaChatBindingStub = "tinyllama-chat-binding.cs.txt";
+        private const string Lfm2ChatBindingStub = "lfm2-chat-binding.cs.txt";
 
         [MenuItem("Tools/udoncl/Examples/Import C and OpenCL SAXPY")]
         private static void ImportSaxpy()
@@ -692,6 +693,19 @@ namespace Lemolatoon.Udoncl.Editor
                         TinyLlamaChatBindingStub
                     ),
                     SampleValidationRoot + "/UdonclTinyllamaChatBinding.cs",
+                    true
+                );
+            // So does the LFM2 chat example (examples/lfm2-chat).
+            if (!AssetDatabase.IsValidFolder("Assets/udoncl-generated/lfm2_chat"))
+                File.Copy(
+                    Path.Combine(
+                        package.resolvedPath,
+                        "Tests",
+                        "Editor",
+                        "Fixtures",
+                        Lfm2ChatBindingStub
+                    ),
+                    SampleValidationRoot + "/UdonclLfm2ChatBinding.cs",
                     true
                 );
             AssetDatabase.ImportAsset(

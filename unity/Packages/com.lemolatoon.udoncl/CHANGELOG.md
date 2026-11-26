@@ -26,6 +26,11 @@ All notable changes to this package are recorded here.
   materials, textures, and prefabs.
 - Generated U# library-instance lifecycle checks for initialization,
   reentrant-call rejection, and explicit disposal.
+- An LFM2 Chat Package Sample (`Lfm2Chat`) that chats with LFM2.5-1.2B-JP
+  through the binding of the user-built `examples/lfm2-chat` artifact, with
+  the conversation sync of the TinyLlama Chat sample at 32768 tokens. A
+  serialization always carries every token; the oldest log text is dropped
+  to stay within VRChat's 280,496-byte limit.
 
 ### Changed
 

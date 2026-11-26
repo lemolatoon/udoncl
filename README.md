@@ -44,6 +44,9 @@ the compiler:
      conversation shared by the players of an instance. The model is too
      large to bundle, so this sample needs the artifact you build in the
      [TinyLlama tutorial](#chat-with-tinyllama).
+   - **LFM2 Chat** (`Lfm2Chat`) does the same in Japanese with
+     LFM2.5-1.2B-JP; it needs the artifact of
+     [examples/lfm2-chat](examples/lfm2-chat/README.md).
 
 The [tutorials](#tutorials) below show how to build these artifacts
 yourself and call them from U#. See

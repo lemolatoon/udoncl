@@ -1,0 +1,161 @@
+// Compile-only stand-in for the U# binding that udonclc generates for the
+// LFM2 chat example (program lfm2_chat of examples/lfm2-chat). The Editor
+// gate compiles the LFM2 Chat Package Sample against this public API without
+// the real model; the real-model gate (lfm2chat) compiles the sample against
+// the generated binding itself. Every call reports StatusNotInitialized.
+using UdonSharp;
+using UnityEngine;
+using VRC.Udon;
+
+namespace Lemolatoon.Udoncl.Generated
+{
+    public sealed class UdonclLfm2ChatBinding : UdonSharpBehaviour
+    {
+        public const int StatusSuccess = 0;
+        public const int StatusNotInitialized = -1;
+        public const int StatusBusy = -2;
+        public const int StatusInvalidArgument = -3;
+        public const int StatusAbiMismatch = -4;
+        public const int StatusExecutionFailure = -5;
+        public const int StatusDisposed = -6;
+        public const int AsyncDiagnosticNone = 0;
+        public const int AsyncDiagnosticMissingCommandState = 1;
+        public const int AsyncDiagnosticInconsistentIdleState = 2;
+        public const int AsyncDiagnosticMissingCommandPayload = 3;
+        public const int AsyncDiagnosticUnknownCommandKind = 4;
+        public const int AsyncDiagnosticMissingExportStatus = 5;
+        public const int AsyncDiagnosticMissingExportResult = 6;
+        public const int AsyncDiagnosticUnknownExport = 7;
+        public const int AsyncFrameBudgetMicroseconds = 8000;
+        public const int AsyncFrameContinuationLimit = 1000000;
+        public const int AsyncFrameSettingMaximum = 1000000;
+
+        public int TryBindProgram(UdonBehaviour value)
+        {
+            return StatusNotInitialized;
+        }
+
+        public bool IsInitialized()
+        {
+            return false;
+        }
+
+        public int TryUnbindProgram()
+        {
+            return StatusNotInitialized;
+        }
+
+        public int TryDispose(out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int StartGenerate(UdonSharpBehaviour receiver, string completionEvent)
+        {
+            return StatusNotInitialized;
+        }
+
+        public int GetGenerateStatus()
+        {
+            return StatusNotInitialized;
+        }
+
+        public int TryGetGenerateResult(out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int StartInitialize(UdonSharpBehaviour receiver, string completionEvent)
+        {
+            return StatusNotInitialized;
+        }
+
+        public int GetInitializeStatus()
+        {
+            return StatusNotInitialized;
+        }
+
+        public int TryGetInitializeResult(out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int TryReadStreamedText(int[] destination, int offset, out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int TryBeginMessage(string text, out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int TryReadGeneratedTokens(int[] destination, out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int StartRestoreConversation(int[] tokens, int count, UdonSharpBehaviour receiver, string completionEvent)
+        {
+            return StatusNotInitialized;
+        }
+
+        public int GetRestoreConversationStatus()
+        {
+            return StatusNotInitialized;
+        }
+
+        public int TryGetRestoreConversationResult(out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int TryReadConversationTokens(int[] destination, out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int TryContinueMessage(out int result)
+        {
+            result = 0;
+            return StatusNotInitialized;
+        }
+
+        public int TrySetAsyncFrameBudget(int microseconds, int continuations)
+        {
+            return StatusNotInitialized;
+        }
+
+        public int GetAsyncFrameBudgetMicroseconds()
+        {
+            return StatusNotInitialized;
+        }
+
+        public int GetAsyncFrameContinuationLimit()
+        {
+            return StatusNotInitialized;
+        }
+
+        public void SetAsyncFrameAdaptive(bool enabled)
+        {
+        }
+
+        public bool IsAsyncFrameAdaptive()
+        {
+            return false;
+        }
+
+        public int GetLastAsyncDiagnostic()
+        {
+            return StatusNotInitialized;
+        }
+    }
+}

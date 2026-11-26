@@ -31,6 +31,11 @@
       "displayName": "TinyLlama Chat",
       "description": "Chat with TinyLlama-1.1B through the user-built artifact of examples/tinyllama-chat and stream its replies.",
       "path": "Samples~/TinyLlama Chat"
+    },
+    {
+      "displayName": "LFM2 Chat",
+      "description": "Chat in Japanese with LFM2.5-1.2B-JP through the user-built artifact of examples/lfm2-chat and stream its replies.",
+      "path": "Samples~/LFM2 Chat"
     }
   ]
 }

@@ -184,6 +184,65 @@ class Lfm2ChatArtifactValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "StartRun"):
             self.validate(manifest(), BINDING + "public int StartRun()\n")
 
+    def test_sample_stub_declares_the_generated_api(self):
+        # The Editor gate compiles the LFM2 Chat Package Sample against this
+        # stand-in when the real artifact is absent.
+        package = ROOT / "unity/Packages/com.lemolatoon.udoncl"
+        stub = (package / "Tests/Editor/Fixtures/lfm2-chat-binding.cs.txt").read_text(
+            encoding="utf-8")
+        self.assertTrue((package / "Tests/Editor/Fixtures/lfm2-chat-binding.cs.txt.meta").is_file())
+        self.assertIn("namespace Lemolatoon.Udoncl.Generated", stub)
+        self.assertIn("public sealed class UdonclLfm2ChatBinding ", stub)
+        for method in VALIDATOR.BINDING_METHODS:
+            self.assertIn(method, stub)
+        importer = (package / "Editor/UdonclPackagedExampleImporter.cs").read_text(
+            encoding="utf-8")
+        self.assertIn('"lfm2-chat-binding.cs.txt"', importer)
+        self.assertIn('"Assets/udoncl-generated/lfm2_chat"', importer)
+        compilation = (package / "Tests/Editor/PackageSampleCompilationTests.cs").read_text(
+            encoding="utf-8")
+        self.assertIn('[TestCase("Lfm2Chat")]', compilation)
+        self.assertIn('"UdonclLfm2ChatBinding"', compilation)
+
+    def test_sample_shares_the_conversation(self):
+        package = ROOT / "unity/Packages/com.lemolatoon.udoncl"
+        sample_root = package / "Samples~/LFM2 Chat"
+        for name in ("Lfm2Chat.cs", "README.md"):
+            self.assertTrue((sample_root / f"{name}.meta").is_file(), name)
+        self.assertTrue((package / "Samples~/LFM2 Chat.meta").is_file())
+        manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+        self.assertIn("Samples~/LFM2 Chat", [item["path"] for item in manifest["samples"]])
+        sample = (sample_root / "Lfm2Chat.cs").read_text(encoding="utf-8")
+        self.assertIn("public class Lfm2Chat : UdonSharpBehaviour", sample)
+        self.assertIn("private UdonclLfm2ChatBinding binding;", sample)
+        # The capacity of the artifact the sample syncs.
+        self.assertIn("private const int Capacity = 32768;", sample)
+        for required in ("OnEnable()", "OnDisable()", "Interact()", "TryDispose(",
+                         "TryBeginMessage(", "TryContinueMessage(", "StartGenerate(",
+                         "TryReadStreamedText("):
+            self.assertIn(required, sample)
+        # The same sync flow as the TinyLlama Chat sample: the sender restores
+        # the synced history, generates, and syncs the new history and log.
+        self.assertEqual(sample.count("[UdonSynced]"), 3)
+        for required in ("[UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]",
+                         "private int[] conversationTokens", "private string conversationLog",
+                         "private bool busy",
+                         "Networking.SetOwner(", "StartRestoreConversation(",
+                         "TryReadConversationTokens(", "RequestSerialization()",
+                         "OnDeserialization()", "OnOwnershipTransferred(",
+                         "public void Clear()"):
+            self.assertIn(required, sample)
+        # One serialization stays within VRChat's Manual sync limit: the
+        # tokens always go complete, the oldest log text is dropped.
+        for required in ("SerializationLimitBytes = 280496", "TokenBytes = 4",
+                         "LogBytesPerUnit = 3",
+                         "conversationLog = FitLog(conversationLog + Turn(), count);",
+                         "OnPostSerialization("):
+            self.assertIn(required, sample)
+        readme = (sample_root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Real multi-player sync is checked by hand only", readme)
+        self.assertIn("280,496", readme)
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])
