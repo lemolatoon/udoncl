@@ -191,6 +191,38 @@ def depthwise_conv():
     run_case("depthwise_conv", model, feeds, (1e-6, 1e-6))
 
 
+@case
+def rotary_embedding():
+    """RotaryEmbedding of the LFM2 query (32 heads) and key (8 heads) of
+    head size 64 at one position, with cos/sin caches of the model's form
+    (theta 1e6)."""
+    rng = np.random.default_rng(0x707)
+    positions = 128
+    inverse = 1.0 / (1e6 ** (np.arange(0, 64, 2, dtype=np.float64) / 64))
+    angles = np.arange(positions, dtype=np.float64)[:, None] * inverse[None, :]
+    nodes = [
+        helper.make_node("RotaryEmbedding", ["q", "position_ids", "cos", "sin"], ["q_rot"], domain="com.microsoft"),
+        helper.make_node("RotaryEmbedding", ["k", "position_ids", "cos", "sin"], ["k_rot"], domain="com.microsoft"),
+    ]
+    model = save_model(
+        "rotary_embedding",
+        nodes,
+        [
+            value("q", TensorProto.FLOAT, [1, 1, 2048]),
+            value("k", TensorProto.FLOAT, [1, 1, 512]),
+            value("position_ids", TensorProto.INT64, [1, 1]),
+        ],
+        [value("q_rot", TensorProto.FLOAT, [1, 1, 2048]), value("k_rot", TensorProto.FLOAT, [1, 1, 512])],
+        [tensor("cos", np.cos(angles).astype(np.float32)), tensor("sin", np.sin(angles).astype(np.float32))],
+    )
+    feeds = {
+        "q": rng.standard_normal((1, 1, 2048)).astype(np.float32),
+        "k": rng.standard_normal((1, 1, 512)).astype(np.float32),
+        "position_ids": np.array([[97]], np.int64),
+    }
+    run_case("rotary_embedding", model, feeds, (1e-6, 1e-6))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

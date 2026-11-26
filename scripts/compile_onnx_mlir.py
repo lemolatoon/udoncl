@@ -55,6 +55,7 @@ def canonicalize(
                 # lowers once every shape is known.
                 '--udoncl-decompose-onnx-split',
                 '--udoncl-decompose-onnx-depthwise-conv',
+                '--udoncl-decompose-onnx-rotary-embedding',
                 '--udoncl-infer-onnx-shapes',
                 '--udoncl-bound-onnx-shape-operands',
                 '--udoncl-simplify-onnx-empty-concat',

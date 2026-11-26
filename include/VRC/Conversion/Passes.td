@@ -133,6 +133,20 @@ def DecomposeONNXDepthwiseConvPass : Pass<"udoncl-decompose-onnx-depthwise-conv"
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def DecomposeONNXRotaryEmbeddingPass : Pass<"udoncl-decompose-onnx-rotary-embedding", "mlir::ModuleOp"> {
+  let summary = "Rewrite com.microsoft::RotaryEmbedding into its rotate-half form";
+  let description = [{
+    Runs on ranked ONNX graphs after udoncl-infer-onnx-shapes. A
+    non-interleaved, full-dimension RotaryEmbedding of X[B, S, N * H] with
+    position ids [B, S] and caches [P, H / 2] becomes, on the [B, S, N, H]
+    view of X, X * concat(cos, cos) + concat(-X[..., H/2:], X[..., :H/2]) *
+    concat(sin, sin), with cos and sin the Gather of the cache rows of the
+    position ids (ONNX Runtime RunRotaryEmbedding element for element). The
+    cache rows are gathered once per cache and position ids and shared by
+    all rotations; the rest fuses like the rotary of a Llama export.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

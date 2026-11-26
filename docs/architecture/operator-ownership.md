@@ -176,6 +176,15 @@ onnxruntime 1.23.2 (`core/graph/contrib_ops/contrib_defs.cc`,
   (`udoncl-decompose-onnx-depthwise-conv`). Its products and sums are the
   UdonATen pointwise operators and fuse into one synthesized kernel; no
   UdonDNN convolution backend is used or added.
+- `com.microsoft::RotaryEmbedding` (non-interleaved, full head) is the
+  rotate-half form of a Hugging Face Llama export,
+  `x * concat(cos, cos) + concat(-x2, x1) * concat(sin, sin)` with cos and
+  sin the ONNX `Gather` of the cache rows of the position ids
+  (`udoncl-decompose-onnx-rotary-embedding`). ONNX Runtime's
+  `RunRotaryEmbedding` forms the same two products and one sum per element.
+  The rows are gathered once per cache and position ids for all layers.
+  Gather stays the UdonATen embedding/index-select owner, the rest the
+  pointwise and re-indexing owners of the TinyLlama rotary.
 
 # ArgMax
 
