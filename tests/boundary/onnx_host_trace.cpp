@@ -36,12 +36,14 @@ size_t udonblas_arena_sgemm_cpu_gid_y;
 size_t udondnn_large_pointwise_cpu_gid_x;
 size_t udondnn_large_pointwise_cpu_gid_y;
 size_t udononnx_unary_cpu_gid;
+size_t udononnx_matmul_nbits_cpu_gid;
 size_t udonaten_arena_rms_cpu_gid_x;
 size_t udonaten_arena_rms_cpu_gid_y;
 
 #include "../../libraries/udonblas/device/arena_sgemm.cl"
 #include "../../libraries/udononnxoperators/device/reindex.cl"
 #include "../../libraries/udononnxoperators/device/unary.cl"
+#include "../../libraries/udononnxoperators/device/matmul_nbits.cl"
 // It maps sqrt to sqrtf for the CPU build.
 #include "../../libraries/udonaten/device/arena_rms_norm.cl"
 // Last: it maps exp to expf for the CPU build.
@@ -188,6 +190,14 @@ public:
         udononnx_gather_axis0_f32(floats(a[0]), unsignedWords(a[1]),
                                   floats(a[2]), asInt(a[3]), asInt(a[4]),
                                   asInt(a[5]), asInt(a[6]));
+      });
+    } else if (name == "udononnx_matmul_nbits_q4") {
+      expect(11);
+      forEachWord(a[4], udononnx_matmul_nbits_cpu_gid, [&] {
+        udononnx_matmul_nbits_q4(floats(a[0]), unsignedWords(a[1]),
+                                 floats(a[2]), floats(a[3]), floats(a[4]),
+                                 asInt(a[5]), asInt(a[6]), asInt(a[7]),
+                                 asInt(a[8]), asInt(a[9]), asInt(a[10]));
       });
     } else if (name == "udonaten_arena_rms_norm_reduce") {
       expect(4);

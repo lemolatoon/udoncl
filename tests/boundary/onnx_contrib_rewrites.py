@@ -335,6 +335,53 @@ def group_query_attention():
     print(f"group_query_attention: pasts 0, 3, {bound} match ONNX Runtime, presents exact, worst attention error {worst:.3g}")
 
 
+def quantized_block_weights(rng, n, k):
+    """Random ORT MatMulNBits/GatherBlockQuantized operands: packed 4-bit
+    weights [n, blocks, 16] (low nibble first), scales [n, blocks] and
+    packed uint8 zero points [n, ceil(blocks / 2)]."""
+    blocks = (k + 31) // 32
+    packed = rng.integers(0, 256, (n, blocks, 16), dtype=np.uint8)
+    scales = (rng.random((n, blocks), dtype=np.float32) * 0.04 + 0.005).astype(np.float32)
+    zero_points = rng.integers(0, 256, (n, (blocks + 1) // 2), dtype=np.uint8)
+    return packed, scales, zero_points
+
+
+@case
+def matmul_nbits():
+    """com.microsoft::MatMulNBits at the Device limits of the LFM2 graph:
+    the MLP down projection depth K = 8192 and the lm_head width N = 65536,
+    in float (accuracy_level 0)."""
+    rng = np.random.default_rng(0x94)
+    deep_k, deep_n, wide_k, wide_n = 8192, 64, 64, 65536
+    deep, deep_scales, _ = quantized_block_weights(rng, deep_n, deep_k)
+    wide, wide_scales, _ = quantized_block_weights(rng, wide_n, wide_k)
+    nodes = [
+        helper.make_node("MatMulNBits", ["x", "deep", "deep_scales"], ["y"], domain="com.microsoft",
+                         K=deep_k, N=deep_n, bits=4, block_size=32),
+        helper.make_node("MatMulNBits", ["h", "wide", "wide_scales"], ["logits"], domain="com.microsoft",
+                         K=wide_k, N=wide_n, bits=4, block_size=32),
+    ]
+    model = save_model(
+        "matmul_nbits",
+        nodes,
+        [value("x", TensorProto.FLOAT, [1, 1, deep_k]), value("h", TensorProto.FLOAT, [1, 1, wide_k])],
+        [value("y", TensorProto.FLOAT, [1, 1, deep_n]), value("logits", TensorProto.FLOAT, [1, 1, wide_n])],
+        [
+            tensor("deep", deep),
+            tensor("deep_scales", deep_scales),
+            tensor("wide", wide),
+            tensor("wide_scales", wide_scales),
+        ],
+    )
+    feeds = {
+        "x": rng.standard_normal((1, 1, deep_k)).astype(np.float32),
+        "h": rng.standard_normal((1, 1, wide_k)).astype(np.float32),
+    }
+    # Outputs are sums of up to 8192 terms of order 0.1; 1e-5 relative
+    # plus 1e-4 absolute is a few hundred ulps of their magnitude.
+    run_case("matmul_nbits", model, feeds, (1e-4, 1e-5))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

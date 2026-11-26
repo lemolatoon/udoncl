@@ -11,8 +11,8 @@
 
 /* Rows of the activation, output columns N and reduction depth K. */
 #define UDONCL_Q4_MAX_ROWS 4
-#define UDONCL_Q4_MAX_COLUMNS 32000
-#define UDONCL_Q4_MAX_DEPTH 5632
+#define UDONCL_Q4_MAX_COLUMNS 65536
+#define UDONCL_Q4_MAX_DEPTH 8192
 /* K blocks of 32 elements; a block is 16 packed bytes (four words) and one
  * scale. */
 #define UDONCL_Q4_BLOCK_ELEMENTS 32

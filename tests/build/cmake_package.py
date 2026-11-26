@@ -1560,7 +1560,7 @@ def main():
         'float32', 'uint32', 'float32', 'float32', 'float32',
     ]
     assert [item['required_bytes'] for item in q4_kernel['args'][:5]] == [
-        90112, 90112000, 22528000, 524288, 524288,
+        131072, 268435456, 67108864, 524288, 524288,
     ]
     transformer_assembly = (transformer_artifact / 'host.uasm').read_text(
         encoding='utf-8'
@@ -1582,10 +1582,10 @@ def main():
     # and the slice scheduler charges a static cost for every issued command.
     assert (
         'vrc.fragment_cost = {active = [{index = 5 : i64, max = 4 : i64}, '
-        '{index = 6 : i64, max = 32000 : i64}, '
+        '{index = 6 : i64, max = 65536 : i64}, '
         '{index = 9 : i64, max = 64 : i64}], loads = 0 : i64, '
         'per_argument = [{index = 8 : i64, loads = 37 : i64, '
-        'max = 176 : i64}, {index = 10 : i64, loads = 1 : i64, '
+        'max = 256 : i64}, {index = 10 : i64, loads = 1 : i64, '
         'max = 64 : i64}]}' in transformer_udon_async
     )
     static_cost = re.search(

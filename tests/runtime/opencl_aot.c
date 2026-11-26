@@ -1954,6 +1954,33 @@ int main(void) {
   EXPECT(__vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
              queue, q4_activation, q4_packed, q4_scales, q4_previous, q4_output,
              1, 1, 5632, 176, 1, -1, 0, 0, 0) == CL_INVALID_VALUE);
+  EXPECT(clReleaseMemObject(q4_scales) == CL_SUCCESS);
+  EXPECT(clReleaseMemObject(q4_packed) == CL_SUCCESS);
+  EXPECT(clReleaseMemObject(q4_activation) == CL_SUCCESS);
+  /* The limits of udoncl/onnx_device_limits.h: an LFM2 lm_head row
+   * (N = 65536, K = 2048) and down projection (K = 8192 in 256 blocks, one
+   * fragment) are accepted; one column or element more is not. */
+  q4_activation = udonclAdoptStaticBuffer(
+      queue, 8, 131072, __vrc_opencl_static_tensor(8, 131072), &error);
+  EXPECT(q4_activation && error == CL_SUCCESS);
+  q4_packed = udonclAdoptStaticBuffer(
+      queue, 9, 268439552, __vrc_opencl_static_tensor(9, 268439552), &error);
+  EXPECT(q4_packed && error == CL_SUCCESS);
+  q4_scales = udonclAdoptStaticBuffer(
+      queue, 10, 67109888, __vrc_opencl_static_tensor(10, 67109888), &error);
+  EXPECT(q4_scales && error == CL_SUCCESS);
+  EXPECT(__vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
+             queue, q4_activation, q4_packed, q4_scales, q4_previous, q4_output,
+             1, 65536, 2048, 64, 1, 0, 0, 0, 0) == CL_SUCCESS);
+  EXPECT(__vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
+             queue, q4_activation, q4_packed, q4_scales, q4_previous, q4_output,
+             1, 2048, 8192, 256, 1, 0, 0, 0, 0) == CL_SUCCESS);
+  EXPECT(__vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
+             queue, q4_activation, q4_packed, q4_scales, q4_previous, q4_output,
+             1, 65537, 32, 1, 1, 0, 0, 0, 0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
+             queue, q4_activation, q4_packed, q4_scales, q4_previous, q4_output,
+             1, 2048, 8193, 129, 2, 0, 0, 0, 0) == CL_INVALID_VALUE);
   EXPECT(clReleaseMemObject(q4_output) == CL_SUCCESS);
   EXPECT(clReleaseMemObject(q4_previous) == CL_SUCCESS);
   EXPECT(clReleaseMemObject(q4_scales) == CL_SUCCESS);

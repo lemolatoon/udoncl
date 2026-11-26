@@ -388,10 +388,11 @@ int main() {
   /* K covers one block, K tails, one 128-wide tile, the 16-block chunk and
    * 256-block slice boundaries, and K whose blocks need two and three
    * splits; n and m cover single words, tails, and up to 4 rows. */
-  const int shapes[][3] = {{1, 1, 32},    {4, 1, 32},     {3, 7, 31},
-                           {2, 37, 145},  {1, 2048, 128}, {2, 5, 544},
-                           {4, 33, 2048}, {1, 3, 5632},   {4, 5, 5632},
-                           {1, 3, 8192},  {2, 3, 8225},   {1, 2, 16416}};
+  const int shapes[][3] = {{1, 1, 32},     {4, 1, 32},     {3, 7, 31},
+                           {2, 37, 145},   {1, 2048, 128}, {2, 5, 544},
+                           {4, 33, 2048},  {1, 3, 5632},   {4, 5, 5632},
+                           {1, 3, 8192},   {2, 3, 8225},   {1, 2, 16416},
+                           {1, 65536, 96}, {2, 65536, 32}};
   for (const auto &shape : shapes)
     q4_passed = testDeviceQ4Kernel(shape[0], shape[1], shape[2]) && q4_passed;
   return host_error < 0.0001f && q4_passed && stacked_passed ? 0 : 1;
