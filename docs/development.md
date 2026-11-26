@@ -53,6 +53,18 @@ python scripts/compile_tokenizer_tables.py <printed-tokenizer-directory> --outpu
 Projects normally generate and link those tables through the public
 `udontokenizers_add_huggingface_model` CMake API described in the README.
 
+### LFM2.5-1.2B-JP model and tokenizer fixtures
+
+`python scripts/fetch_lfm2_onnx.py` downloads the pinned
+`LiquidAI/LFM2.5-1.2B-JP-202606-ONNX` `onnx/model_q4.onnx` graph together with
+its `model_q4.onnx_data` external-data file. Both are verified and published
+atomically into one `.deps/models/sha256/<graph-sha256>` directory, so the
+weights sit next to the graph under the filename it references.
+`python scripts/fetch_lfm2_tokenizer.py` caches the pinned `tokenizer.json`,
+`tokenizer_config.json`, `chat_template.jinja`, `config.json`, and
+`generation_config.json`. Both commands accept `--cache` and `--offline` and
+honor `UDONCL_MODEL_CACHE`. See `docs/dependencies.md` for the model license.
+
 ## Dependency and build directory layout
 
 The repository keeps installed dependencies separate from build products:

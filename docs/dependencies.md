@@ -9,6 +9,16 @@
   cmake/llvm-lock.json (file digests in its `SOURCE.json`). The official Linux
   release archive ships the FileCheck library but not the tool, so the test
   build compiles this driver when the SDK exports no `FileCheck` target.
+- LFM2.5-1.2B-JP model fixture: `LiquidAI/LFM2.5-1.2B-JP-202606-ONNX` at
+  revision `01b5a0a33d22253d5ee52b367d2375eeb113b7cd` (base model
+  `LiquidAI/LFM2.5-1.2B-JP-202606`). `scripts/fetch_lfm2_onnx.py` and
+  `scripts/fetch_lfm2_tokenizer.py` download the Q4 graph, its external-data
+  file and the tokenizer files, verify the pinned sizes and SHA-256 digests,
+  and cache them in the ignored `.deps/models`. The model is licensed under the
+  LFM Open License v1.0 (Hub license id `lfm1.0`; text in `LICENSE` at that
+  revision), which grants commercial use only below a revenue threshold. Model
+  files are not committed or redistributed by this repository; review that
+  license before shipping weights in a build.
 - CMake, Ninja, Python and Git are build tools installed separately.
 - Unity, VRChat Worlds SDK, UdonSharp and Picolibc are not vendored here.
   SDK/package versions and their license terms must be recorded when P0 imports
