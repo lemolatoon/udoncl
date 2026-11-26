@@ -550,6 +550,19 @@ def main():
             'is both in DIMENSIONS and DIMENSION_BOUNDS',
         ),
         (
+            'invalid-alias',
+            'udoncl_add_onnx_host_library(probe MODEL model.onnx '
+            'DIMENSION_BOUNDS sequence=8 DIMENSION_ALIASES total=sequence-1)',
+            'Invalid DIMENSION_ALIASES entry',
+        ),
+        (
+            'aliased-and-bounded',
+            'udoncl_add_onnx_host_library(probe MODEL model.onnx '
+            'DIMENSION_BOUNDS sequence=8 DIMENSION_ALIASES sequence=sequence+1)',
+            # CMake wraps the message; match its first words.
+            'is both in DIMENSION_ALIASES',
+        ),
+        (
             'legacy-profile',
             'udoncl_add_onnx_host_library(probe MODEL model.onnx PROFILE mnist)',
             'received unknown arguments',

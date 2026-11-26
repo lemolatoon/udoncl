@@ -26,7 +26,7 @@ class CompileONNXMLIRTests(unittest.TestCase):
 
     def run_pipeline(self, content, dimensions=(), input_shapes=(),
                      lower_to_host=False, static_data_directory=None,
-                     dimension_bounds=()):
+                     dimension_bounds=(), dimension_aliases=()):
         def run(command, check):
             self.assertTrue(check)
             prefix = ('--udoncl-externalize-onnx-initializers='
@@ -47,7 +47,8 @@ class CompileONNXMLIRTests(unittest.TestCase):
             compiler.canonicalize(
                 self.model, self.output, self.frontend, dimensions,
                 input_shapes, lower_to_host, static_data_directory,
-                dimension_bounds=dimension_bounds)
+                dimension_bounds=dimension_bounds,
+                dimension_aliases=dimension_aliases)
         return call.call_args.args[0]
 
     def test_frontend_imports_and_runs_upstream_passes_in_one_process(self):
@@ -91,6 +92,18 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertIn('dimensions=batch_size=1 ', option)
         self.assertIn(
             'dimension-bounds=past_sequence_length=511;other=4 ', option)
+
+    def test_dimension_aliases_reach_specialization(self):
+        command = self.run_pipeline(
+            'onnx.Return\n', dimensions=['batch_size=1'],
+            dimension_bounds=['past_sequence_length=511'],
+            dimension_aliases=[
+                'total_sequence_length=past_sequence_length+1'])
+        option = next(value for value in command if str(value).startswith(
+            '--udoncl-specialize-onnx-inputs='))
+        self.assertIn(
+            'dimension-aliases='
+            'total_sequence_length=past_sequence_length+1 ', option)
 
     def test_host_lowering_is_one_repo_owned_pipeline(self):
         command = self.run_pipeline(b'host bytecode', lower_to_host=True)

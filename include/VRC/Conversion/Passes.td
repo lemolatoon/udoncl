@@ -43,6 +43,13 @@ def SpecializeONNXInputsPass : Pass<"udoncl-specialize-onnx-inputs", "mlir::Modu
     neither fixed nor bounded, a name that is both, an expression other than
     `name` or `name + N`, and more than one bounded axis on one input are
     errors.
+
+    A dimension named in `dimension-aliases` (`name=other` or
+    `name=other+N`) is the fixed or bounded dimension `other` plus N: every
+    `name + M` in the `onnx.dim_params` of a graph input or output becomes
+    `other + (N + M)` first (a decoder's total_sequence_length is
+    past_sequence_length + 1). An alias that is itself fixed or bounded,
+    names neither a fixed nor a bounded dimension, or is unused is an error.
   }];
   let dependentDialects = ["mlir::func::FuncDialect"];
   let options = [
@@ -51,6 +58,9 @@ def SpecializeONNXInputsPass : Pass<"udoncl-specialize-onnx-inputs", "mlir::Modu
     Option<"dimensionBoundBindings", "dimension-bounds", "std::string",
            /*default=*/"",
            "Semicolon-separated bounded dynamic dimensions name=max">,
+    Option<"dimensionAliasBindings", "dimension-aliases", "std::string",
+           /*default=*/"",
+           "Semicolon-separated dimension aliases name=other or name=other+N">,
     Option<"inputShapeBindings", "input-shapes", "std::string", /*default=*/"",
            "Semicolon-separated public input shapes name=d0,d1,...">
   ];

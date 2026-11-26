@@ -171,7 +171,7 @@ endfunction()
 
 function(udoncl_add_onnx_host_library target)
   set(_one_value MODEL)
-  set(_multi_value DIMENSIONS DIMENSION_BOUNDS INPUT_SHAPES)
+  set(_multi_value DIMENSIONS DIMENSION_BOUNDS DIMENSION_ALIASES INPUT_SHAPES)
   cmake_parse_arguments(PARSE_ARGV 1 _ARG "" "${_one_value}"
                         "${_multi_value}")
   if(_ARG_UNPARSED_ARGUMENTS)
@@ -213,6 +213,21 @@ function(udoncl_add_onnx_host_library target)
     endif()
     list(APPEND _dimension_names "${_bound_name}")
   endforeach()
+  # DIMENSION_ALIASES name=other or name=other+N names a model dimension as a
+  # fixed or bounded dimension plus N (a decoder's total_sequence_length is
+  # past_sequence_length+1); the compiler checks that other is one of them.
+  foreach(_alias IN LISTS _ARG_DIMENSION_ALIASES)
+    if(NOT _alias MATCHES
+       "^([A-Za-z_][A-Za-z0-9_.]*)=([A-Za-z_][A-Za-z0-9_.]*)([+](0|[1-9][0-9]*))?$")
+      message(FATAL_ERROR
+        "Invalid DIMENSION_ALIASES entry '${_alias}'; expected name=other or name=other+N")
+    endif()
+    set(_alias_name "${CMAKE_MATCH_1}")
+    if(_alias_name IN_LIST _dimension_names)
+      message(FATAL_ERROR
+        "ONNX dimension '${_alias_name}' is both in DIMENSION_ALIASES and DIMENSIONS or DIMENSION_BOUNDS")
+    endif()
+  endforeach()
   set(_input_shape_names)
   foreach(_shape IN LISTS _ARG_INPUT_SHAPES)
     if(NOT _shape MATCHES "^([^=]+)=([0-9]+)(,[0-9]+)*$")
@@ -252,6 +267,9 @@ function(udoncl_add_onnx_host_library target)
   endforeach()
   foreach(_bound IN LISTS _ARG_DIMENSION_BOUNDS)
     list(APPEND _compile_command --dimension-bound "${_bound}")
+  endforeach()
+  foreach(_alias IN LISTS _ARG_DIMENSION_ALIASES)
+    list(APPEND _compile_command --dimension-alias "${_alias}")
   endforeach()
   foreach(_shape IN LISTS _ARG_INPUT_SHAPES)
     list(APPEND _compile_command --input-shape "${_shape}")
@@ -296,6 +314,8 @@ function(udoncl_add_onnx_host_library target)
                "${_ARG_DIMENSIONS}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_DIMENSION_BOUNDS
                "${_ARG_DIMENSION_BOUNDS}")
+  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_DIMENSION_ALIASES
+               "${_ARG_DIMENSION_ALIASES}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_INPUT_SHAPES
                "${_ARG_INPUT_SHAPES}")
   set_property(TARGET "${target}" PROPERTY UDONCL_MUTABLE_HANDLE_CAPACITY

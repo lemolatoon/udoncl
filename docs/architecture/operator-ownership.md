@@ -275,6 +275,13 @@ dimension of the model; a dimension that is neither is a compile error.
   (for example `past_sequence_length + 1` on a present), a tensor has at
   most one such axis, and every Host buffer of the tensor is planned at its
   largest extent.
+- `DIMENSION_ALIASES name=other+N` names the dimension as the fixed or
+  bounded dimension `other` plus N. A decoder exported with a separate
+  `total_sequence_length` on its attention mask and presents (the
+  GroupQueryAttention export of ONNX Runtime GenAI) takes
+  `total_sequence_length=past_sequence_length+1`, which is what ORT's
+  shared-buffer decoding binds; the presents then are in-place Concat
+  extents of their pasts.
 
 This follows ONNX Runtime's symbolic dimensions: the ONNX graph names a
 dimension (`past_sequence_length`), and `onnxruntime/tools/symbolic_shape_infer.py`

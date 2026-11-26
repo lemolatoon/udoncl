@@ -5,6 +5,8 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -89,6 +91,58 @@ std::optional<DimensionExpression> parseDimensionExpression(StringRef text) {
   return expression;
 }
 
+bool isDimensionName(StringRef name) {
+  return !name.empty() && llvm::all_of(name, [](char character) {
+    return llvm::isAlnum(character) || character == '_' || character == '.';
+  });
+}
+
+/// Parses `name=other` and `name=other+N` aliases.
+LogicalResult parseAliases(StringRef text,
+                           llvm::StringMap<DimensionExpression> &aliases) {
+  SmallVector<StringRef> entries;
+  text.split(entries, ';', -1, false);
+  for (StringRef entry : entries) {
+    auto [name, expressionText] = entry.split('=');
+    std::optional<DimensionExpression> expression =
+        parseDimensionExpression(expressionText);
+    if (!isDimensionName(name) || expressionText.contains('=') || !expression ||
+        !isDimensionName(expression->name) ||
+        !aliases.try_emplace(name, *expression).second)
+      return failure();
+  }
+  return success();
+}
+
+/// Rewrites every `axis:alias + M` entry of an `onnx.dim_params` string to
+/// `axis:other + (N + M)`. Records the aliases it substituted in `used`.
+std::string
+substituteAliases(StringRef parameters,
+                  const llvm::StringMap<DimensionExpression> &aliases,
+                  llvm::StringSet<> &used) {
+  SmallVector<StringRef> entries;
+  parameters.split(entries, ',');
+  std::string result;
+  for (auto [index, entry] : llvm::enumerate(entries)) {
+    if (index)
+      result += ',';
+    auto [axisText, expressionText] = entry.split(':');
+    std::optional<DimensionExpression> expression =
+        parseDimensionExpression(expressionText);
+    auto alias = expression ? aliases.find(expression->name) : aliases.end();
+    if (alias == aliases.end()) {
+      result += entry.str();
+      continue;
+    }
+    used.insert(alias->getKey());
+    int64_t offset = alias->second.offset + expression->offset;
+    result += (axisText + ":" + alias->second.name).str();
+    if (offset)
+      result += " + " + std::to_string(offset);
+  }
+  return result;
+}
+
 struct SpecializeONNXInputsPass
     : impl::SpecializeONNXInputsPassBase<SpecializeONNXInputsPass> {
   SpecializeONNXInputsPass() = default;
@@ -97,6 +151,54 @@ struct SpecializeONNXInputsPass
   SpecializeONNXInputsPass(const SpecializeONNXInputsPass &other)
       : Base(other) {}
 
+  /// Replaces every alias in the `onnx.dim_params` of the graph inputs and
+  /// outputs by its fixed or bounded dimension plus its offset.
+  static LogicalResult substituteDimensionAliases(
+      ModuleOp module, const llvm::StringMap<DimensionExpression> &aliases,
+      const llvm::StringMap<int64_t> &dimensions,
+      const llvm::StringMap<int64_t> &bounds) {
+    for (const auto &alias : aliases) {
+      if (dimensions.contains(alias.getKey()) ||
+          bounds.contains(alias.getKey()))
+        return module.emitError("ONNX dimension '")
+               << alias.getKey() << "' is both an alias and fixed or bounded";
+      StringRef target = alias.second.name;
+      if (!dimensions.contains(target) && !bounds.contains(target))
+        return module.emitError("ONNX dimension alias '")
+               << alias.getKey() << "' names '" << target
+               << "', which is neither fixed (DIMENSIONS) nor bounded "
+                  "(DIMENSION_BOUNDS)";
+    }
+    if (aliases.empty())
+      return success();
+    MLIRContext *context = module.getContext();
+    llvm::StringSet<> used;
+    auto substitute = [&](DictionaryAttr attributes) {
+      auto parameters = attributes.getAs<StringAttr>("onnx.dim_params");
+      if (!parameters)
+        return attributes;
+      NamedAttrList list(attributes);
+      list.set("onnx.dim_params",
+               StringAttr::get(context, substituteAliases(parameters.getValue(),
+                                                          aliases, used)));
+      return list.getDictionary(context);
+    };
+    for (func::FuncOp function : module.getOps<func::FuncOp>()) {
+      for (unsigned index = 0; index < function.getNumArguments(); ++index)
+        if (DictionaryAttr attributes = function.getArgAttrDict(index))
+          function.setArgAttrs(index, substitute(attributes));
+      for (unsigned index = 0; index < function.getNumResults(); ++index)
+        if (DictionaryAttr attributes = function.getResultAttrDict(index))
+          function.setResultAttrs(index, substitute(attributes));
+    }
+    for (const auto &alias : aliases)
+      if (!used.contains(alias.getKey()))
+        return module.emitError("ONNX dimension alias '")
+               << alias.getKey()
+               << "' is not a dimension of any model input or output";
+    return success();
+  }
+
   void runOnOperation() override {
     ModuleOp module = getOperation();
     MLIRContext *context = module.getContext();
@@ -104,12 +206,16 @@ struct SpecializeONNXInputsPass
     llvm::StringMap<int64_t> dimensions;
     llvm::StringMap<int64_t> bounds;
     llvm::StringMap<SmallVector<int64_t>> inputShapes;
+    llvm::StringMap<DimensionExpression> aliases;
     if (failed(parseDimensions(dimensionBindings, dimensions)) ||
         failed(parseDimensions(dimensionBoundBindings, bounds)) ||
-        failed(parseInputShapes(inputShapeBindings, inputShapes))) {
+        failed(parseInputShapes(inputShapeBindings, inputShapes)) ||
+        failed(parseAliases(dimensionAliasBindings, aliases))) {
       module.emitError("invalid ONNX input specialization bindings");
       return signalPassFailure();
     }
+    if (failed(substituteDimensionAliases(module, aliases, dimensions, bounds)))
+      return signalPassFailure();
     for (const auto &bound : bounds) {
       if (dimensions.contains(bound.getKey())) {
         module.emitError("ONNX dimension '")

@@ -17,6 +17,7 @@ def canonicalize(
     static_data_directory=None,
     host_metadata=None,
     dimension_bounds=(),
+    dimension_aliases=(),
 ):
     model = model.resolve()
     output = output.resolve()
@@ -35,6 +36,7 @@ def canonicalize(
             '--udoncl-specialize-onnx-inputs=' +
             f'dimensions={";".join(dimensions)} ' +
             f'dimension-bounds={";".join(dimension_bounds)} ' +
+            f'dimension-aliases={";".join(dimension_aliases)} ' +
             f'input-shapes={";".join(input_shapes)}')
         # The importer types a contrib-op result like its first input; the
         # module verifies only once those results have their contract types.
@@ -102,6 +104,7 @@ def main():
     parser.add_argument('--dimension', action='append', default=[])
     parser.add_argument('--input-shape', action='append', default=[])
     parser.add_argument('--dimension-bound', action='append', default=[])
+    parser.add_argument('--dimension-alias', action='append', default=[])
     parser.add_argument('--lower-to-host', action='store_true')
     parser.add_argument('--static-data-directory', type=Path)
     parser.add_argument('--host-metadata', type=Path)
@@ -111,7 +114,8 @@ def main():
                      args.dimension,
                      args.input_shape, args.lower_to_host,
                      args.static_data_directory, args.host_metadata,
-                     dimension_bounds=args.dimension_bound)
+                     dimension_bounds=args.dimension_bound,
+                     dimension_aliases=args.dimension_alias)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

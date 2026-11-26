@@ -188,7 +188,11 @@ udoncl_add_unity_library(my_unity_library
   C drives through `UdonONNXRuntime`. `DIMENSIONS` fixes a symbolic
   dimension of the model. `DIMENSION_BOUNDS` keeps it dynamic with extents
   from 0 to `max`, and the Host gives the extent of each run when it binds
-  the tensors. Every symbolic dimension needs one of the two; see the
+  the tensors. `DIMENSION_ALIASES <name>=<other>+<N>...` names a dimension
+  as another plus a constant (a decoder whose attention mask and presents
+  use `total_sequence_length` takes
+  `total_sequence_length=past_sequence_length+1`). Every symbolic dimension
+  needs one of the three; see the
   [MNIST tutorial](#compile-your-own-onnx-model-with-host-c-mnist) for a
   fixed dimension and the
   [TinyLlama tutorial](#chat-with-tinyllama) for a
