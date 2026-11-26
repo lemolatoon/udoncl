@@ -304,7 +304,7 @@ bool isDeviceAlias(const GraphRecord &graph, const NodeRecord &node) {
          input.type.getNumElements() == output.type.getNumElements();
 }
 
-constexpr int64_t q4SurfaceWords = 131072;
+constexpr int64_t q4SurfaceWords = UDONCL_Q4_SURFACE_WORDS;
 constexpr int64_t q4SurfaceBytes = q4SurfaceWords * 4;
 constexpr int64_t rmsScratchBytes = 16384 * 4;
 
@@ -811,12 +811,14 @@ bool isDeviceQ4Node(const GraphRecord &graph, const NodeRecord &node) {
       !packed.type.getElementType().isInteger(8) ||
       !scales.type.getElementType().isF32() ||
       !output.type.getElementType().isF32() || packed.staticResourceId < 0 ||
-      scales.staticResourceId < 0 || k < 1 || k > 5632 || n < 1 || n > 32000 ||
-      blockSize != 32 || bits != 4 || activation.type.getNumElements() % k)
+      scales.staticResourceId < 0 || k < 1 || k > UDONCL_Q4_MAX_DEPTH ||
+      n < 1 || n > UDONCL_Q4_MAX_COLUMNS ||
+      blockSize != UDONCL_Q4_BLOCK_ELEMENTS || bits != 4 ||
+      activation.type.getNumElements() % k)
     return false;
   int64_t m = activation.type.getNumElements() / k;
   int64_t blocks = (k + 31) / 32;
-  return m >= 1 && m <= 4 && m * n <= q4SurfaceWords &&
+  return m >= 1 && m <= UDONCL_Q4_MAX_ROWS && m * n <= q4SurfaceWords &&
          output.type.getNumElements() == m * n &&
          packed.type.getNumElements() == n * blocks * 16 &&
          scales.type.getNumElements() == n * blocks;

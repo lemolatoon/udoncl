@@ -100,6 +100,7 @@ install(FILES
   include/udoncl/udon_abi_layout.h
   include/udoncl/device_memory.h
   include/udoncl/onnx_types.h
+  include/udoncl/onnx_device_limits.h
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/udoncl"
   COMPONENT UdonCLCompiler)
 install(FILES include/VRC/Runtime/OpenCL/Backend.h

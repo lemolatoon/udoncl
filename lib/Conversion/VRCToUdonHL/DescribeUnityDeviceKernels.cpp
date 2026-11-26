@@ -7,6 +7,7 @@
 // dispatch the kernel.
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
+#include "udoncl/onnx_device_limits.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -106,18 +107,23 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        std::nullopt},
       // (activation, packed weights, scales, previous partials, output, m, n,
       //  k, k blocks, splits, previous partial planes): the planner and the
-      // runtime accept M <= 4, N <= 32000 and K <= 5632 (isDeviceQ4Node), a
-      // K block holds 32 nibbles in four words, and split-K uses at most 64
-      // planes of the 131072-word Device surface.
+      // runtime accept the limits of udoncl/onnx_device_limits.h
+      // (isDeviceQ4Node), a K block holds 32 nibbles in four words, and
+      // split-K uses at most UDONCL_Q4_MAX_SPLITS planes of the Device
+      // surface.
       {235,
        "udononnx_matmul_nbits_q4",
-       {4 * 5632, 32000 * 176 * 4, 32000 * 176, 131072},
-       {{5, 1, 4},
-        {6, 1, 32000},
-        {7, 1, 5632},
-        {8, 0, 176},
-        {9, 1, 64},
-        {10, 0, 64}},
+       {UDONCL_Q4_MAX_ROWS * UDONCL_Q4_MAX_DEPTH,
+        int64_t{UDONCL_Q4_MAX_COLUMNS} * UDONCL_Q4_MAX_BLOCKS *
+            UDONCL_Q4_BLOCK_WORDS,
+        int64_t{UDONCL_Q4_MAX_COLUMNS} * UDONCL_Q4_MAX_BLOCKS,
+        UDONCL_Q4_SURFACE_WORDS},
+       {{5, 1, UDONCL_Q4_MAX_ROWS},
+        {6, 1, UDONCL_Q4_MAX_COLUMNS},
+        {7, 1, UDONCL_Q4_MAX_DEPTH},
+        {8, 0, UDONCL_Q4_MAX_BLOCKS},
+        {9, 1, UDONCL_Q4_MAX_SPLITS},
+        {10, 0, UDONCL_Q4_MAX_SPLITS}},
        FragmentCost{0, {5, 6, 9}, {{8, 37}, {10, 1}}}},
       {236,
        "udondnn_arena_softmax_forward",

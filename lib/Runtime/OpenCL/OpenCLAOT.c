@@ -7,6 +7,8 @@
  */
 #include <CL/cl.h>
 
+#include "udoncl/onnx_device_limits.h"
+
 #ifndef UDONCL_AOT_BUFFER_CAPACITY
 #define UDONCL_AOT_BUFFER_CAPACITY 32
 #endif
@@ -1773,10 +1775,7 @@ cl_int __vrc_enqueue_udondnn_arena_softmax_device_args(
  * dispatch only sums previous partials. UDONONNX_Q4_DISPATCH_BLOCKS and
  * UDONONNX_Q4_MAX_SPLITS in
  * libraries/udononnxoperators/device/matmul_nbits.cl bound block_count,
- * splits and previous_partials. */
-#define UDONCL_Q4_DISPATCH_BLOCKS 256
-#define UDONCL_Q4_MAX_SPLITS 64
-#define UDONCL_Q4_SURFACE_WORDS 131072
+ * splits and previous_partials (udoncl/onnx_device_limits.h). */
 cl_int __vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
     cl_command_queue queue, cl_mem activation, cl_mem packed_weight,
     cl_mem scales, cl_mem previous, cl_mem output, cl_int m, cl_int n, cl_int k,
@@ -1795,8 +1794,9 @@ cl_int __vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
       udoncl_mem_context(packed_weight) != queue->context ||
       udoncl_mem_context(scales) != queue->context ||
       udoncl_mem_context(previous) != queue->context ||
-      udoncl_mem_context(output) != queue->context || m < 1 || m > 4 || n < 1 ||
-      n > 32000 || k < 1 || k > 5632 || block_count < 0 ||
+      udoncl_mem_context(output) != queue->context || m < 1 ||
+      m > UDONCL_Q4_MAX_ROWS || n < 1 || n > UDONCL_Q4_MAX_COLUMNS || k < 1 ||
+      k > UDONCL_Q4_MAX_DEPTH || block_count < 0 ||
       block_count > UDONCL_Q4_DISPATCH_BLOCKS || splits < 1 ||
       splits > UDONCL_Q4_MAX_SPLITS || previous_partials < 0 ||
       previous_partials > UDONCL_Q4_MAX_SPLITS ||
