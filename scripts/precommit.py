@@ -732,6 +732,8 @@ def run_unity_mcp_gate(
     tinyllama_chat_oracle=None,
     tinyllama_minimal_chat_artifact=None,
     tinyllama_minimal_chat_oracle=None,
+    lfm2_chat_artifact=None,
+    lfm2_chat_oracle=None,
     prepare_standard_fixtures=True,
 ):
     require_unity_mcp(project)
@@ -869,6 +871,9 @@ def run_unity_mcp_gate(
         environment["UDONCL_PUBLIC_TINYLLAMA_MINIMAL_CHAT_ORACLE"] = str(
             tinyllama_minimal_chat_oracle
         )
+    if lfm2_chat_artifact is not None:
+        environment["UDONCL_PUBLIC_LFM2_CHAT_UNITY_BUNDLE"] = str(lfm2_chat_artifact)
+        environment["UDONCL_PUBLIC_LFM2_CHAT_ORACLE"] = str(lfm2_chat_oracle)
     if tinyllama_conversation_artifact is not None:
         environment["UDONCL_PUBLIC_TINYLLAMA_CONVERSATION_UNITY_BUNDLE"] = str(
             tinyllama_conversation_artifact
@@ -1082,6 +1087,29 @@ def run_unity_mcp_gate(
                 raise RuntimeError(
                     "TinyLlama minimal chat preparation did not complete: "
                     + ", ".join(missing)
+                )
+        if lfm2_chat_artifact is not None:
+            execute_menu_after_reload(
+                client,
+                "Tools/udoncl/Internal/Prepare Public LFM2 Chat Validation",
+                timeout=900,
+                reconnect_timeout=900,
+            )
+            focused_test = (
+                Path(project)
+                / "Assets/UdonclSampleValidation/Editor/PublicLfm2ChatLifecycleTests.cs"
+            )
+            imported_program = (
+                Path(project) / "Assets/udoncl-generated/lfm2_chat/Programs/host_program.asset"
+            )
+            missing = [
+                str(path)
+                for path in (focused_test, imported_program)
+                if not path.is_file()
+            ]
+            if missing:
+                raise RuntimeError(
+                    "LFM2 chat preparation did not complete: " + ", ".join(missing)
                 )
         for menu in final_preparation_menus(prepare_standard_fixtures):
             execute_menu_after_reload(client, menu)
@@ -1321,6 +1349,22 @@ def main():
         ),
     )
     parser.add_argument(
+        "--lfm2-chat-artifact",
+        type=Path,
+        help=(
+            "focused diagnosis only: run the two-turn Unity test of the "
+            "examples/lfm2-chat artifact"
+        ),
+    )
+    parser.add_argument(
+        "--lfm2-chat-oracle",
+        type=Path,
+        help=(
+            "chat-oracle.json with a later turn, written by "
+            "tests/boundary/lfm2_chat_oracle.py"
+        ),
+    )
+    parser.add_argument(
         "--tinyllama-m1-step-oracles",
         type=Path,
         help="directory containing the ORT step-* sidecars for --tinyllama-m1-step-artifact",
@@ -1349,6 +1393,7 @@ def main():
                 args.tinyllama_m1_step_artifact,
                 args.tinyllama_chat_artifact,
                 args.tinyllama_minimal_chat_artifact,
+                args.lfm2_chat_artifact,
             )
         )
         > 1
@@ -1363,6 +1408,8 @@ def main():
             "--tinyllama-minimal-chat-artifact and --tinyllama-minimal-chat-oracle "
             "go together"
         )
+    if bool(args.lfm2_chat_artifact) != bool(args.lfm2_chat_oracle):
+        parser.error("--lfm2-chat-artifact and --lfm2-chat-oracle go together")
     if bool(args.tinyllama_m1_step_artifact) != bool(args.tinyllama_m1_step_oracles):
         parser.error(
             "--tinyllama-m1-step-artifact and --tinyllama-m1-step-oracles go together"
@@ -1467,6 +1514,8 @@ def main():
     tinyllama_chat_oracle = None
     tinyllama_minimal_chat_artifact = None
     tinyllama_minimal_chat_oracle = None
+    lfm2_chat_artifact = None
+    lfm2_chat_oracle = None
     unity_tests = list(args.unity_test)
     unity_test_assemblies = [TEST_ASSEMBLY]
     if args.tinyllama_prefill:
@@ -1597,6 +1646,22 @@ def main():
                 "GeneratedUSharpBindingChatsAndMatchesOracleTokens"
             )
             unity_test_assemblies = ["Udoncl.TinyLlama.MinimalChat.Focused.Tests"]
+    if args.lfm2_chat_artifact:
+        lfm2_chat_artifact = args.lfm2_chat_artifact.resolve()
+        lfm2_chat_oracle = args.lfm2_chat_oracle.resolve()
+        if not (lfm2_chat_artifact / "manifest.json").is_file():
+            parser.error(f"LFM2 chat example artifact has no manifest: {lfm2_chat_artifact}")
+        if not lfm2_chat_oracle.is_file():
+            parser.error(f"LFM2 chat oracle is missing: {lfm2_chat_oracle}")
+        if not tinyllama_chat_oracle_turns(lfm2_chat_oracle):
+            parser.error(f"the LFM2 chat oracle needs a later turn (--next-user): {lfm2_chat_oracle}")
+        if not unity_tests:
+            unity_tests.append(
+                "Lemolatoon.Udoncl.Editor.Tests."
+                "PublicLfm2ChatLifecycleTests."
+                "GeneratedUSharpBindingChatsAndMatchesOracleTokens"
+            )
+            unity_test_assemblies = ["Udoncl.Lfm2.Chat.Focused.Tests"]
     run_unity_mcp_gate(
         root,
         unity,
@@ -1618,6 +1683,8 @@ def main():
         tinyllama_chat_oracle=tinyllama_chat_oracle,
         tinyllama_minimal_chat_artifact=tinyllama_minimal_chat_artifact,
         tinyllama_minimal_chat_oracle=tinyllama_minimal_chat_oracle,
+        lfm2_chat_artifact=lfm2_chat_artifact,
+        lfm2_chat_oracle=lfm2_chat_oracle,
         prepare_standard_fixtures=not args.minimal_unity_fixtures,
     )
     if args.unity_only:

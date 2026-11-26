@@ -1,0 +1,425 @@
+using UdonSharp;
+using UnityEngine;
+
+namespace Lemolatoon.Udoncl.Generated
+{
+    // Drives the binding of examples/lfm2-chat through a conversation of
+    // userTexts.Length turns, then disposes it, initializes it again and
+    // disposes it once more. After the first turn the conversation is synced
+    // as between players: ReadConversationTokens, Dispose, Initialize, then
+    // RestoreConversation of the history read, and the next turn continues
+    // from the restored Host.
+    [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+    public sealed class UdonclLfm2ChatTestController : UdonSharpBehaviour
+    {
+        // Controller phases. A failure leaves `phase` (and `turn`) at the step
+        // that failed; PhaseDone is reached only after every step passed.
+        public const int PhaseInitialize = 1;
+        public const int PhaseMessage = 2;
+        public const int PhaseGenerate = 3;
+        public const int PhaseGenerated = 4;
+        public const int PhaseReadHistory = 5;
+        public const int PhaseSyncDispose = 6;
+        public const int PhaseSyncInitialize = 7;
+        public const int PhaseRestore = 8;
+        public const int PhaseDispose = 9;
+        public const int PhaseReinitialize = 10;
+        public const int PhaseDisposeAgain = 11;
+        public const int PhaseDone = 12;
+
+        // udononnxStatus_t value returned by the C Host as libraryStatus.
+        public const int LibraryStatusSuccess = 0;
+
+        public UdonclLfm2ChatBinding binding;
+        public string[] userTexts;
+
+        // Per-turn results, flattened: turn t owns [t * tokenStride, ...) of
+        // generatedTokens and [t * textStride, ...) of streamedUnits.
+        public int tokenStride;
+        public int textStride;
+        public int[] generatedTokens;
+        public int[] generatedCounts;
+        public int[] streamedUnits;
+        public int[] streamedLengths;
+        public int[] messageCalls;
+
+        // Scratch of textStride and tokenStride elements.
+        public int[] streamChunk;
+        public int[] tokenChunk;
+
+        // The committed history read after the first turn (historyCount
+        // tokens), and whether the restored Host reads back the same history.
+        public int[] historyTokens;
+        public int[] restoredTokens;
+        public int historyCount;
+        public bool historyRestored;
+
+        public bool completed;
+        public int status;
+        public int libraryStatus;
+        public int asyncDiagnostic;
+        public int phase;
+        public int turn;
+        // ReadStreamedText right after the second Initialize: a new
+        // conversation has no reply text.
+        public int textAfterReinitialize;
+
+        // Poll statistics: all polls, polls the binding refused as busy, polls
+        // that returned new text, and those of them made before the
+        // generation completed.
+        public int streamPolls;
+        public int streamBusyPolls;
+        public int streamUpdates;
+        public int streamMidGenerationUpdates;
+
+        // False once a polled length shrank or an already polled unit changed.
+        public bool streamMonotone;
+        public bool streamPrefixStable;
+
+        private bool polling;
+        private int streamedLength;
+
+        public void Run()
+        {
+            completed = false;
+            status = UdonclLfm2ChatBinding.StatusSuccess;
+            libraryStatus = LibraryStatusSuccess;
+            asyncDiagnostic = UdonclLfm2ChatBinding.AsyncDiagnosticNone;
+            turn = 0;
+            textAfterReinitialize = -1;
+            historyCount = -1;
+            historyRestored = false;
+            streamPolls = 0;
+            streamBusyPolls = 0;
+            streamUpdates = 0;
+            streamMidGenerationUpdates = 0;
+            streamMonotone = true;
+            streamPrefixStable = true;
+            polling = false;
+            phase = PhaseInitialize;
+            if (
+                binding == null
+                || userTexts == null
+                || userTexts.Length == 0
+                || tokenStride <= 0
+                || textStride <= 0
+                || generatedTokens == null
+                || generatedTokens.Length < tokenStride * userTexts.Length
+                || generatedCounts == null
+                || generatedCounts.Length < userTexts.Length
+                || streamedUnits == null
+                || streamedUnits.Length < textStride * userTexts.Length
+                || streamedLengths == null
+                || streamedLengths.Length < userTexts.Length
+                || messageCalls == null
+                || messageCalls.Length < userTexts.Length
+                || streamChunk == null
+                || streamChunk.Length < textStride
+                || tokenChunk == null
+                || tokenChunk.Length < tokenStride
+                || historyTokens == null
+                || restoredTokens == null
+                || restoredTokens.Length < historyTokens.Length
+            )
+            {
+                status = UdonclLfm2ChatBinding.StatusInvalidArgument;
+                completed = true;
+                return;
+            }
+            status = binding.StartInitialize(this, nameof(OnInitializeComplete));
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+                completed = true;
+        }
+
+        public void OnInitializeComplete()
+        {
+            status = binding.GetInitializeStatus();
+            if (status == UdonclLfm2ChatBinding.StatusSuccess)
+                status = binding.TryGetInitializeResult(out libraryStatus);
+            if (!Succeeded())
+                return;
+            BeginTurn();
+        }
+
+        // Text in: BeginMessage keeps the text in the C Host, and every frame
+        // ContinueMessage tokenizes a bounded slice of it until it returns 0.
+        private void BeginTurn()
+        {
+            phase = PhaseMessage;
+            messageCalls[turn] = 0;
+            status = binding.TryBeginMessage(userTexts[turn], out libraryStatus);
+            if (!Succeeded())
+                return;
+            ContinueMessage();
+        }
+
+        public void ContinueMessage()
+        {
+            if (completed || phase != PhaseMessage)
+                return;
+            messageCalls[turn] = messageCalls[turn] + 1;
+            int pending;
+            status = binding.TryContinueMessage(out pending);
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                Fail();
+                return;
+            }
+            if (pending < 0)
+            {
+                libraryStatus = -pending;
+                Fail();
+                return;
+            }
+            if (pending != 0)
+            {
+                SendCustomEventDelayedFrames(nameof(ContinueMessage), 1);
+                return;
+            }
+
+            phase = PhaseGenerate;
+            streamedLength = 0;
+            status = binding.StartGenerate(this, nameof(OnGenerateComplete));
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                Fail();
+                return;
+            }
+            polling = true;
+            SendCustomEventDelayedFrames(nameof(PollStreamedText), 1);
+        }
+
+        // Text out while generating: once per frame, read the reply text that
+        // is final so far. ReadStreamedText is allowed while Generate runs.
+        public void PollStreamedText()
+        {
+            if (!polling || completed)
+                return;
+            if (!ReadStreamedText(true))
+            {
+                polling = false;
+                Fail();
+                return;
+            }
+            SendCustomEventDelayedFrames(nameof(PollStreamedText), 1);
+        }
+
+        // Reads the whole final text again: the part already polled must not
+        // change, and the text must never shrink.
+        private bool ReadStreamedText(bool generating)
+        {
+            int length;
+            ++streamPolls;
+            int pollStatus = binding.TryReadStreamedText(streamChunk, 0, out length);
+            if (pollStatus == UdonclLfm2ChatBinding.StatusBusy)
+            {
+                ++streamBusyPolls;
+                return true;
+            }
+            if (pollStatus != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                status = pollStatus;
+                return false;
+            }
+            if (length < 0)
+            {
+                libraryStatus = -length;
+                return false;
+            }
+            if (length < streamedLength)
+            {
+                streamMonotone = false;
+                return true;
+            }
+            if (length > textStride)
+            {
+                status = UdonclLfm2ChatBinding.StatusExecutionFailure;
+                return false;
+            }
+            int offset = turn * textStride;
+            for (int index = 0; index < streamedLength; ++index)
+            {
+                if (streamChunk[index] != streamedUnits[offset + index])
+                    streamPrefixStable = false;
+            }
+            if (length == streamedLength)
+                return true;
+            for (int index = streamedLength; index < length; ++index)
+                streamedUnits[offset + index] = streamChunk[index];
+            streamedLength = length;
+            ++streamUpdates;
+            if (generating)
+                ++streamMidGenerationUpdates;
+            return true;
+        }
+
+        public void OnGenerateComplete()
+        {
+            polling = false;
+            phase = PhaseGenerated;
+            status = binding.GetGenerateStatus();
+            if (status == UdonclLfm2ChatBinding.StatusSuccess)
+                status = binding.TryGetGenerateResult(out libraryStatus);
+            if (!Succeeded())
+                return;
+
+            // The token read-out: the greedy token IDs of the reply.
+            int count;
+            status = binding.TryReadGeneratedTokens(tokenChunk, out count);
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                Fail();
+                return;
+            }
+            if (count < 0)
+            {
+                libraryStatus = -count;
+                Fail();
+                return;
+            }
+            if (count == 0 || count > tokenStride)
+            {
+                status = UdonclLfm2ChatBinding.StatusExecutionFailure;
+                Fail();
+                return;
+            }
+            for (int index = 0; index < count; ++index)
+                generatedTokens[turn * tokenStride + index] = tokenChunk[index];
+            generatedCounts[turn] = count;
+
+            // The last poll: after completion the text is the whole reply.
+            if (!ReadStreamedText(false))
+            {
+                Fail();
+                return;
+            }
+            streamedLengths[turn] = streamedLength;
+
+            ++turn;
+            if (turn == 1 && turn < userTexts.Length)
+            {
+                SyncConversation();
+                return;
+            }
+            if (turn < userTexts.Length)
+            {
+                BeginTurn();
+                return;
+            }
+            turn = userTexts.Length - 1;
+
+            // Dispose, then a new conversation from Initialize again.
+            phase = PhaseDispose;
+            status = binding.TryDispose(out libraryStatus);
+            if (!Succeeded())
+                return;
+            phase = PhaseReinitialize;
+            status = binding.StartInitialize(this, nameof(OnReinitializeComplete));
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+                Fail();
+        }
+
+        // Conversation sync: the history of this Host is restored into a new
+        // Host session, which then answers the next turn.
+        private void SyncConversation()
+        {
+            phase = PhaseReadHistory;
+            status = binding.TryReadConversationTokens(historyTokens, out historyCount);
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                Fail();
+                return;
+            }
+            if (historyCount < 0)
+            {
+                libraryStatus = -historyCount;
+                Fail();
+                return;
+            }
+            phase = PhaseSyncDispose;
+            status = binding.TryDispose(out libraryStatus);
+            if (!Succeeded())
+                return;
+            phase = PhaseSyncInitialize;
+            status = binding.StartInitialize(this, nameof(OnSyncInitializeComplete));
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+                Fail();
+        }
+
+        public void OnSyncInitializeComplete()
+        {
+            status = binding.GetInitializeStatus();
+            if (status == UdonclLfm2ChatBinding.StatusSuccess)
+                status = binding.TryGetInitializeResult(out libraryStatus);
+            if (!Succeeded())
+                return;
+            phase = PhaseRestore;
+            status = binding.StartRestoreConversation(
+                historyTokens,
+                historyCount,
+                this,
+                nameof(OnRestoreComplete)
+            );
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+                Fail();
+        }
+
+        public void OnRestoreComplete()
+        {
+            status = binding.GetRestoreConversationStatus();
+            if (status == UdonclLfm2ChatBinding.StatusSuccess)
+                status = binding.TryGetRestoreConversationResult(out libraryStatus);
+            if (!Succeeded())
+                return;
+            int count;
+            status = binding.TryReadConversationTokens(restoredTokens, out count);
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                Fail();
+                return;
+            }
+            historyRestored = count == historyCount;
+            for (int index = 0; historyRestored && index < count; ++index)
+                historyRestored = restoredTokens[index] == historyTokens[index];
+            BeginTurn();
+        }
+
+        public void OnReinitializeComplete()
+        {
+            status = binding.GetInitializeStatus();
+            if (status == UdonclLfm2ChatBinding.StatusSuccess)
+                status = binding.TryGetInitializeResult(out libraryStatus);
+            if (!Succeeded())
+                return;
+            status = binding.TryReadStreamedText(streamChunk, 0, out textAfterReinitialize);
+            if (status != UdonclLfm2ChatBinding.StatusSuccess)
+            {
+                Fail();
+                return;
+            }
+            phase = PhaseDisposeAgain;
+            status = binding.TryDispose(out libraryStatus);
+            if (!Succeeded())
+                return;
+            phase = PhaseDone;
+            completed = true;
+        }
+
+        private bool Succeeded()
+        {
+            if (
+                status == UdonclLfm2ChatBinding.StatusSuccess
+                && libraryStatus == LibraryStatusSuccess
+            )
+                return true;
+            Fail();
+            return false;
+        }
+
+        private void Fail()
+        {
+            asyncDiagnostic = binding.GetLastAsyncDiagnostic();
+            completed = true;
+        }
+    }
+}

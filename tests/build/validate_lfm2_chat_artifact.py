@@ -184,6 +184,62 @@ class Lfm2ChatArtifactValidatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "StartRun"):
             self.validate(manifest(), BINDING + "public int StartRun()\n")
 
+    def test_controller_uses_only_the_generated_chat_api(self):
+        editor = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
+        source = (editor / "Examples/lfm2-chat-test-controller.cs.txt").read_text(
+            encoding="utf-8")
+        self.assertIn("public sealed class UdonclLfm2ChatTestController", source)
+        self.assertNotIn("Tinyllama", source)
+        for required in (
+            "UdonclLfm2ChatBinding binding",
+            "StartInitialize(", "TryBeginMessage(", "TryContinueMessage(",
+            "StartGenerate(", "TryReadStreamedText(", "TryReadGeneratedTokens(",
+            "TryDispose(", "GetLastAsyncDiagnostic(",
+            # The conversation sync between the turns.
+            "TryReadConversationTokens(", "StartRestoreConversation(",
+            "GetRestoreConversationStatus(", "TryGetRestoreConversationResult(",
+        ):
+            self.assertIn(required, source)
+        test = (editor / "Examples/lfm2-chat-lifecycle-test.cs.txt").read_text(encoding="utf-8")
+        self.assertIn('"Assets/udoncl-generated/lfm2_chat"', test)
+        self.assertIn('"UdonclLfm2ChatBinding"', test)
+        self.assertIn("UDONCL_PUBLIC_LFM2_CHAT_UNITY_BUNDLE", test)
+        self.assertIn("UDONCL_PUBLIC_LFM2_CHAT_ORACLE", test)
+        self.assertIn('"udoncl.lfm2-chat-oracle.v1"', test)
+        # The capacity and <|im_end|> of the LFM2 chat example.
+        self.assertIn("HistoryCapacity = 32768;", test)
+        self.assertIn("EosToken = 7;", test)
+        self.assertIn('"committed history: "', test)
+        self.assertIn('"historyRestored"', test)
+        self.assertIn('"udoncl lfm2_chat result "', test)
+        self.assertIn("IEnumerator GeneratedUSharpBindingChatsAndMatchesOracleTokens()", test)
+        # The focused test assembly reads Editor internals, and the gate
+        # prepares and runs it.
+        self.assertIn('InternalsVisibleTo("Udoncl.Lfm2.Chat.Focused.Tests")',
+                      (editor / "AssemblyInfo.cs").read_text(encoding="utf-8"))
+        importer = (editor / "UdonclPackagedExampleImporter.cs").read_text(encoding="utf-8")
+        precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
+        for text in (importer, precommit):
+            self.assertIn("Prepare Public LFM2 Chat Validation", text)
+        self.assertIn('"/Udoncl.Lfm2.Chat.Focused.Tests.asmdef"', importer)
+        self.assertIn('"LFM2 Chat"', importer)
+        self.assertIn('"Udoncl.Lfm2.Chat.Focused.Tests"', precommit)
+        self.assertIn("PublicLfm2ChatLifecycleTests.", precommit)
+        self.assertIn("UDONCL_PUBLIC_LFM2_CHAT_UNITY_BUNDLE", precommit)
+        for name in ("test-controller", "lifecycle-test"):
+            self.assertTrue((editor / f"Examples/lfm2-chat-{name}.cs.txt.meta").is_file())
+
+    def test_precommit_runs_the_lfm2_chat_gate(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import precommit
+        finally:
+            sys.path.pop(0)
+        import inspect
+        parameters = inspect.signature(precommit.run_unity_mcp_gate).parameters
+        self.assertIn("lfm2_chat_artifact", parameters)
+        self.assertIn("lfm2_chat_oracle", parameters)
+
     def test_sample_stub_declares_the_generated_api(self):
         # The Editor gate compiles the LFM2 Chat Package Sample against this
         # stand-in when the real artifact is absent.
