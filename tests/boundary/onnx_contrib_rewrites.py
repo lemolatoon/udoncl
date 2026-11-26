@@ -134,6 +134,29 @@ def simplified_layer_norm():
     run_case("simplified_layer_norm", model, {"x": hidden}, (1e-6, 1e-5))
 
 
+@case
+def split():
+    """Split of the LFM2 short-convolution input projection into B, C and x:
+    Transpose [1, 1, 3n] -> [1, 3n, 1], Split along axis 1, B * x, and C
+    on its own."""
+    rng = np.random.default_rng(0x5B)
+    projected = rng.standard_normal((1, 1, 96), np.float32)
+    nodes = [
+        helper.make_node("Transpose", ["x"], ["columns"], perm=[0, 2, 1]),
+        helper.make_node("Split", ["columns", "sizes"], ["b", "c", "h"], axis=1),
+        helper.make_node("Mul", ["b", "h"], ["bx"]),
+        helper.make_node("Neg", ["c"], ["negated"]),
+    ]
+    model = save_model(
+        "split",
+        nodes,
+        [value("x", TensorProto.FLOAT, [1, 1, 96])],
+        [value("bx", TensorProto.FLOAT, [1, 32, 1]), value("negated", TensorProto.FLOAT, [1, 32, 1])],
+        [tensor("sizes", np.array([32, 32, 32], np.int64))],
+    )
+    run_case("split", model, {"x": projected}, (0.0, 0.0))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

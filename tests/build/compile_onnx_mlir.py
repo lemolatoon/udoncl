@@ -125,6 +125,19 @@ class CompileONNXMLIRTests(unittest.TestCase):
             self.assertIn(option, command)
         self.assertLess(command.index('--udoncl-simplify-onnx-views'),
                         command.index('--udoncl-materialize-onnx-constants'))
+        # The decompositions match ranked operators and leave shapes for
+        # the bounded shape analysis to infer.
+        decompositions = [
+            index for index, value in enumerate(command)
+            if str(value).startswith('--udoncl-decompose-onnx-')]
+        self.assertTrue(decompositions)
+        self.assertEqual(
+            command[decompositions[0] - 1], '--udoncl-infer-onnx-shapes')
+        self.assertEqual(
+            command[decompositions[-1] + 1], '--udoncl-infer-onnx-shapes')
+        self.assertLess(
+            decompositions[-1],
+            command.index('--udoncl-bound-onnx-shape-operands'))
         # The repeated-operand fold matches the Expand and Reshape views the
         # view simplification leaves, and its shape operands are materialized
         # with the other constants.

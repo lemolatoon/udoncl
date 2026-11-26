@@ -51,6 +51,10 @@ def canonicalize(
             command.extend([
                 '--udoncl-canonicalize-onnx-library-patterns',
                 '--udoncl-infer-onnx-shapes',
+                # Contrib and composite operators become operators UdonCL
+                # lowers once every shape is known.
+                '--udoncl-decompose-onnx-split',
+                '--udoncl-infer-onnx-shapes',
                 '--udoncl-bound-onnx-shape-operands',
                 '--udoncl-simplify-onnx-empty-concat',
                 '--udoncl-simplify-onnx-views',

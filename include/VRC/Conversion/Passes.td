@@ -109,6 +109,17 @@ def BoundONNXShapeOperandsPass : Pass<"udoncl-bound-onnx-shape-operands", "mlir:
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def DecomposeONNXSplitPass : Pass<"udoncl-decompose-onnx-split", "mlir::ModuleOp"> {
+  let summary = "Rewrite ONNX Split into one Slice per result";
+  let description = [{
+    Runs on ranked ONNX graphs after udoncl-infer-onnx-shapes. A Split
+    along an axis with a static extent, with constant sizes or equal parts,
+    becomes one unit-step Slice per result over the consecutive ranges of
+    the axis. Each result is exactly that Slice of the input, and the Device
+    fuses each Slice into its readers. Other axes may be dynamic.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

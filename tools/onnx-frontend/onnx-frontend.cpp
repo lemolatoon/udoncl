@@ -39,6 +39,7 @@ int main(int argc, char **argv) {
   vrc::registerTypeONNXContribResultsPass();
   vrc::registerSpecializeONNXInputsPass();
   vrc::registerBoundONNXShapeOperandsPass();
+  vrc::registerDecomposeONNXSplitPass();
   vrc::registerSimplifyONNXEmptyConcatPass();
   vrc::registerSimplifyONNXViewsPass();
   vrc::registerFoldONNXRepeatedMatMulOperandPass();

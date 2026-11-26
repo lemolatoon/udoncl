@@ -167,6 +167,9 @@ onnxruntime 1.23.2 (`core/graph/contrib_ops/contrib_defs.cc`,
   becomes `RmsNorm(Add(input, skip), gamma)`, the sum ONNX Runtime forms
   first even when input and skip are one value (`RMSNorm(2x)`, the LFM2
   final norm); its optional sum output is that Add.
+- ONNX `Split` (ATen `split_with_sizes`, a view) is one unit-step `Slice`
+  per result (`udoncl-decompose-onnx-split`); the Slices stay
+  UdonONNXOperators re-indexing nodes and fuse into their readers.
 
 # ArgMax
 
