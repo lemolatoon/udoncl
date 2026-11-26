@@ -6,6 +6,7 @@
 // is a text file of one command per line:
 //
 //   fused <name> <hlsl> <words> <width> <height> <inputs> <scalars>
+//         [<input words>]                  (the longest input, default words)
 //   vertex <hlsl>
 //   buffer <handle> <words>
 //   words <handle> <count> <word>...         (hexadecimal words)
@@ -37,6 +38,8 @@ size_t udondnn_large_pointwise_cpu_gid_x;
 size_t udondnn_large_pointwise_cpu_gid_y;
 size_t udononnx_unary_cpu_gid;
 size_t udononnx_matmul_nbits_cpu_gid;
+size_t udondnn_arena_softmax_cpu_gid_x;
+size_t udondnn_arena_softmax_cpu_gid_y;
 size_t udonaten_arena_rms_cpu_gid_x;
 size_t udonaten_arena_rms_cpu_gid_y;
 
@@ -46,7 +49,8 @@ size_t udonaten_arena_rms_cpu_gid_y;
 #include "../../libraries/udononnxoperators/device/matmul_nbits.cl"
 // It maps sqrt to sqrtf for the CPU build.
 #include "../../libraries/udonaten/device/arena_rms_norm.cl"
-// Last: it maps exp to expf for the CPU build.
+// They map exp (and log) to expf for the CPU build.
+#include "../../libraries/udondnn/device/arena_softmax.cl"
 #include "../../libraries/udondnn/device/large_pointwise.cl"
 
 namespace {
@@ -55,6 +59,8 @@ constexpr uint32_t surfaceWidth = 8192;
 struct Fused {
   std::string name, hlsl;
   uint32_t id, words, width, height, inputs, scalars;
+  /// Rows of the input textures (0: height).
+  uint32_t inputHeight = 0;
 };
 
 using Words = std::vector<uint32_t>;
@@ -237,6 +243,14 @@ public:
                           floats(a[3]), asInt(a[4]), asInt(a[5]), asFloat(a[6]),
                           asInt(a[7]));
                     });
+    } else if (name == "udondnn_arena_softmax") {
+      expect(8);
+      forEachWord2D(a[1], udondnn_arena_softmax_cpu_gid_x,
+                    udondnn_arena_softmax_cpu_gid_y, [&] {
+                      udondnn_arena_softmax_forward(
+                          floats(a[0]), floats(a[1]), asInt(a[2]), asInt(a[3]),
+                          asInt(a[4]), asInt(a[5]), asInt(a[6]), asInt(a[7]));
+                    });
     } else if (name == "udononnx_unary_f32") {
       expect(4);
       forEachWord(a[1], udononnx_unary_cpu_gid, [&] {
@@ -287,6 +301,12 @@ int main(int argc, char **argv) {
                      static_cast<uint32_t>(std::stoul(words[5])),
                      static_cast<uint32_t>(std::stoul(words[6])),
                      static_cast<uint32_t>(std::stoul(words[7]))};
+        if (words.size() > 8) {
+          size_t inputWords = std::stoul(words[8]);
+          size_t rows = (inputWords + kernel.width - 1) / kernel.width;
+          if (rows > kernel.height)
+            kernel.inputHeight = static_cast<uint32_t>(rows);
+        }
         fused[kernel.name] = kernel;
       } else if (words[0] == "vertex") {
         vertex = words[1];
@@ -295,10 +315,13 @@ int main(int argc, char **argv) {
       }
     }
     std::vector<native_opencl::GatherBinding> bindings;
-    for (const auto &[name, kernel] : fused)
-      bindings.push_back({kernel.id, kernel.words, kernel.scalars, name,
-                          kernel.hlsl, kernel.width, kernel.height,
-                          kernel.inputs});
+    for (const auto &[name, kernel] : fused) {
+      native_opencl::GatherBinding binding{
+          kernel.id,   kernel.words, kernel.scalars, name,
+          kernel.hlsl, kernel.width, kernel.height,  kernel.inputs};
+      binding.inputHeight = kernel.inputHeight;
+      bindings.push_back(binding);
+    }
     // Constructing the session compiles every fragment; a rejected shader
     // throws with the compiler diagnostics. A trace without synthesized
     // kernels needs no renderer.
@@ -307,15 +330,17 @@ int main(int argc, char **argv) {
       session.emplace("", bindings, vertex);
 
     Executor executor;
-    for (const auto &[name, kernel] : fused)
-      executor.minimumWords = std::max(executor.minimumWords, kernel.words);
+    // The word every buffer was last filled with: a buffer smaller than the
+    // surface of a synthesized kernel that reads it is padded with it for
+    // the draw, as if it had been allocated at that surface.
+    std::map<uint32_t, uint32_t> fillWords;
     unsigned dispatches = 0, draws = 0;
     for (const auto &command : commands) {
       const std::string &verb = command[0];
       if (verb == "buffer") {
         size_t words = std::stoul(command[2]);
-        // The renderer binds every input as a whole draw surface, and the
-        // library kernels mask their addresses to a power of two.
+        // The library kernels mask their addresses to a power of two of at
+        // least 16384 words.
         executor.buffers[hex(command[1])] =
             Words(std::max<size_t>(words, executor.minimumWords), 0u);
       } else if (verb == "words") {
@@ -336,6 +361,7 @@ int main(int argc, char **argv) {
       } else if (verb == "fill") {
         Words &buffer = executor.buffer(hex(command[1]));
         std::fill(buffer.begin(), buffer.end(), hex(command[2]));
+        fillWords[hex(command[1])] = hex(command[2]);
       } else if (verb == "dispatch") {
         std::vector<uint32_t> arguments;
         size_t count = std::stoul(command[2]);
@@ -350,11 +376,27 @@ int main(int argc, char **argv) {
         const Fused &kernel = found->second;
         if (arguments.size() != kernel.inputs + 1 + kernel.scalars)
           throw std::runtime_error(kernel.name + ": wrong argument count");
+        // The renderer binds every input as a whole draw surface.
+        std::vector<Words> paddedCopies;
+        paddedCopies.reserve(kernel.inputs + 1);
+        auto surface = [&](uint32_t handle, size_t words) {
+          Words &buffer = executor.buffer(handle);
+          if (buffer.size() >= words)
+            return reinterpret_cast<const unsigned char *>(buffer.data());
+          paddedCopies.push_back(buffer);
+          paddedCopies.back().resize(words, fillWords[handle]);
+          return reinterpret_cast<const unsigned char *>(
+              paddedCopies.back().data());
+        };
+        size_t inputWords = kernel.inputHeight
+                                ? size_t(kernel.width) * kernel.inputHeight
+                                : kernel.words;
         std::vector<const unsigned char *> inputs;
         for (uint32_t index = 0; index < kernel.inputs; ++index)
-          inputs.push_back(reinterpret_cast<const unsigned char *>(
-              executor.buffer(arguments[index]).data()));
+          inputs.push_back(surface(arguments[index], inputWords));
         Words &output = executor.buffer(arguments[kernel.inputs]);
+        const unsigned char *target =
+            surface(arguments[kernel.inputs], kernel.words);
         std::vector<uint32_t> scalars(arguments.begin() + kernel.inputs + 1,
                                       arguments.end());
         Words result(kernel.words);
@@ -364,8 +406,7 @@ int main(int argc, char **argv) {
                 kernel.id, inputs.data(), inputs.size(), kernel.words * 4,
                 reinterpret_cast<const unsigned char *>(scalars.data()),
                 scalars.size() * 4,
-                reinterpret_cast<unsigned char *>(result.data()),
-                reinterpret_cast<const unsigned char *>(output.data())))
+                reinterpret_cast<unsigned char *>(result.data()), target))
           throw std::runtime_error("draw failed for " + kernel.name);
         ++draws;
         std::copy(result.begin(),

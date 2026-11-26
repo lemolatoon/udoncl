@@ -53,9 +53,9 @@ Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
       if (&other != &binding &&
           (other.id == binding.id || other.name == binding.name))
         throw std::runtime_error("duplicate gather binding");
-    gatherRenderers.push_back(
-        createGatherRenderer(binding.fragment, vertex, width, height,
-                             binding.inputCount, binding.texelWords));
+    gatherRenderers.push_back(createGatherRenderer(
+        binding.fragment, vertex, width, height, binding.inputCount,
+        binding.texelWords, binding.inputHeight));
   }
   active = this;
 }
@@ -102,15 +102,19 @@ int Session::drawGather(uint32_t id, const unsigned char *const *inputs,
       if (inputCount != binding.inputCount || bytes != binding.words * 4 ||
           scalarBytes != binding.scalarCount * 4)
         return 0;
-      size_t textureBytes =
-          size_t(binding.width ? binding.width : binding.words) *
-          (binding.height ? binding.height : 1) * 4;
-      std::vector<uint8_t> packedInputs(textureBytes * inputCount);
+      size_t width = binding.width ? binding.width : binding.words;
+      size_t textureBytes = width * (binding.height ? binding.height : 1) * 4;
+      size_t inputBytes =
+          binding.inputHeight ? width * binding.inputHeight * 4 : textureBytes;
+      // A taller input texture holds width * inputHeight words of every
+      // input; otherwise each input supplies the written words.
+      size_t copyBytes = binding.inputHeight ? inputBytes : bytes;
+      std::vector<uint8_t> packedInputs(inputBytes * inputCount);
       for (size_t input = 0; input < inputCount; ++input) {
         if (!inputs[input])
           return 0;
-        std::memcpy(packedInputs.data() + textureBytes * input, inputs[input],
-                    bytes);
+        std::memcpy(packedInputs.data() + inputBytes * input, inputs[input],
+                    copyBytes);
       }
       std::vector<uint8_t> target;
       if (destination) {

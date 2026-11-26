@@ -78,7 +78,7 @@ class Renderer final : public FragmentRenderer {
   VkDescriptorSet descriptor = VK_NULL_HANDLE;
   VkCommandBuffer command = VK_NULL_HANDLE;
   std::string name;
-  uint32_t width = 1, height = 1, inputCount = 0;
+  uint32_t width = 1, height = 1, inputCount = 0, inputHeight = 1;
   bool gather = false;
   uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags) {
     VkPhysicalDeviceMemoryProperties properties;
@@ -129,10 +129,12 @@ class Renderer final : public FragmentRenderer {
 
 public:
   Renderer(const std::string &fragment, const std::string &vertex,
-           uint32_t x = 0, uint32_t y = 1, uint32_t inputsRequested = 1)
+           uint32_t x = 0, uint32_t y = 1, uint32_t inputsRequested = 1,
+           uint32_t inputRows = 0)
       : width(x ? x : 1), height(y), inputCount(x ? inputsRequested : 0),
-        gather(x != 0) {
+        inputHeight(inputRows ? inputRows : y), gather(x != 0) {
     if (!height || uint64_t(width) * height > vrc::vrcgpu::gatherMaxWords ||
+        uint64_t(width) * inputHeight > vrc::vrcgpu::gatherMaxWords ||
         inputCount > 13 || (gather && !inputCount))
       throw std::runtime_error("gather extent exceeds supported profile");
     auto application =
@@ -187,7 +189,7 @@ public:
     makeBuffer(state.readback, width * height * 4,
                VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     if (gather)
-      makeBuffer(state.upload, width * height * 4 * inputCount,
+      makeBuffer(state.upload, width * inputHeight * 4 * inputCount,
                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     auto imageInfo =
         info<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
@@ -219,6 +221,7 @@ public:
     if (gather) {
       imageInfo.usage =
           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      imageInfo.extent = {width, inputHeight, 1};
       state.inputs.resize(inputCount);
       state.inputMemories.resize(inputCount);
       state.inputViews.resize(inputCount);
@@ -436,7 +439,7 @@ private:
   std::vector<uint8_t> drawOnce(std::span<const uint8_t> input,
                                 std::span<const uint8_t> scalars,
                                 bool alternateClear) {
-    size_t inputBytes = size_t(width) * height * 4;
+    size_t inputBytes = size_t(width) * inputHeight * 4;
     if (scalars.size() > 64 ||
         (gather ? input.size() != inputBytes * inputCount : !input.empty()))
       throw std::runtime_error("invalid fragment input/payload size");
@@ -474,7 +477,7 @@ private:
         VkBufferImageCopy upload{};
         upload.bufferOffset = inputBytes * index;
         upload.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        upload.imageExtent = {width, height, 1};
+        upload.imageExtent = {width, inputHeight, 1};
         vkCmdCopyBufferToImage(
             command, state.upload.buffer, state.inputs[index],
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &upload);
@@ -560,10 +563,11 @@ createFragmentRenderer(const std::string &shader, const std::string &vertex) {
 std::unique_ptr<FragmentRenderer>
 createGatherRenderer(const std::string &shader, const std::string &vertex,
                      uint32_t width, uint32_t height, uint32_t inputCount,
-                     uint32_t texelWords) {
+                     uint32_t texelWords, uint32_t inputHeight) {
   if (!width || !height || uint64_t(width) * height < 1 || !inputCount)
     throw std::runtime_error("invalid gather extent");
   if (texelWords != 1)
     throw std::runtime_error("the Vulkan renderer supports RGBA8 word texels");
-  return std::make_unique<Renderer>(shader, vertex, width, height, inputCount);
+  return std::make_unique<Renderer>(shader, vertex, width, height, inputCount,
+                                    inputHeight);
 }

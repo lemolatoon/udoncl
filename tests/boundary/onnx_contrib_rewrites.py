@@ -451,6 +451,46 @@ def gather_block_quantized():
     run_case("gather_block_quantized", model, feeds, (1e-6, 1e-5))
 
 
+@case
+def gated_mlp():
+    """The LFM2 MLP: gate and up MatMulNBits of one activation (merged into
+    one node of 16384 columns), SiLU(gate) * up in one synthesized kernel
+    that reads both halves of the merged result, and the down projection.
+    The synthesized kernel reads an input twice as long as the surface it
+    writes."""
+    rng = np.random.default_rng(0x3F)
+    hidden, inner = 256, 8192
+    gate, gate_scales, _ = quantized_block_weights(rng, inner, hidden)
+    up, up_scales, _ = quantized_block_weights(rng, inner, hidden)
+    down, down_scales, _ = quantized_block_weights(rng, hidden, inner)
+    nodes = [
+        helper.make_node("MatMulNBits", ["x", "gate", "gate_scales"], ["g"], domain="com.microsoft",
+                         K=hidden, N=inner, bits=4, block_size=32),
+        helper.make_node("MatMulNBits", ["x", "up", "up_scales"], ["u"], domain="com.microsoft",
+                         K=hidden, N=inner, bits=4, block_size=32),
+        helper.make_node("Sigmoid", ["g"], ["s"]),
+        helper.make_node("Mul", ["g", "s"], ["silu"]),
+        helper.make_node("Mul", ["silu", "u"], ["h"]),
+        helper.make_node("MatMulNBits", ["h", "down", "down_scales"], ["y"], domain="com.microsoft",
+                         K=inner, N=hidden, bits=4, block_size=32),
+    ]
+    model = save_model(
+        "gated_mlp",
+        nodes,
+        [value("x", TensorProto.FLOAT, [1, 1, hidden])],
+        [value("h", TensorProto.FLOAT, [1, 1, inner]), value("y", TensorProto.FLOAT, [1, 1, hidden])],
+        [
+            tensor("gate", gate),
+            tensor("gate_scales", gate_scales),
+            tensor("up", up),
+            tensor("up_scales", up_scales),
+            tensor("down", down),
+            tensor("down_scales", down_scales),
+        ],
+    )
+    run_case("gated_mlp", model, {"x": rng.standard_normal((1, 1, hidden)).astype(np.float32)}, (1e-4, 1e-4))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

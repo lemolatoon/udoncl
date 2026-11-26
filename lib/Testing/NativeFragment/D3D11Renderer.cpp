@@ -37,6 +37,7 @@ class Renderer final : public FragmentRenderer {
   std::vector<ComPtr<ID3D11Texture2D>> inputs;
   std::vector<ComPtr<ID3D11ShaderResourceView>> inputViews;
   uint32_t width = 1, height = 1, inputCount = 0, texelWords = 1;
+  uint32_t inputHeight = 1;
   bool gather = false;
   ComPtr<ID3D11RenderTargetView> view;
   ComPtr<ID3D11Buffer> uniform;
@@ -44,10 +45,13 @@ class Renderer final : public FragmentRenderer {
 
 public:
   explicit Renderer(const std::string &path, uint32_t x = 0, uint32_t y = 1,
-                    uint32_t inputsRequested = 1, uint32_t wordsPerTexel = 1)
+                    uint32_t inputsRequested = 1, uint32_t wordsPerTexel = 1,
+                    uint32_t inputRows = 0)
       : width(x ? x : 1), height(y), inputCount(x ? inputsRequested : 0),
-        texelWords(wordsPerTexel), gather(x != 0) {
+        texelWords(wordsPerTexel), inputHeight(inputRows ? inputRows : y),
+        gather(x != 0) {
     if (!height || uint64_t(width) * height > vrc::vrcgpu::gatherMaxWords ||
+        uint64_t(width) * inputHeight > vrc::vrcgpu::gatherMaxWords ||
         inputCount > 13 || (gather && !inputCount) ||
         (texelWords != 1 && texelWords != 4) || width % texelWords != 0)
       throw std::runtime_error("gather extent exceeds supported profile");
@@ -81,6 +85,7 @@ public:
     check(device->CreateRenderTargetView(target.Get(), nullptr, &view));
     if (gather) {
       texture.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      texture.Height = inputHeight;
       inputs.resize(inputCount);
       inputViews.resize(inputCount);
       for (uint32_t index = 0; index < inputCount; ++index) {
@@ -90,6 +95,7 @@ public:
       }
     }
     texture.BindFlags = 0;
+    texture.Height = height;
     texture.Usage = D3D11_USAGE_STAGING;
     texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     check(device->CreateTexture2D(&texture, nullptr, &staging));
@@ -117,10 +123,12 @@ public:
   std::vector<uint8_t>
   drawWords(std::span<const uint8_t> state, std::span<const uint8_t> scalars,
             std::span<const uint8_t> destination = {}) override {
-    size_t inputBytes = size_t(width) * height * 4;
+    size_t inputBytes = size_t(width) * inputHeight * 4;
+    size_t targetBytes = size_t(width) * height * 4;
     if (scalars.size() > 64 ||
         (gather ? state.size() != inputBytes * inputCount : !state.empty()) ||
-        (!destination.empty() && (!gather || destination.size() != inputBytes)))
+        (!destination.empty() &&
+         (!gather || destination.size() != targetBytes)))
       throw std::runtime_error("invalid fragment input/payload size");
     uint8_t data[64]{};
     if (!scalars.empty())
@@ -179,9 +187,9 @@ createFragmentRenderer(const std::string &shader, const std::string &) {
 std::unique_ptr<FragmentRenderer>
 createGatherRenderer(const std::string &shader, const std::string &,
                      uint32_t width, uint32_t height, uint32_t inputCount,
-                     uint32_t texelWords) {
+                     uint32_t texelWords, uint32_t inputHeight) {
   if (!width || !height || uint64_t(width) * height < 1 || !inputCount)
     throw std::runtime_error("invalid gather extent");
   return std::make_unique<Renderer>(shader, width, height, inputCount,
-                                    texelWords);
+                                    texelWords, inputHeight);
 }

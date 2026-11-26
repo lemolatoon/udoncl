@@ -106,6 +106,13 @@ class Harness:
                 static_data,
             ]
         )
+        return self.load_library(host, static_data, name)
+
+    def load_library(self, host, static_data, name):
+        """The interpreted Host of a finalized Host module `host` (as
+        udoncl_add_onnx_host_library or compile_library writes it, with its
+        static data directory), its fused kernel lines and partial-output
+        kernel names."""
         generic = self.output / f"{name}.generic.mlir"
         pretty = self.output / f"{name}.pretty.mlir"
         self.run([self.optimizer, host, "--mlir-print-op-generic", "-o", generic])
@@ -166,8 +173,12 @@ class Harness:
                     ]
                 )
                 fragment = self.spirv(bundle / f"kernels/kernel_{kernel_id}.hlsl", "frag")
-                kernels.append(f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars}")
-        return Host(generic.read_text(encoding="utf-8"), static_data.as_posix()), kernels, partial
+                # The longest input: the renderer's input textures hold it.
+                longest = max(sizes[:-1], default=width * height)
+                kernels.append(
+                    f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars} {longest}"
+                )
+        return Host(generic.read_text(encoding="utf-8"), Path(static_data).as_posix()), kernels, partial
 
 
 class Session:

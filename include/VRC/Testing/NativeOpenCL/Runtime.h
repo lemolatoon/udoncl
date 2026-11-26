@@ -12,6 +12,10 @@ struct GatherBinding {
   // Words per texel of every texture of the kernel (1: RGBA8, 4: RGBA32
   // signed-integer texels); `width` still counts words.
   uint32_t texelWords = 1;
+  // Rows of every input texture (0: `height`): a kernel may read inputs
+  // longer than the surface it writes. drawGather then reads
+  // width * inputHeight words of every input.
+  uint32_t inputHeight = 0;
 };
 class Session {
 public:
