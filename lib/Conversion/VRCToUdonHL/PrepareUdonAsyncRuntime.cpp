@@ -1,6 +1,7 @@
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
+#include "VRC/Support/HostStorageType.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Async/IR/Async.h"
@@ -90,8 +91,13 @@ std::string physicalFrameStorageKey(Type type, MLIRContext *context) {
   }
   if (type.isF32())
     return "SystemSingle";
-  if (isa<::vrc::udonhl::PtrType>(type))
-    return "SystemInt32";
+  // A string or Int32 array handle lives in a SystemString or SystemInt32[]
+  // variable, every other pointer in an Int32 word: the key is the one the
+  // value's storage has outside the frame (hostStorageKey).
+  if (isa<::vrc::udonhl::PtrType>(type)) {
+    FailureOr<StringRef> storage = hostStorageUdonType(type);
+    return succeeded(storage) ? storage->str() : std::string();
+  }
   return {};
 }
 
