@@ -245,6 +245,11 @@ repo-private udoncl-onnx-frontend
 
   udoncl-canonicalize-onnx-library-patterns
   udoncl-infer-onnx-shapes
+  udoncl-decompose-onnx-split
+  udoncl-decompose-onnx-depthwise-conv
+  udoncl-decompose-onnx-rotary-embedding
+  udoncl-decompose-onnx-group-query-attention
+  udoncl-infer-onnx-shapes
   udoncl-bound-onnx-shape-operands
   udoncl-simplify-onnx-empty-concat
   udoncl-simplify-onnx-views
@@ -327,7 +332,19 @@ the bounds in `udoncl.dimension_bounds`. With bounds present,
 forms and turns data computed from constants and shapes alone (a causal
 mask) into an `onnx.Custom "UdonclBoundedPrefix"` of its value at the bound.
 The view simplifications and the repeated-operand fold only rewrite what
-holds for every extent. `udoncl-lower-onnx-to-host` records the extent
+holds for every extent.
+
+ONNX Runtime contrib operators (the LFM2 decoder) are rewritten before the
+bounded analysis, once `udoncl-infer-onnx-shapes` has ranked them:
+`udoncl-type-onnx-contrib-results` first gives GatherBlockQuantized results
+their float type, `udoncl-canonicalize-onnx-library-patterns` turns
+(Skip)SimplifiedLayerNormalization into RmsNorm, and the
+`udoncl-decompose-onnx-*` passes turn Split, depthwise 1-D Conv,
+RotaryEmbedding and one-position GroupQueryAttention into operators the
+Host lowers (docs/architecture/operator-ownership.md, "ONNX Runtime contrib
+operators"). `DIMENSION_ALIASES` (`dimension-aliases` of
+`udoncl-specialize-onnx-inputs`) ties a decoder's total_sequence_length to
+past_sequence_length + 1. `udoncl-lower-onnx-to-host` records the extent
 expression of every result with a dynamic axis, and the Host graph plans
 such a tensor at its largest extent.
 
