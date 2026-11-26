@@ -4,8 +4,9 @@ The consumer calls udontokenizers_add_huggingface_model on the pinned LFM2
 tokenizer bundle (no tokenizer.model or special_tokens_map.json; the chat
 template comes from chat_template.jinja) and links the generated host library
 into a native executable, which encodes a chat prompt and must produce Hugging
-Face's IDs. Only native C is built: UdonCLConfig requires its compiler tools
-to exist, so the test points them at an existing file it never runs.
+Face's IDs. It also compiles a Unity library whose Host C uses every ByteLevel
+path (bounded encoding, chat turns, pre-tokenization and streamed decoding)
+with udonclc, so the Udon backend accepts the library's code.
 """
 
 import argparse
@@ -27,6 +28,9 @@ parser.add_argument("--cmake", required=True)
 parser.add_argument("--generator", required=True)
 parser.add_argument("--make-program", default="")
 parser.add_argument("--c-compiler", required=True)
+parser.add_argument("--udonclc", required=True)
+parser.add_argument("--clang", required=True)
+parser.add_argument("--llvm-link", required=True)
 args = parser.parse_args()
 root = args.root.resolve()
 output = args.output.resolve()
@@ -78,6 +82,102 @@ udontokenizers_add_huggingface_model(lfm2_tokenizer_model
 add_executable(consumer main.c)
 set_target_properties(consumer PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
 target_link_libraries(consumer PRIVATE lfm2_tokenizer_model udontokenizers_host)
+udontokenizers_add_huggingface_model(lfm2_tokenizer_udon
+  TOKENIZER_DIRECTORY "${LFM2_TOKENIZER_DIRECTORY}"
+  SYMBOL lfm2_tokenizer
+  SOURCES udon_host.c)
+udoncl_add_unity_library(lfm2-tokenizer-unity-library
+  BINDING_CLASS UdonclLfm2TokenizerCheck
+  HOST_LIBRARIES lfm2_tokenizer_udon UdonTokenizers::UdonTokenizers)
+""",
+    encoding="utf-8",
+)
+(source / "udon_host.c").write_text(
+    """#include <stdint.h>
+#include <lfm2_tokenizer.h>
+#include <udoncl/export.h>
+#include <udontokenizers.h>
+
+#define SYMBOLS 1024
+static int32_t workspace[UDONTOKENIZERS_ENCODER_WORKSPACE_WORDS(SYMBOLS)];
+static int32_t units[1024];
+
+UDONCL_PROGRAM("lfm2_tokenizer_check");
+
+UDONCL_EXPORT int32_t encode_turn(udon_string_t content,
+                                  udon_int32_array_t token_ids) {
+  udontokenizers_model_t model;
+  udontokenizers_chat_template_t chat;
+  udontokenizers_encoder_t encoder;
+  int32_t position = 0;
+  int32_t finished = 0;
+  int32_t count = 0;
+  int32_t index;
+  udontokenizersStatus_t status;
+  lfm2_tokenizerInitializeModel(&model);
+  lfm2_tokenizerInitializeChatTemplate(&chat);
+  status = udontokenizersEncoderBeginRaw(
+      &model, &encoder, workspace,
+      UDONTOKENIZERS_ENCODER_WORKSPACE_WORDS(SYMBOLS), 0);
+  while (status == UDONTOKENIZERS_STATUS_SUCCESS && !finished)
+    status = udontokenizersEncoderAppendChatTurnPartRaw(
+        &model, &chat, &encoder, UDONTOKENIZERS_CHAT_ROLE_ASSISTANT,
+        UDONTOKENIZERS_CHAT_ROLE_USER, content, &position, 16, &finished,
+        workspace);
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = udontokenizersEncoderAppendChatGenerationPromptRaw(
+        &model, &chat, &encoder, workspace);
+  finished = 0;
+  while (status == UDONTOKENIZERS_STATUS_SUCCESS && !finished)
+    status = udontokenizersEncoderStepRaw(&model, &encoder, workspace, 64,
+                                          &finished);
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = udontokenizersEncoderFinishRaw(&model, &encoder, workspace, &count);
+  if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+    return -(int32_t)status;
+  for (index = 0; index < count && index < udonInt32ArrayLength(token_ids);
+       ++index)
+    udonInt32ArraySet(token_ids, index, workspace[index]);
+  return count;
+}
+
+UDONCL_EXPORT int32_t pre_tokenize(udon_string_t text,
+                                   udon_int32_array_t offsets) {
+  udontokenizers_model_t model;
+  int32_t count = 0;
+  int32_t index;
+  udontokenizersStatus_t status;
+  lfm2_tokenizerInitializeModel(&model);
+  status = udontokenizersPreTokenizeRaw(&model, text, workspace, SYMBOLS,
+                                        &count);
+  if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+    return -(int32_t)status;
+  for (index = 0; index < count && index < udonInt32ArrayLength(offsets);
+       ++index)
+    udonInt32ArraySet(offsets, index, workspace[index]);
+  return count;
+}
+
+UDONCL_EXPORT int32_t decode_length(udon_int32_array_t token_ids,
+                                    int32_t count) {
+  udontokenizers_model_t model;
+  udontokenizers_decoder_t decoder;
+  int32_t index;
+  int32_t offset = 0;
+  int32_t length = 0;
+  int32_t total = 0;
+  udontokenizersStatus_t status;
+  lfm2_tokenizerInitializeModel(&model);
+  status = udontokenizersDecoderBeginRaw(&model, &decoder, units, 1024, 1);
+  for (index = 0; status == UDONTOKENIZERS_STATUS_SUCCESS && index < count;
+       ++index)
+    status = udontokenizersDecoderStepRaw(
+        &model, &decoder, udonInt32ArrayGet(token_ids, index), units, &offset,
+        &length);
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = udontokenizersDecoderFinishRaw(&model, &decoder, units, &total);
+  return status == UDONTOKENIZERS_STATUS_SUCCESS ? total : -(int32_t)status;
+}
 """,
     encoding="utf-8",
 )
@@ -145,10 +245,9 @@ configure = [
     f"-DUdonCL_DIR={root / 'cmake'}",
     f"-DUdonTokenizers_DIR={root / 'cmake'}",
     f"-DLFM2_TOKENIZER_DIRECTORY={bundle}",
-    # Never run: this consumer builds only native C.
-    f"-DUDONCLC_EXECUTABLE={sys.executable}",
-    f"-DUDONCL_CLANG_EXECUTABLE={sys.executable}",
-    f"-DUDONCL_LLVM_LINK_EXECUTABLE={sys.executable}",
+    f"-DUDONCLC_EXECUTABLE={args.udonclc}",
+    f"-DUDONCL_CLANG_EXECUTABLE={args.clang}",
+    f"-DUDONCL_LLVM_LINK_EXECUTABLE={args.llvm_link}",
     f"-DPython3_EXECUTABLE={sys.executable}",
 ]
 if args.make_program:
@@ -166,4 +265,9 @@ executables = [path for path in build.rglob("consumer*") if path.suffix in ("", 
 assert executables, "consumer executable was not built"
 result = subprocess.run([str(executables[0])], capture_output=True, text=True)
 assert result.returncode == 0, result.stderr
+subprocess.run(
+    [args.cmake, "--build", str(build), "--target", "lfm2-tokenizer-unity-library"],
+    check=True,
+)
+assert (build / "udoncl/lfm2-tokenizer-unity-library/artifact/host.uasm").is_file()
 print(f"udontokenizers_cmake_byte_level=passed {result.stdout.strip()}")

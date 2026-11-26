@@ -921,6 +921,9 @@ add_test(NAME udontokenizers-cmake-byte-level
     --generator "${CMAKE_GENERATOR}"
     --make-program "${CMAKE_MAKE_PROGRAM}"
     --c-compiler "${CMAKE_C_COMPILER}"
+    --udonclc $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --llvm-link "${VRC_TEST_LLVM_LINK}"
 )
 set_tests_properties(udontokenizers-cmake-byte-level PROPERTIES TIMEOUT 300)
 add_test(NAME tinyllama-conversation-text
