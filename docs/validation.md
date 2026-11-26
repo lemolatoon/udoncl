@@ -11,7 +11,39 @@ SAXPY entry below calls the former `run_saxpy` export (`RunSaxpy`), which
 `examples/saxpy` replaced with `initialize`, `run(n, alpha)` and `dispose`.
 Current Unity validation runs through the commit validation service described
 in [validation/unity-ci.md](validation/unity-ci.md); the real-TinyLlama gates
-run through `scripts/tinyllama_gates.py` (see the 2026-11-25 entry).
+run through `scripts/tinyllama_gates.py` (see the 2026-11-25 entry), and so
+does the real LFM2 chat gate (2026-11-27 entry).
+
+## LFM2 chat example gate (2026-11-27)
+
+`scripts/tinyllama_gates.py` also builds the LFM2.5-1.2B-JP chat example:
+build target `lfm2-chat` (`examples/lfm2-chat` at 32768 tokens, configured
+in its own tree with the cached q4 model and tokenizer, checked by
+`scripts/validate_lfm2_chat_artifact.py`) and gate `lfm2chat`. Its oracle
+(`lfm2-chat`) is `tests/boundary/lfm2_chat_oracle.py`: ONNX Runtime with the
+chat template and no system prompt, the ArgMax of the first 64400 logits, and
+every token selected identically with the shipped int8 activations and with
+float activations. The user messages are "こんにちは" and
+"日本の首都はどこですか？"; the ctest `lfm2-chat-oracle` pins both replies.
+
+The `lfm2chat` fixture is the `tinychat` one on `UdonclLfm2ChatBinding`: the
+first turn, the committed history, Dispose, Initialize, RestoreConversation
+of that history, the second turn on the restored Host, then Dispose,
+Initialize and Dispose again. It passed in Unity 2022.3.22f1 with the Worlds
+SDK (D3D11, unpaced) on 717fe0be and again on e7cd67da, whose artifact
+stores its byte-identical static tensors once (242 instead of 306; the
+`tinychat`, `prefill`, `step`, `conv`, `chat` and `multiturn` gates passed
+on the same build). Both replies matched the oracle token
+for token (`[55217, 1262, 3939, 1425, 8668, 5710, 30480, 27269, 12080, 2513,
+4778, 19854, 1190, 14836, 1687, 10391, 7]` "こんにちは！今日はどのようにお手伝いできますか？"
+and `[55194, 14638, 6790, 1425, 20374, 2551, 1147, 7]` "日本の首都は東京です。"),
+with the same text; the history read after the first turn was the first
+prompt and reply (30 tokens) and the restored Host read back the same one;
+the streamed text only grew, no poll was refused as busy, and the second
+Initialize started an empty conversation. The gate also compiles the LFM2
+Chat Package Sample against the generated binding. Real multi-player sync
+between VRChat clients, and the sample's log truncation at VRChat's
+280,496-byte serialization limit, are not exercised by any test.
 
 ## TinyLlama chat example gate (2026-11-25)
 
