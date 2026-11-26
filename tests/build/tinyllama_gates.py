@@ -83,6 +83,49 @@ assert command[1:3] == ["-S", str(Path("s") / "examples/tinyllama-chat")], comma
 assert "-DUDONCL_TINYLLAMA_CONTEXT_CAPACITY=2048" in command, command
 assert "-DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY=t" in command, command
 assert not any("CONTEXT_4K" in item for item in command), command
+# The LFM2 chat example: a project of its own in a third tree at its
+# default capacity, gated against its own ORT oracle; TinyLlama targets
+# keep their trees, capacities and oracles.
+assert gates.parse_targets("lfm2-chat,tinyllama-chat,chat") == ["chat", "tinyllama-chat", "lfm2-chat"]
+assert "lfm2-chat" not in gates.DEFAULT_TARGETS
+assert gates.DEFAULT_TARGETS == ("conversation", "chat", "m1-step", "prefill")
+assert gates.target_capacity("lfm2-chat", 512) == gates.LFM2_CAPACITY == 32768
+assert gates.target_capacity("tinyllama-chat", 512) == 2048
+assert gates.target_family("lfm2-chat") == "lfm2-chat"
+assert gates.TARGET_ORACLES["lfm2-chat"] == "lfm2-chat"
+gates.validate_build(["lfm2-chat"], 512)
+assert gates.required_build_gb(["lfm2-chat"]) == 20
+assert gates.uses_tinyllama(["chat", "lfm2-chat"]) and gates.uses_tinyllama(["tinyllama-chat"])
+assert not gates.uses_tinyllama(["lfm2-chat"])
+assert gates.GATES["lfm2chat"] == (
+    "lfm2-chat",
+    "lfm2_chat",
+    "Udoncl.Lfm2.Chat.Focused.Tests",
+    "PublicLfm2ChatLifecycleTests.GeneratedUSharpBindingChatsAndMatchesOracleTokens",
+)
+assert "lfm2chat" not in gates.PACED_GATES and "lfm2chat-4k" not in gates.GATES
+assert gates.parse_gates("lfm2chat,tinychat,conv") == ["conv", "tinychat", "lfm2chat"]
+assert gates.plan_sessions(["tinychat", "lfm2chat"]) == [["tinychat"], ["lfm2chat"]]
+command = gates.lfm2_example_configure_command(
+    Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("m.onnx"), Path("t")
+)
+assert command[1:5] == ["-S", str(Path("s") / "examples/lfm2-chat"), "-B", "e"], command
+assert "-DUDONCL_LFM2_ONNX_MODEL=m.onnx" in command, command
+assert "-DUDONCL_LFM2_TOKENIZER_DIRECTORY=t" in command, command
+assert "-DUDONCL_LFM2_CONTEXT_CAPACITY=32768" in command, command
+assert not any("TINYLLAMA" in item for item in command), command
+assert f"-DUDONCLC_EXECUTABLE={Path('k') / 'bin' / 'udonclc'}" in [
+    item.replace(".exe", "") for item in command
+], command
+# The pinned two-turn LFM2 conversation (tests/boundary/lfm2_chat_oracle_check.py).
+assert gates.LFM2_CHAT_USER == "こんにちは"
+assert gates.LFM2_CHAT_NEXT_USER == "日本の首都はどこですか？"
+command = gates.lfm2_chat_oracle_command(Path("s"), Path("o"))
+assert command[1:3] == [Path("s") / "tests/boundary/lfm2_chat_oracle.py", Path("s")], command
+assert command[3:] == [
+    Path("o"), "--user", "こんにちは", "--next-user", "日本の首都はどこですか？",
+    "--capacity", "32768",
+], command
 with contextlib.redirect_stderr(io.StringIO()) as stderr:
     code = gates.main(["build", "--commit", "HEAD", "--out", "x", "--targets", "decode"])
 assert code == 2 and "unknown build target" in stderr.getvalue(), stderr.getvalue()
@@ -159,6 +202,10 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates ") as temporary:
     keep_chat.mkdir(parents=True)
     (keep_chat / "manifest.json").write_text("{}", encoding="utf-8")
     (build / "ex-chat" / "build.ninja").write_text("", encoding="utf-8")
+    keep_lfm2 = build / "ex-lfm2" / "udoncl" / "lfm2-chat" / "artifact"
+    keep_lfm2.mkdir(parents=True)
+    (keep_lfm2 / "manifest.json").write_text("{}", encoding="utf-8")
+    (build / "ex-lfm2" / "build.ninja").write_text("", encoding="utf-8")
     (build / "logs").mkdir()
     (build / "logs" / "build-chat.log").write_text("log", encoding="utf-8")
     gates.write_manifest(
@@ -168,11 +215,13 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates ") as temporary:
             "source": "src",
             "example": "ex",
             "example_chat": "ex-chat",
+            "example_lfm2": "ex-lfm2",
             "targets": {
                 "chat": {"artifact": keep.relative_to(build).as_posix()},
                 "tinyllama-chat": {"artifact": keep_chat.relative_to(build).as_posix()},
+                "lfm2-chat": {"artifact": keep_lfm2.relative_to(build).as_posix()},
             },
-            "heavy": ["src", "cb", "sdk", "ex", "ex-chat"],
+            "heavy": ["src", "cb", "sdk", "ex", "ex-chat", "ex-lfm2"],
         },
     )
     assert "outside" in refused(gates.remove_heavy, Path(".."), build)
@@ -185,11 +234,14 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates ") as temporary:
     assert not (build / "ex" / "build.ninja").exists()
     assert (keep_chat / "manifest.json").is_file()
     assert not (build / "ex-chat" / "build.ninja").exists()
+    assert (keep_lfm2 / "manifest.json").is_file()
+    assert not (build / "ex-lfm2" / "build.ninja").exists()
     assert (build / "logs" / "build-chat.log").is_file()
     assert "cleaned" in gates.read_manifest(build)
     assert gates.main(["clean", "--out", str(build)]) == 0
     assert not (build / "ex").exists() and not source.exists()
     assert not (build / "ex-chat").exists()
+    assert not (build / "ex-lfm2").exists()
     assert (shared / "llvm23" / "keep.txt").is_file()
     with contextlib.redirect_stderr(io.StringIO()) as stderr:
         assert gates.main(["clean", "--out", str(temporary / "template")]) == 2
@@ -421,6 +473,29 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates run ") as temporary:
         "tinyllama_minimal_chat_artifact": str(artifact_chat),
         "tinyllama_minimal_chat_oracle": str(oracle_2k),
     }
+    # lfm2chat runs the LFM2 chat fixture on the LFM2 example artifact and
+    # needs an oracle with a later turn.
+    artifact_lfm2 = build / "ex-lfm2" / "udoncl" / "lfm2-chat" / "artifact"
+    artifact_lfm2.mkdir(parents=True)
+    (artifact_lfm2 / "manifest.json").write_text("{}", encoding="utf-8")
+    (build / "oracle" / "lfm2-chat").mkdir(parents=True)
+    oracle_lfm2 = build / "oracle" / "lfm2-chat" / "chat-oracle.json"
+    oracle_lfm2.write_text(json.dumps({"turns": []}), encoding="utf-8")
+    build_manifest_lfm2 = {
+        "targets": {"lfm2-chat": {"artifact": artifact_lfm2.relative_to(build).as_posix()}},
+        "oracles": {"lfm2-chat": "oracle/lfm2-chat/chat-oracle.json"},
+    }
+    assert "no later turn" in refused(
+        gates.session_artifacts, build, build_manifest_lfm2, ["lfm2chat"]
+    )
+    oracle_lfm2.write_text(json.dumps({"turns": [{}]}), encoding="utf-8")
+    assert gates.session_artifacts(build, build_manifest_lfm2, ["lfm2chat"]) == {
+        "lfm2_chat_artifact": str(artifact_lfm2),
+        "lfm2_chat_oracle": str(oracle_lfm2),
+    }
+    assert "no lfm2-chat artifact" in refused(
+        gates.session_artifacts, build, build_manifest_chat, ["lfm2chat"]
+    )
     # A -4k gate runs its family's fixture on the -4k artifact and oracle.
     artifact_4k = build / "ex" / "udoncl" / "onnx-transformer-tiny-conversation-4k" / "artifact"
     artifact_4k.mkdir(parents=True)

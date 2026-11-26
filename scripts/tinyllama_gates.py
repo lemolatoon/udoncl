@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Fixed, repository-owned workflow for real-TinyLlama measurements.
 
+The same workflow gates the real LFM2.5-1.2B-JP chat example
+(examples/lfm2-chat): its build target lfm2-chat and its gate lfm2chat.
+
 Subcommands (every output lands below --out):
   build      export one exact commit, build the compiler/SDK and the requested
-             real TinyLlama artifacts, and regenerate their ONNX Runtime oracles
-  run        run focused TinyLlama Unity gates (scripts/precommit.py, Unity
-             MCP) in an isolated copy of the read-only Unity template and
-             write summary.json/summary.txt
+             real TinyLlama and LFM2 artifacts, and regenerate their ONNX
+             Runtime oracles
+  run        run focused TinyLlama and LFM2 Unity gates (scripts/precommit.py,
+             Unity MCP) in an isolated copy of the read-only Unity template
+             and write summary.json/summary.txt
   probe      GPU time per kernel configuration of one decode run (batchmode
              EditMode test from scripts/tinyllama_gpu_probe) in an isolated
              project copy, one Editor session per plan
@@ -46,7 +50,8 @@ SCHEMA = 1
 PARALLEL = 4
 
 # Build target name -> examples/onnx-transformer-tiny CMake target, or the
-# examples/tinyllama-chat one for CHAT_EXAMPLE_TARGETS.
+# examples/tinyllama-chat one for CHAT_EXAMPLE_TARGETS, or the
+# examples/lfm2-chat one for LFM2_TARGETS.
 TARGETS = {
     "conversation": "onnx-transformer-tiny-conversation",
     "chat": "onnx-transformer-tiny-chat",
@@ -55,6 +60,7 @@ TARGETS = {
     "conversation-4k": "onnx-transformer-tiny-conversation-4k",
     "chat-4k": "onnx-transformer-tiny-chat-4k",
     "tinyllama-chat": "tinyllama-chat",
+    "lfm2-chat": "lfm2-chat",
 }
 # The default `build --targets`: every target at the build's --capacity.
 DEFAULT_TARGETS = ("conversation", "chat", "m1-step", "prefill")
@@ -66,6 +72,11 @@ CONTEXT_4K_TARGETS = ("conversation-4k", "chat-4k")
 # its own, configured in a second example tree at its default capacity.
 CHAT_EXAMPLE_TARGETS = ("tinyllama-chat",)
 CHAT_EXAMPLE_CAPACITY = 2048
+# The LFM2 chat example (examples/lfm2-chat) is a CMake project of its own
+# too, configured in a third example tree at its default capacity, the
+# model's 32768 positions.
+LFM2_TARGETS = ("lfm2-chat",)
+LFM2_CAPACITY = 32768
 # The oracle every target is checked against: "real" and "chat" at the
 # build's capacity (the M=1 step sidecars of tests/boundary/
 # tinyllama_real_onnx.py exist for the example's default capacity only), and
@@ -79,11 +90,17 @@ TARGET_ORACLES = {
     "conversation-4k": "real-4k",
     "chat-4k": "chat-4k",
     "tinyllama-chat": "chat-2k",
+    "lfm2-chat": "lfm2-chat",
 }
 ORACLE_CAPACITY = 512
 # The pinned two-turn chat oracle (TINYLLAMA_AOT_CONVERSATION_PLAN.md 6.11).
 CHAT_USER = "What is your name?"
 CHAT_NEXT_USER = "Repeat your name."
+# The pinned two-turn LFM2 chat oracle (tests/boundary/lfm2_chat_oracle_check.py):
+# both replies end with <|im_end|> within the reply limit, with top-2 margins
+# of about 1.
+LFM2_CHAT_USER = "こんにちは"
+LFM2_CHAT_NEXT_USER = "日本の首都はどこですか？"
 # Free space needed before a build: the compiler tree plus about 8 GB per
 # real artifact (observed 2026-11-20).
 BUILD_BASE_GB = 10
@@ -187,6 +204,8 @@ def target_family(name: str) -> str:
 def target_capacity(name: str, capacity: int) -> int:
     if name in CHAT_EXAMPLE_TARGETS:
         return CHAT_EXAMPLE_CAPACITY
+    if name in LFM2_TARGETS:
+        return LFM2_CAPACITY
     return CONTEXT_4K if name in CONTEXT_4K_TARGETS else capacity
 
 
@@ -197,6 +216,11 @@ def validate_build(targets: list[str], capacity: int):
         raise GateError(
             f"the M=1 step oracle sidecars exist only for capacity {ORACLE_CAPACITY}"
         )
+
+
+def uses_tinyllama(targets: list[str]) -> bool:
+    """Whether a build needs the TinyLlama model and tokenizer."""
+    return any(name not in LFM2_TARGETS for name in targets)
 
 
 def required_build_gb(targets: list[str]) -> int:
@@ -515,6 +539,47 @@ def chat_example_configure_command(
     return [item for item in command if not item.startswith("-DUDONCL_TINYLLAMA_CONTEXT_4K=")]
 
 
+def lfm2_example_configure_command(
+    source: Path,
+    example: Path,
+    sdk: Path,
+    llvm: Path,
+    make_program: str,
+    model: Path,
+    tokenizer: Path,
+) -> list[str]:
+    """Configures examples/lfm2-chat at its default capacity and reply limit,
+    the ones its oracle (lfm2-chat) uses."""
+    suffix = ".exe" if os.name == "nt" else ""
+    return [
+        "cmake",
+        "-S",
+        str(source / "examples/lfm2-chat"),
+        "-B",
+        str(example),
+        "-G",
+        "Ninja",
+        f"-DCMAKE_MAKE_PROGRAM={make_program}",
+        f"-DCMAKE_PREFIX_PATH={sdk}",
+        f"-DUDONCLC_EXECUTABLE={sdk / 'bin' / ('udonclc' + suffix)}",
+        f"-DUDONCL_CLANG_EXECUTABLE={llvm / 'bin' / ('clang' + suffix)}",
+        f"-DUDONCL_LLVM_LINK_EXECUTABLE={llvm / 'bin' / ('llvm-link' + suffix)}",
+        f"-DUDONCL_ONNX_FRONTEND_EXECUTABLE={sdk / 'bin' / ('udoncl-onnx-frontend' + suffix)}",
+        f"-DUDONCL_LFM2_ONNX_MODEL={model}",
+        f"-DUDONCL_LFM2_TOKENIZER_DIRECTORY={tokenizer}",
+        f"-DUDONCL_LFM2_CONTEXT_CAPACITY={LFM2_CAPACITY}",
+    ]
+
+
+def lfm2_chat_oracle_command(source: Path, output: Path) -> list:
+    """The pinned two-turn ORT oracle of the lfm2-chat target."""
+    return [
+        sys.executable, source / "tests/boundary/lfm2_chat_oracle.py", source, output,
+        "--user", LFM2_CHAT_USER, "--next-user", LFM2_CHAT_NEXT_USER,
+        "--capacity", str(LFM2_CAPACITY),
+    ]
+
+
 def example_context_4k(example: Path) -> bool:
     """Whether a configured example build has the -4k targets."""
     try:
@@ -555,6 +620,7 @@ def build_main(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     source, compiler, sdk, example = out / "src", out / "cb", out / "sdk", out / "ex"
     example_chat = out / "ex-chat"
+    example_lfm2 = out / "ex-lfm2"
     oracles, logs = out / "oracle", out / "logs"
     previous = None
     if (out / MANIFEST).is_file():
@@ -573,9 +639,10 @@ def build_main(args) -> int:
         "sdk": "sdk",
         "example": "ex",
         "example_chat": "ex-chat",
+        "example_lfm2": "ex-lfm2",
         "targets": dict((previous or {}).get("targets", {})),
         "oracles": dict((previous or {}).get("oracles", {})),
-        "heavy": ["src", "cb", "sdk", "ex", "ex-chat"],
+        "heavy": ["src", "cb", "sdk", "ex", "ex-chat", "ex-lfm2"],
         "started": now(),
     }
     with DirectoryLock(out, "build"):
@@ -617,26 +684,30 @@ def build_main(args) -> int:
                 logs / "sdk-install.log", cwd=source, env=environment,
                 timeout=BUILD_STEP_TIMEOUT,
             )
-            model = last_line(
-                [sys.executable, source / "scripts/fetch_tinyllama_onnx.py"],
-                cwd=source, env=environment,
-            )
-            tokenizer = last_line(
-                [
-                    sys.executable, "-c",
-                    "import importlib.util as u;"
-                    "s=u.spec_from_file_location('f','scripts/fetch_tinyllama_tokenizer.py');"
-                    "m=u.module_from_spec(s);s.loader.exec_module(m);"
-                    "print(m.ensure(m.default_cache()))",
-                ],
-                cwd=source, env=environment,
-            )
+            if uses_tinyllama(targets):
+                model = last_line(
+                    [sys.executable, source / "scripts/fetch_tinyllama_onnx.py"],
+                    cwd=source, env=environment,
+                )
+                tokenizer = last_line(
+                    [
+                        sys.executable, "-c",
+                        "import importlib.util as u;"
+                        "s=u.spec_from_file_location('f','scripts/fetch_tinyllama_tokenizer.py');"
+                        "m=u.module_from_spec(s);s.loader.exec_module(m);"
+                        "print(m.ensure(m.default_cache()))",
+                    ],
+                    cwd=source, env=environment,
+                )
             # The -4k targets cost a second ONNX Host compile at configure
             # time; they are configured once a build asks for one of them.
             configured = (example / "CMakeCache.txt").is_file()
             want_4k = any(name in CONTEXT_4K_TARGETS for name in targets)
             has_4k = configured and example_context_4k(example)
-            want_tiny = any(name not in CHAT_EXAMPLE_TARGETS for name in targets)
+            want_tiny = any(
+                name not in CHAT_EXAMPLE_TARGETS and name not in LFM2_TARGETS
+                for name in targets
+            )
             if want_tiny and (not configured or (want_4k and not has_4k)):
                 run_logged(
                     example_configure_command(
@@ -659,9 +730,34 @@ def build_main(args) -> int:
                     logs / "example-chat-configure.log", cwd=source, env=environment,
                     timeout=BUILD_STEP_TIMEOUT,
                 )
+            want_lfm2 = any(name in LFM2_TARGETS for name in targets)
+            if want_lfm2 and not (example_lfm2 / "CMakeCache.txt").is_file():
+                # The pinned model and tokenizer from the cache only; the
+                # gate never downloads them.
+                lfm2_model = last_line(
+                    [sys.executable, source / "scripts/fetch_lfm2_onnx.py", "--offline"],
+                    cwd=source, env=environment,
+                )
+                lfm2_tokenizer = last_line(
+                    [sys.executable, source / "scripts/fetch_lfm2_tokenizer.py", "--offline"],
+                    cwd=source, env=environment,
+                )
+                run_logged(
+                    lfm2_example_configure_command(
+                        source, example_lfm2, sdk, llvm,
+                        cmake_cache_value(compiler, "CMAKE_MAKE_PROGRAM"),
+                        Path(lfm2_model), Path(lfm2_tokenizer),
+                    ),
+                    logs / "example-lfm2-configure.log", cwd=source, env=environment,
+                    timeout=BUILD_STEP_TIMEOUT,
+                )
             for name in targets:
                 target = TARGETS[name]
-                tree = example_chat if name in CHAT_EXAMPLE_TARGETS else example
+                tree = (
+                    example_chat if name in CHAT_EXAMPLE_TARGETS
+                    else example_lfm2 if name in LFM2_TARGETS
+                    else example
+                )
                 started = time.monotonic()
                 run_logged(
                     ["cmake", "--build", tree, "--target", target, "--parallel", str(PARALLEL), "-v"],
@@ -676,6 +772,15 @@ def build_main(args) -> int:
                         [
                             sys.executable, source / "scripts/validate_tinyllama_chat_artifact.py",
                             artifact, "--capacity", str(CHAT_EXAMPLE_CAPACITY),
+                        ],
+                        logs / f"validate-{name}.log", cwd=source, env=environment,
+                        timeout=BUILD_STEP_TIMEOUT,
+                    )
+                if name in LFM2_TARGETS:
+                    run_logged(
+                        [
+                            sys.executable, source / "scripts/validate_lfm2_chat_artifact.py",
+                            artifact, "--capacity", str(LFM2_CAPACITY),
                         ],
                         logs / f"validate-{name}.log", cwd=source, env=environment,
                         timeout=BUILD_STEP_TIMEOUT,
@@ -748,6 +853,15 @@ def build_main(args) -> int:
                         timeout=ORACLE_TIMEOUT,
                     )
                 manifest["oracles"]["chat-2k"] = "oracle/chat-2k/chat-oracle.json"
+            if want_lfm2:
+                chat = oracles / "lfm2-chat"
+                if not (chat / "chat-oracle.json").is_file():
+                    run_logged(
+                        lfm2_chat_oracle_command(source, chat),
+                        logs / "oracle-lfm2-chat.log", cwd=source, env=environment,
+                        timeout=ORACLE_TIMEOUT,
+                    )
+                manifest["oracles"]["lfm2-chat"] = "oracle/lfm2-chat/chat-oracle.json"
             write_manifest(out, {**manifest, "state": "built", "finished": now()})
         except BaseException:
             write_manifest(out, {**manifest, "state": "failed", "finished": now()})
@@ -785,7 +899,11 @@ def clean_main(args) -> int:
         if args.keep_artifacts and manifest.get("kind") == "build":
             # `run` still needs the exported source (its precommit gate and
             # Unity package), the artifacts and the oracles.
-            trees = [manifest.get(key) for key in ("example", "example_chat") if manifest.get(key)]
+            trees = [
+                manifest.get(key)
+                for key in ("example", "example_chat", "example_lfm2")
+                if manifest.get(key)
+            ]
             heavy = [item for item in heavy if item not in (*trees, manifest.get("source"))]
             keep = [out / target["artifact"] for target in manifest.get("targets", {}).values()]
             for tree in trees:
@@ -843,6 +961,14 @@ GATES = {
         "tinyllama_minimal_chat",
         "Udoncl.TinyLlama.MinimalChat.Focused.Tests",
         "PublicTinyLlamaMinimalChatLifecycleTests.GeneratedUSharpBindingChatsAndMatchesOracleTokens",
+    ),
+    # The LFM2 chat example: the same two-turn fixture with its conversation
+    # sync, tokens checked against the LFM2 chat oracle.
+    "lfm2chat": (
+        "lfm2-chat",
+        "lfm2_chat",
+        "Udoncl.Lfm2.Chat.Focused.Tests",
+        "PublicLfm2ChatLifecycleTests.GeneratedUSharpBindingChatsAndMatchesOracleTokens",
     ),
 }
 # The 4096-token artifacts expose the same U# binding, so their gates run the
@@ -989,6 +1115,13 @@ def session_artifacts(build: Path, manifest: dict, gates: list[str]) -> dict[str
             json.loads(Path(oracle).read_text(encoding="utf-8")).get("turns") or []
         ):
             raise GateError(f"{oracle} has no later turn for the tinychat gate")
+    elif target in LFM2_TARGETS:
+        result = {"lfm2_chat_artifact": artifact, "lfm2_chat_oracle": oracle}
+        required = oracle
+        if os.path.isfile(oracle) and not (
+            json.loads(Path(oracle).read_text(encoding="utf-8")).get("turns") or []
+        ):
+            raise GateError(f"{oracle} has no later turn for the lfm2chat gate")
     else:
         result = {"tinyllama_chat_artifact": artifact, "tinyllama_chat_oracle": oracle}
         required = oracle
