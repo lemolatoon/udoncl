@@ -969,6 +969,15 @@ add_test(NAME lfm2-chat-host
     "${PROJECT_BINARY_DIR}/tests/lfm2-chat-host"
     "${CMAKE_C_COMPILER}"
 )
+# The ONNX Runtime chat oracle of the real-model lfm2-chat Unity gate
+# (scripts/tinyllama_gates.py), pinned against lfm2_real_onnx.py's reply.
+add_test(NAME lfm2-chat-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_chat_oracle_check.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/lfm2-chat-oracle"
+)
+set_tests_properties(lfm2-chat-oracle PROPERTIES TIMEOUT 1800)
 add_test(NAME build-parallelism
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
 )
