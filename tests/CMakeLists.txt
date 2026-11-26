@@ -954,6 +954,16 @@ add_test(NAME tinyllama-chat-host
     "${PROJECT_BINARY_DIR}/tests/tinyllama-chat-host"
     "${CMAKE_C_COMPILER}"
 )
+# The LFM2 chat Host (examples/lfm2-chat) against a fake OpenCL and UdonONNX
+# session with the conv state of the model, the real tokenizer tables and
+# the real ArgMax kernel.
+add_test(NAME lfm2-chat-host
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_chat_host.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/lfm2-chat-host"
+    "${CMAKE_C_COMPILER}"
+)
 add_test(NAME build-parallelism
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
 )
