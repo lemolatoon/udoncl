@@ -1217,4 +1217,15 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-bounded-kv")
   set_tests_properties(onnx-bounded-kv-execution PROPERTIES TIMEOUT 900)
+  # Small graphs of the ONNX Runtime contrib operators of the LFM2 decoder,
+  # rewritten into supported operators and run natively against ONNX
+  # Runtime.
+  add_test(NAME onnx-contrib-rewrites-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_contrib_rewrites.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
+  set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
 endif()

@@ -145,6 +145,29 @@ pooling are private backends of `udondnnConvolutionForward` and
 `udondnnPoolingForward`, while coordinate-aware broadcast Add remains an
 UdonATen backend. These kernels only expand physical texture capacity; they do
 not define alternate public signatures.
+# ONNX Runtime contrib operators
+
+The LFM2 decoder export (ONNX Runtime GenAI, `com.microsoft` opset 1 and
+the ORT-registered default-domain `SimplifiedLayerNormalization`) uses ONNX
+Runtime contrib operators. Each one is first rewritten by an ONNX-dialect
+pass into operators UdonCL already lowers, so it keeps the owner of those
+operators and adds no public API. Only an operator with no such rewrite gets
+an UdonONNXOperators kernel of its own. The contracts are those of
+onnxruntime 1.23.2 (`core/graph/contrib_ops/contrib_defs.cc`,
+`bert_defs.cc`, `quantization_defs.cc`).
+
+- `SimplifiedLayerNormalization(X, scale)` over the last axis (stash_type
+  1) is PyTorch's `rms_norm(X, [n], scale, epsilon)`, which ATen owns
+  (`aten/src/ATen/native/layer_norm.cpp`, fused CUDA kernel in
+  `layer_norm_kernel.cu`). `udoncl-canonicalize-onnx-library-patterns`
+  rewrites it into the UdonATen `RmsNorm` library operation with the
+  epsilon attribute as its scalar operand; the per-head Q/K norm is the
+  same operation on a `[..., heads, head_size]` view.
+  `SkipSimplifiedLayerNormalization(input, skip, gamma)` without bias
+  becomes `RmsNorm(Add(input, skip), gamma)`, the sum ONNX Runtime forms
+  first even when input and skip are one value (`RMSNorm(2x)`, the LFM2
+  final norm); its optional sum output is that Add.
+
 # ArgMax
 
 `ArgMax` is owned by ATen native reduction, not cuBLAS, cuDNN, or TorchAO.

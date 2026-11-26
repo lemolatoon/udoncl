@@ -146,6 +146,129 @@ struct RMSNormPattern : RewritePattern {
   }
 };
 
+StringRef stringAttribute(Operation *operation, StringRef name) {
+  if (auto attribute = operation->getAttrOfType<StringAttr>(name))
+    return attribute.getValue();
+  return {};
+}
+
+bool isCustom(Operation *operation, StringRef domain, StringRef function) {
+  return named(operation, "onnx.Custom") &&
+         stringAttribute(operation, "domain_name") == domain &&
+         stringAttribute(operation, "function_name") == function;
+}
+
+/// The RmsNorm library operation over the last axis of `input`, whose
+/// epsilon operand is a scalar constant.
+Value createRmsNorm(PatternRewriter &rewriter, Location location, Value input,
+                    Value weight, FloatAttr epsilon) {
+  auto scalar = RankedTensorType::get({}, rewriter.getF32Type());
+  OperationState constant(location, "onnx.Constant");
+  constant.addAttribute("value",
+                        DenseElementsAttr::get(scalar, epsilon.getValue()));
+  constant.addTypes(scalar);
+  Value epsilonValue = rewriter.create(constant)->getResult(0);
+  OperationState state(location, "onnx.Custom");
+  state.addOperands({input, weight, epsilonValue});
+  state.addTypes(input.getType());
+  state.addAttribute("function_name", rewriter.getStringAttr("RmsNorm"));
+  state.addAttribute("domain_name",
+                     rewriter.getStringAttr("com.lemolatoon.udoncl"));
+  return rewriter.create(state)->getResult(0);
+}
+
+/// Whether `normalization` (ONNX Runtime SimplifiedLayerNormalization or
+/// SkipSimplifiedLayerNormalization, contrib_defs.cc) normalizes the last
+/// axis of a static f32 `input` with a constant f32 weight of that extent,
+/// in float (stash_type 1), and returns its epsilon.
+FloatAttr lastAxisRmsNorm(Operation *normalization, Value input, Value weight) {
+  auto inputType = dyn_cast<RankedTensorType>(input.getType());
+  auto weightType = dyn_cast<RankedTensorType>(weight.getType());
+  auto epsilon = normalization->getAttrOfType<FloatAttr>("epsilon");
+  auto axis = normalization->getAttrOfType<IntegerAttr>("axis");
+  auto stash = normalization->getAttrOfType<IntegerAttr>("stash_type");
+  if (!inputType || !weightType || !inputType.hasStaticShape() ||
+      inputType.getRank() < 1 || !inputType.getElementType().isF32() ||
+      !weightType.hasStaticShape() || weightType.getRank() != 1 ||
+      !weightType.getElementType().isF32() ||
+      weightType.getDimSize(0) != inputType.getShape().back() ||
+      normalization->getResult(0).getType() != inputType ||
+      (axis && axis.getInt() != -1 &&
+       axis.getInt() != inputType.getRank() - 1) ||
+      (stash && stash.getInt() != 1))
+    return {};
+  // RmsNorm takes its epsilon as a float; the default is the schema's.
+  if (!epsilon)
+    return FloatAttr::get(Float32Type::get(normalization->getContext()), 1e-5);
+  return FloatAttr::get(Float32Type::get(normalization->getContext()),
+                        epsilon.getValueAsDouble());
+}
+
+/// SimplifiedLayerNormalization(X, scale) over the last axis is
+/// X / sqrt(mean(X^2) + epsilon) * scale, the RmsNorm library operation.
+struct SimplifiedLayerNormalizationPattern : RewritePattern {
+  explicit SimplifiedLayerNormalizationPattern(MLIRContext *context)
+      : RewritePattern("onnx.Custom", /*benefit=*/1, context) {}
+
+  LogicalResult matchAndRewrite(Operation *root,
+                                PatternRewriter &rewriter) const override {
+    if ((!isCustom(root, "", "SimplifiedLayerNormalization") &&
+         !isCustom(root, "com.microsoft", "SimplifiedLayerNormalization")) ||
+        root->getNumOperands() != 2 || root->getNumResults() < 1)
+      return rewriter.notifyMatchFailure(root, "not a simplified norm");
+    for (Value statistic : root->getResults().drop_front())
+      if (!statistic.use_empty())
+        return rewriter.notifyMatchFailure(root, "statistics are used");
+    FloatAttr epsilon =
+        lastAxisRmsNorm(root, root->getOperand(0), root->getOperand(1));
+    if (!epsilon)
+      return rewriter.notifyMatchFailure(root, "not over the last axis");
+    Value result = createRmsNorm(rewriter, root->getLoc(), root->getOperand(0),
+                                 root->getOperand(1), epsilon);
+    rewriter.replaceAllUsesWith(root->getResult(0), result);
+    rewriter.eraseOp(root);
+    return success();
+  }
+};
+
+/// SkipSimplifiedLayerNormalization(input, skip, gamma) normalizes
+/// input + skip as SimplifiedLayerNormalization does; its optional output 3
+/// is that sum. ONNX Runtime forms the sum first even when input and skip
+/// are one value, so the rewrite does too.
+struct SkipSimplifiedLayerNormalizationPattern : RewritePattern {
+  explicit SkipSimplifiedLayerNormalizationPattern(MLIRContext *context)
+      : RewritePattern("onnx.Custom", /*benefit=*/1, context) {}
+
+  LogicalResult matchAndRewrite(Operation *root,
+                                PatternRewriter &rewriter) const override {
+    if (!isCustom(root, "com.microsoft", "SkipSimplifiedLayerNormalization") ||
+        root->getNumOperands() != 3 || root->getNumResults() < 1)
+      return rewriter.notifyMatchFailure(root, "not a skip simplified norm");
+    for (unsigned index = 1; index < std::min(3u, root->getNumResults());
+         ++index)
+      if (!root->getResult(index).use_empty())
+        return rewriter.notifyMatchFailure(root, "statistics are used");
+    Value input = root->getOperand(0);
+    Value skip = root->getOperand(1);
+    if (input.getType() != skip.getType())
+      return rewriter.notifyMatchFailure(root, "skip broadcasts");
+    FloatAttr epsilon = lastAxisRmsNorm(root, input, root->getOperand(2));
+    if (!epsilon)
+      return rewriter.notifyMatchFailure(root, "not over the last axis");
+    OperationState add(root->getLoc(), "onnx.Add");
+    add.addOperands({input, skip});
+    add.addTypes(input.getType());
+    Value sum = rewriter.create(add)->getResult(0);
+    Value result = createRmsNorm(rewriter, root->getLoc(), sum,
+                                 root->getOperand(2), epsilon);
+    rewriter.replaceAllUsesWith(root->getResult(0), result);
+    if (root->getNumResults() > 3)
+      rewriter.replaceAllUsesWith(root->getResult(3), sum);
+    rewriter.eraseOp(root);
+    return success();
+  }
+};
+
 struct CanonicalizeONNXLibraryPatternsPass
     : PassWrapper<CanonicalizeONNXLibraryPatternsPass,
                   OperationPass<ModuleOp>> {
@@ -160,7 +283,8 @@ struct CanonicalizeONNXLibraryPatternsPass
 
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
-    patterns.add<RMSNormPattern>(&getContext());
+    patterns.add<RMSNormPattern, SimplifiedLayerNormalizationPattern,
+                 SkipSimplifiedLayerNormalizationPattern>(&getContext());
     // The replaced subgraph becomes trivially dead and is erased by the
     // driver. Folding stays disabled so this pass only performs the library
     // pattern rewrites.
