@@ -353,6 +353,9 @@ def main():
         install / 'share/udontokenizers/compile_tokenizer_tables.py'
     ).is_file()
     assert (
+        install / 'share/udontokenizers/tokenizer_split_classes.json'
+    ).is_file()
+    assert (
         install / 'share/udononnxoperators/device/matmul_nbits.cl'
     ).is_file()
     assert (

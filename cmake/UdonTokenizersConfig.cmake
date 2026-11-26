@@ -18,6 +18,11 @@ else()
   set(_UDONTOKENIZERS_TABLE_COMPILER
       "${_UDONTOKENIZERS_SOURCE_HINT}/scripts/compile_tokenizer_tables.py")
 endif()
+# The ByteLevel split classes, installed next to the table compiler.
+get_filename_component(_UDONTOKENIZERS_SPLIT_CLASSES
+  "${_UDONTOKENIZERS_TABLE_COMPILER}" DIRECTORY)
+set(_UDONTOKENIZERS_SPLIT_CLASSES
+    "${_UDONTOKENIZERS_SPLIT_CLASSES}/tokenizer_split_classes.json")
 
 function(udontokenizers_add_huggingface_model target)
   set(_options)
@@ -45,14 +50,22 @@ function(udontokenizers_add_huggingface_model target)
   cmake_path(ABSOLUTE_PATH _ARG_TOKENIZER_DIRECTORY
              BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE
              OUTPUT_VARIABLE _tokenizer_directory)
+  # Every bundle has tokenizer.json and tokenizer_config.json. The table
+  # compiler selects the mode from tokenizer.json and requires the rest:
+  # SentencePiece-style bundles also have tokenizer.model and
+  # special_tokens_map.json; ByteLevel bundles may have chat_template.jinja.
   set(_assets
       "${_tokenizer_directory}/tokenizer.json"
-      "${_tokenizer_directory}/tokenizer.model"
-      "${_tokenizer_directory}/tokenizer_config.json"
-      "${_tokenizer_directory}/special_tokens_map.json")
+      "${_tokenizer_directory}/tokenizer_config.json")
   foreach(_asset IN LISTS _assets)
     if(NOT EXISTS "${_asset}")
       message(FATAL_ERROR "Tokenizer asset does not exist: ${_asset}")
+    endif()
+  endforeach()
+  foreach(_optional IN ITEMS tokenizer.model special_tokens_map.json
+                             chat_template.jinja)
+    if(EXISTS "${_tokenizer_directory}/${_optional}")
+      list(APPEND _assets "${_tokenizer_directory}/${_optional}")
     endif()
   endforeach()
   if(NOT EXISTS "${_UDONTOKENIZERS_TABLE_COMPILER}")
@@ -72,7 +85,8 @@ function(udontokenizers_add_huggingface_model target)
     COMMAND "${Python3_EXECUTABLE}" "${_UDONTOKENIZERS_TABLE_COMPILER}"
             "${_tokenizer_directory}" --output "${_generated_directory}"
             --symbol "${_ARG_SYMBOL}"
-    DEPENDS "${_UDONTOKENIZERS_TABLE_COMPILER}" ${_assets}
+    DEPENDS "${_UDONTOKENIZERS_TABLE_COMPILER}"
+            "${_UDONTOKENIZERS_SPLIT_CLASSES}" ${_assets}
     COMMENT "Compiling Hugging Face tokenizer tables for ${target}"
     VERBATIM)
   set_source_files_properties("${_generated_source}" "${_generated_header}"

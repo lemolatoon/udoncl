@@ -912,6 +912,17 @@ add_test(NAME lfm2-tokenizer-chat
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-chat"
     "${CMAKE_C_COMPILER}"
 )
+add_test(NAME udontokenizers-cmake-byte-level
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udontokenizers_cmake_byte_level.py"
+    --root "${PROJECT_SOURCE_DIR}"
+    --output "${PROJECT_BINARY_DIR}/tests/udontokenizers-cmake-byte-level"
+    --cmake "${CMAKE_COMMAND}"
+    --generator "${CMAKE_GENERATOR}"
+    --make-program "${CMAKE_MAKE_PROGRAM}"
+    --c-compiler "${CMAKE_C_COMPILER}"
+)
+set_tests_properties(udontokenizers-cmake-byte-level PROPERTIES TIMEOUT 300)
 add_test(NAME tinyllama-conversation-text
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_conversation_text.py"
