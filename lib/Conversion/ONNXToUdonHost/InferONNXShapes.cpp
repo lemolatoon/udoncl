@@ -76,6 +76,190 @@ bool inferRmsNorm(Operation *op) {
   return true;
 }
 
+bool isCustom(Operation *op, StringRef domain, StringRef function) {
+  auto domainName = op->getAttrOfType<StringAttr>("domain_name");
+  auto functionName = op->getAttrOfType<StringAttr>("function_name");
+  return op->getName().getStringRef() == "onnx.Custom" && domainName &&
+         domainName.getValue() == domain && functionName &&
+         functionName.getValue() == function;
+}
+
+bool setInferredResult(Operation *op, unsigned index, Type inferred) {
+  if (!isBetterShapedType(op->getResult(index).getType(), inferred))
+    return false;
+  op->getResult(index).setType(inferred);
+  return true;
+}
+
+/// Shapes of ONNX Runtime contrib operators (onnxruntime 1.23.2
+/// core/graph/contrib_ops/contrib_defs.cc and bert_defs.cc):
+/// SimplifiedLayerNormalization, SkipSimplifiedLayerNormalization and
+/// RotaryEmbedding return the shape of input 0; GroupQueryAttention with
+/// separate key and value returns the query shape as output 0;
+/// GatherBlockQuantized returns data.shape[:gather_axis] + indices.shape +
+/// data.shape[gather_axis + 1:] of the unpacked data, whose quantize axis
+/// holds 8 / bits elements per uint8 byte, typed like its scales.
+bool inferContribOperator(Operation *op) {
+  if (op->getName().getStringRef() != "onnx.Custom" ||
+      op->getNumResults() < 1 || op->getNumOperands() < 1)
+    return false;
+  auto input = dyn_cast<RankedTensorType>(op->getOperand(0).getType());
+  auto resultType = dyn_cast<TensorType>(op->getResult(0).getType());
+  if (!input || !resultType)
+    return false;
+  if (isCustom(op, "", "SimplifiedLayerNormalization") ||
+      isCustom(op, "com.microsoft", "SimplifiedLayerNormalization") ||
+      isCustom(op, "com.microsoft", "SkipSimplifiedLayerNormalization") ||
+      isCustom(op, "com.microsoft", "RotaryEmbedding"))
+    return setInferredResult(
+        op, 0,
+        RankedTensorType::get(input.getShape(), resultType.getElementType()));
+  if (isCustom(op, "com.microsoft", "GroupQueryAttention")) {
+    // Packed QKV (no key) returns a narrower output; it is not inferred.
+    if (op->getNumOperands() < 3 || isa<NoneType>(op->getOperand(1).getType()))
+      return false;
+    return setInferredResult(
+        op, 0,
+        RankedTensorType::get(input.getShape(), resultType.getElementType()));
+  }
+  if (isCustom(op, "com.microsoft", "GatherBlockQuantized") &&
+      op->getNumOperands() >= 3) {
+    auto indices = dyn_cast<RankedTensorType>(op->getOperand(1).getType());
+    auto bits = op->getAttrOfType<IntegerAttr>("bits");
+    auto gatherAxisAttr = op->getAttrOfType<IntegerAttr>("gather_axis");
+    auto quantizeAxisAttr = op->getAttrOfType<IntegerAttr>("quantize_axis");
+    int64_t rank = input.getRank();
+    int64_t gatherAxis = gatherAxisAttr ? gatherAxisAttr.getInt() : 0;
+    int64_t quantizeAxis = quantizeAxisAttr ? quantizeAxisAttr.getInt() : 1;
+    if (gatherAxis < 0)
+      gatherAxis += rank;
+    if (quantizeAxis < 0)
+      quantizeAxis += rank;
+    int64_t bitCount = bits ? bits.getInt() : 4;
+    if (!indices || gatherAxis < 0 || gatherAxis >= rank || quantizeAxis < 0 ||
+        quantizeAxis >= rank || bitCount < 1 || 8 % bitCount != 0)
+      return false;
+    SmallVector<int64_t> unpacked(input.getShape());
+    if (input.getElementType().isInteger(8) &&
+        !ShapedType::isDynamic(unpacked[quantizeAxis]))
+      unpacked[quantizeAxis] *= 8 / bitCount;
+    SmallVector<int64_t> shape(unpacked.begin(), unpacked.begin() + gatherAxis);
+    llvm::append_range(shape, indices.getShape());
+    shape.append(unpacked.begin() + gatherAxis + 1, unpacked.end());
+    return setInferredResult(
+        op, 0, RankedTensorType::get(shape, resultType.getElementType()));
+  }
+  return false;
+}
+
+SmallVector<int64_t> integerArray(Operation *op, StringRef name) {
+  SmallVector<int64_t> values;
+  if (auto array = op->getAttrOfType<ArrayAttr>(name))
+    for (Attribute value : array)
+      if (auto integer = dyn_cast<IntegerAttr>(value))
+        values.push_back(integer.getInt());
+  return values;
+}
+
+std::optional<SmallVector<int64_t>> evaluateIntegerTensor(Value value,
+                                                          unsigned depth);
+
+/// Split along a constant axis into the constant `split` sizes (or equal
+/// parts when the sizes are absent): result i takes the input shape with
+/// its size on the axis.
+bool inferSplit(Operation *op) {
+  if (op->getName().getStringRef() != "onnx.Split" || op->getNumOperands() < 1)
+    return false;
+  auto input = dyn_cast<RankedTensorType>(op->getOperand(0).getType());
+  if (!input)
+    return false;
+  int64_t rank = input.getRank();
+  auto axisAttr = op->getAttrOfType<IntegerAttr>("axis");
+  int64_t axis = axisAttr ? axisAttr.getInt() : 0;
+  if (axis < 0)
+    axis += rank;
+  if (axis < 0 || axis >= rank || input.isDynamicDim(axis))
+    return false;
+  int64_t results = op->getNumResults();
+  SmallVector<int64_t> sizes;
+  if (op->getNumOperands() >= 2 &&
+      !isa<NoneType>(op->getOperand(1).getType())) {
+    auto values = evaluateIntegerTensor(op->getOperand(1), 0);
+    if (!values)
+      return false;
+    sizes = *values;
+  } else if (input.getDimSize(axis) % results == 0) {
+    sizes.assign(results, input.getDimSize(axis) / results);
+  }
+  if (static_cast<int64_t>(sizes.size()) != results)
+    return false;
+  bool changed = false;
+  for (auto [index, size] : llvm::enumerate(sizes)) {
+    auto current = dyn_cast<TensorType>(op->getResult(index).getType());
+    if (!current || size < 0)
+      return changed;
+    SmallVector<int64_t> shape(input.getShape());
+    shape[axis] = size;
+    Type inferred = RankedTensorType::get(shape, current.getElementType());
+    if (!isBetterShapedType(current, inferred))
+      continue;
+    op->getResult(index).setType(inferred);
+    changed = true;
+  }
+  return changed;
+}
+
+/// Conv with explicit pads (auto_pad NOTSET or VALID): every spatial extent
+/// is floor((in + pad_begin + pad_end - dilation * (k - 1) - 1) / stride)
+/// + 1, the channels are the output channels of the weight.
+bool inferConv(Operation *op) {
+  if (op->getName().getStringRef() != "onnx.Conv" || op->getNumOperands() < 2)
+    return false;
+  auto input = dyn_cast<RankedTensorType>(op->getOperand(0).getType());
+  auto weight = dyn_cast<RankedTensorType>(op->getOperand(1).getType());
+  auto current = dyn_cast<TensorType>(op->getResult(0).getType());
+  auto autoPad = op->getAttrOfType<StringAttr>("auto_pad");
+  if (!input || !weight || !current || input.getRank() < 3 ||
+      weight.getRank() != input.getRank() ||
+      (autoPad && autoPad.getValue() != "NOTSET" &&
+       autoPad.getValue() != "VALID"))
+    return false;
+  int64_t spatial = input.getRank() - 2;
+  SmallVector<int64_t> kernel = integerArray(op, "kernel_shape");
+  if (kernel.empty())
+    kernel.assign(weight.getShape().begin() + 2, weight.getShape().end());
+  SmallVector<int64_t> pads = integerArray(op, "pads");
+  if (pads.empty() || (autoPad && autoPad.getValue() == "VALID"))
+    pads.assign(2 * spatial, 0);
+  SmallVector<int64_t> strides = integerArray(op, "strides");
+  if (strides.empty())
+    strides.assign(spatial, 1);
+  SmallVector<int64_t> dilations = integerArray(op, "dilations");
+  if (dilations.empty())
+    dilations.assign(spatial, 1);
+  if (static_cast<int64_t>(kernel.size()) != spatial ||
+      static_cast<int64_t>(pads.size()) != 2 * spatial ||
+      static_cast<int64_t>(strides.size()) != spatial ||
+      static_cast<int64_t>(dilations.size()) != spatial)
+    return false;
+  SmallVector<int64_t> shape{input.getDimSize(0), weight.getDimSize(0)};
+  for (int64_t axis = 0; axis < spatial; ++axis) {
+    int64_t extent = input.getDimSize(axis + 2);
+    if (ShapedType::isDynamic(extent) || strides[axis] < 1 ||
+        dilations[axis] < 1 || kernel[axis] < 1) {
+      shape.push_back(ShapedType::kDynamic);
+      continue;
+    }
+    int64_t span = dilations[axis] * (kernel[axis] - 1) + 1;
+    int64_t padded = extent + pads[axis] + pads[axis + spatial];
+    if (padded < span)
+      return false;
+    shape.push_back((padded - span) / strides[axis] + 1);
+  }
+  return setInferredResult(
+      op, 0, RankedTensorType::get(shape, current.getElementType()));
+}
+
 std::optional<SmallVector<int64_t>> broadcastShape(Operation *op) {
   SmallVector<int64_t> shape;
   for (Value operand : op->getOperands()) {
@@ -1086,6 +1270,10 @@ struct InferONNXShapesPass
           return;
         }
         if (inferMatMulNBits(op)) {
+          changed = true;
+          return;
+        }
+        if (inferContribOperator(op) || inferSplit(op) || inferConv(op)) {
           changed = true;
           return;
         }
