@@ -747,6 +747,12 @@ add_test(NAME udononnx-matmul-nbits-q4-lowering
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/udononnx-matmul-nbits-q4"
 )
+add_test(NAME udonblas-arena-sgemm-variants-lowering
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udonblas_arena_sgemm_variants_bundle.py"
+    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
+    "${PROJECT_BINARY_DIR}/tests/udonblas-arena-sgemm-variants"
+)
 add_test(NAME udononnx-gather-block-quantized-lowering
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udononnx_gather_block_quantized_bundle.py"

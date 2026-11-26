@@ -174,8 +174,19 @@ inline constexpr int64_t deviceBatchedSgemmOperandWords = 131072;
 inline constexpr int64_t deviceBatchedSgemmOutputWords = 16384;
 inline constexpr int64_t deviceLargeSgemmOperandWords = vrcgpu::gatherMaxWords;
 inline constexpr int64_t deviceLargeSgemmOutputWords = 131072;
+/// udonblas_arena_sgemm_strided_batched_wide launches 8192 x 128 words, and
+/// udonblas_arena_sgemm_strided_batched_deep reduces K <= 32768 (512 chunks
+/// of 64); both take the large kernel's operands. They cover the attention
+/// of a 32768-token context, scores and values.
+inline constexpr int64_t deviceWideSgemmOutputWords = 1048576;
+inline constexpr int64_t deviceDeepSgemmMaxK = 32768;
 std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
                                                    const NodeRecord &node);
+/// The strided-batched SGEMM kernel that holds `shape`: the small one, else
+/// the large one for operands or outputs beyond it, else the wide one for
+/// outputs beyond the large surface or the deep one for K beyond 8192.
+enum class BatchedSgemmKernel { Small, Large, Wide, Deep };
+BatchedSgemmKernel batchedSgemmKernel(const DeviceMatMulShape &shape);
 /// True if the strided-batched SGEMM of `shape` exceeds the operand or output
 /// words of udonblas_arena_sgemm_strided_batched.
 bool needsLargeBatchedSgemm(const DeviceMatMulShape &shape);

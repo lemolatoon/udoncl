@@ -45,6 +45,8 @@ bool isLibraryKernel(llvm::StringRef name) {
       "udonblas_arena_sgemm",
       "udonblas_arena_sgemm_strided_batched",
       "udonblas_arena_sgemm_strided_batched_large",
+      "udonblas_arena_sgemm_strided_batched_wide",
+      "udonblas_arena_sgemm_strided_batched_deep",
       "udondnn_convolution_forward",
       "udondnn_activation_forward",
       "udondnn_pooling_forward",

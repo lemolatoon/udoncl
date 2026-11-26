@@ -147,6 +147,19 @@ dispatch keeps the smaller surface and its cost. `udonblas-arena-sgemm-kernel`
 checks it against a double-precision product and bit for bit against the
 smaller kernel where both apply.
 
+`udonblas_arena_sgemm_strided_batched_wide` and
+`udonblas_arena_sgemm_strided_batched_deep` are two more private backends of
+the same contract with the large kernel's body and one bound raised each:
+the wide one launches 8192 x 128 words (outputs up to 1048576 words, the
+scores of 32 query heads over a 32768-token context), the deep one reduces
+K up to 32768 in 512 chunks (the weighted sum of 32768 values). Host
+finalization selects them only for products beyond the large kernel
+(`batchedSgemmKernel`), so TinyLlama keeps its kernels. This raises the
+MatMul limits of the decomposed attention to a 32768-token capacity
+without an attention kernel; `udonblas-arena-sgemm-kernel` checks both
+against a double-precision product and bit for bit against the large
+kernel where both apply.
+
 The general ONNX MNIST path follows the same boundary: arena convolution and
 pooling are private backends of `udondnnConvolutionForward` and
 `udondnnPoolingForward`, while coordinate-aware broadcast Add remains an

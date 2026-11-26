@@ -110,11 +110,17 @@ public:
                                  " arguments");
     };
     if (name == "udonblas_arena_sgemm_strided_batched" ||
-        name == "udonblas_arena_sgemm_strided_batched_large") {
+        name == "udonblas_arena_sgemm_strided_batched_large" ||
+        name == "udonblas_arena_sgemm_strided_batched_wide" ||
+        name == "udonblas_arena_sgemm_strided_batched_deep") {
       expect(13);
       auto kernel = name == "udonblas_arena_sgemm_strided_batched"
                         ? udonblas_arena_sgemm_strided_batched
-                        : udonblas_arena_sgemm_strided_batched_large;
+                    : name == "udonblas_arena_sgemm_strided_batched_large"
+                        ? udonblas_arena_sgemm_strided_batched_large
+                    : name == "udonblas_arena_sgemm_strided_batched_wide"
+                        ? udonblas_arena_sgemm_strided_batched_wide
+                        : udonblas_arena_sgemm_strided_batched_deep;
       forEachWord2D(a[2], udonblas_arena_sgemm_cpu_gid_x,
                     udonblas_arena_sgemm_cpu_gid_y, [&] {
                       kernel(floats(a[0]), floats(a[1]), floats(a[2]),

@@ -765,11 +765,15 @@ std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
   int64_t m = left[left.size() - 2];
   int64_t k = left.back();
   int64_t n = right.back();
-  if (m < 1 || n < 1 || k < 1 || k > deviceSgemmMaxK ||
+  // A product with K beyond 8192 runs the deep kernel, whose surface is the
+  // large one's; one with more outputs runs the wide kernel, whose K is.
+  if (m < 1 || n < 1 || k < 1 || k > deviceDeepSgemmMaxK ||
       output[output.size() - 2] != m || output.back() != n ||
       leftTensor.type.getNumElements() > deviceLargeSgemmOperandWords ||
       rightTensor.type.getNumElements() > deviceLargeSgemmOperandWords ||
-      outputTensor.type.getNumElements() > deviceLargeSgemmOutputWords)
+      outputTensor.type.getNumElements() > deviceWideSgemmOutputWords ||
+      (k > deviceSgemmMaxK &&
+       outputTensor.type.getNumElements() > deviceLargeSgemmOutputWords))
     return std::nullopt;
   int64_t leftBatches = leftTensor.type.getNumElements() / (m * k);
   int64_t rightBatches = rightTensor.type.getNumElements() / (k * n);
@@ -778,6 +782,15 @@ std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
       (rightBatches != 1 && rightBatches != outputBatches))
     return std::nullopt;
   return DeviceMatMulShape{m, n, k, leftBatches, rightBatches, outputBatches};
+}
+
+BatchedSgemmKernel batchedSgemmKernel(const DeviceMatMulShape &shape) {
+  if (shape.k > deviceSgemmMaxK)
+    return BatchedSgemmKernel::Deep;
+  if (shape.outputBatches * shape.m * shape.n > deviceLargeSgemmOutputWords)
+    return BatchedSgemmKernel::Wide;
+  return needsLargeBatchedSgemm(shape) ? BatchedSgemmKernel::Large
+                                       : BatchedSgemmKernel::Small;
 }
 
 bool needsLargeBatchedSgemm(const DeviceMatMulShape &shape) {

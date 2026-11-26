@@ -2534,7 +2534,24 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       // per operand; a larger single product uses the strided-batched
       // kernel with one batch instead of wrapping its indices.
       bool smallOperands = shape->m * shape->k <= deviceSgemmOperandWords &&
-                           shape->k * shape->n <= deviceSgemmOperandWords;
+                           shape->k * shape->n <= deviceSgemmOperandWords &&
+                           shape->k <= deviceSgemmMaxK;
+      auto batchedKernel = [&] {
+        switch (batchedSgemmKernel(*shape)) {
+        case BatchedSgemmKernel::Small:
+          return "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched";
+        case BatchedSgemmKernel::Large:
+          return "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched_"
+                 "large";
+        case BatchedSgemmKernel::Wide:
+          return "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched_"
+                 "wide";
+        case BatchedSgemmKernel::Deep:
+          return "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched_"
+                 "deep";
+        }
+        llvm_unreachable("unknown strided-batched SGEMM kernel");
+      };
       // With an axis of a bounded dimension, m, n or k is that axis's
       // run-time extent; the kernel is chosen for the largest extent. An
       // operand whose dynamic axis is its rows has its buffer's pitch
@@ -2564,11 +2581,7 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
           return multiplyValues(rows, columns);
         };
         dispatch(
-            needsLargeBatchedSgemm(*shape)
-                ? "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
-                  "batched_large"
-                : "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
-                  "batched",
+            batchedKernel(),
             ValueRange{buffer(node.inputs[0]), buffer(node.inputs[1]), output,
                        m, n, k, batchStride(left, m, k, shape->leftBatches),
                        batchStride(right, k, n, shape->rightBatches),
@@ -2584,13 +2597,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
                             floating(1.0f)});
       } else {
         // A product beyond the operand or output words of the
-        // strided-batched kernel runs its taller variant.
+        // strided-batched kernel runs its taller variants.
         dispatch(
-            needsLargeBatchedSgemm(*shape)
-                ? "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
-                  "batched_large"
-                : "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
-                  "batched",
+            batchedKernel(),
             ValueRange{
                 buffer(node.inputs[0]), buffer(node.inputs[1]), output,
                 constant(shape->m), constant(shape->n), constant(shape->k),
@@ -2722,6 +2731,12 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f32}, {i32});
   declarations.require(
       "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched_large",
+      {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f32}, {i32});
+  declarations.require(
+      "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched_wide",
+      {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f32}, {i32});
+  declarations.require(
+      "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched_deep",
       {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, f32}, {i32});
   declarations.require("__vrc_opencl_dispatch_udononnx_unary_f32",
                        {i32, i32, i32, i32}, {i32});

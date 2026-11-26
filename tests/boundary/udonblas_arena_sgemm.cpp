@@ -187,7 +187,82 @@ static float runLargeCase(int batches, int m, int n, int k, int &mismatches) {
   return static_cast<float>(maximumError);
 }
 
+/* The wide (8192 x 128 launch surface, up to 1048576 output words) and
+ * deep (K up to 32768) variants of the large kernel cover the attention of
+ * a 32768-token context: scores [8 x 4 x 32768] with K = 64 and values
+ * [8 x 4 x 64] with K = 32768. They share the large kernel's body, so a
+ * shape the large kernel holds gives bit-identical words; every other word
+ * of the surface is zero. */
+using StridedBatched = void (*)(const float *, const float *, float *, int, int,
+                                int, int, int, int, int, int, int, float);
+static float runVariantCase(StridedBatched kernel, int surfaceRows, int batches,
+                            int m, int n, int k, int &mismatches) {
+  int surfaceWords = surfaceRows * 8192;
+  std::vector<float> a(static_cast<size_t>(batches) * m * k);
+  std::vector<float> b(static_cast<size_t>(batches) * k * n);
+  for (size_t index = 0; index < a.size(); ++index)
+    a[index] = value(static_cast<int>(index % 1000003), 11);
+  for (size_t index = 0; index < b.size(); ++index)
+    b[index] = value(static_cast<int>(index % 1000033), 12);
+  auto run = [&](StridedBatched function, int rows) {
+    std::vector<float> output(static_cast<size_t>(rows) * 8192, -37.0f);
+    for (udonblas_arena_sgemm_cpu_gid_y = 0;
+         udonblas_arena_sgemm_cpu_gid_y < static_cast<size_t>(rows);
+         ++udonblas_arena_sgemm_cpu_gid_y)
+      for (udonblas_arena_sgemm_cpu_gid_x = 0;
+           udonblas_arena_sgemm_cpu_gid_x < 8192;
+           ++udonblas_arena_sgemm_cpu_gid_x)
+        function(a.data(), b.data(), output.data(), m, n, k, m * k, k * n,
+                 m * n, batches, 0, 0, 1.0f);
+    return output;
+  };
+  std::vector<float> output = run(kernel, surfaceRows);
+  int words = batches * m * n;
+  double maximumError = 0.0;
+  for (int batch = 0; batch < batches; ++batch)
+    for (int row = 0; row < m; ++row)
+      for (int column = 0; column < n; ++column) {
+        double sum = 0.0, magnitude = 0.0;
+        for (int inner = 0; inner < k; ++inner) {
+          double term =
+              static_cast<double>(
+                  a[(static_cast<size_t>(batch) * m + row) * k + inner]) *
+              b[(static_cast<size_t>(batch) * k + inner) * n + column];
+          sum += term;
+          magnitude += std::abs(term);
+        }
+        int index = (batch * m + row) * n + column;
+        maximumError = std::max(maximumError, std::abs(output[index] - sum) /
+                                                  (1.0 + magnitude));
+      }
+  for (int index = words; index < surfaceWords; ++index)
+    if (output[index] != 0.0f)
+      return INFINITY;
+  if (words <= 131072 && k <= 8192) {
+    std::vector<float> large =
+        run(udonblas_arena_sgemm_strided_batched_large, 16);
+    for (int index = 0; index < words; ++index)
+      mismatches +=
+          std::memcmp(&large[index], &output[index], sizeof(float)) != 0;
+  }
+  return static_cast<float>(maximumError);
+}
+
 int main() {
+  int variantMismatches = 0;
+  float variantError =
+      std::max({runVariantCase(udonblas_arena_sgemm_strided_batched_wide, 128,
+                               8, 4, 32768, 64, variantMismatches),
+                runVariantCase(udonblas_arena_sgemm_strided_batched_wide, 128,
+                               4, 8, 4096, 64, variantMismatches),
+                runVariantCase(udonblas_arena_sgemm_strided_batched_deep, 16, 8,
+                               4, 64, 32768, variantMismatches),
+                runVariantCase(udonblas_arena_sgemm_strided_batched_deep, 16, 4,
+                               8, 64, 4096, variantMismatches),
+                runVariantCase(udonblas_arena_sgemm_strided_batched_deep, 16, 2,
+                               3, 5, 20001, variantMismatches)});
+  std::cout << "arena_sgemm_wide_deep_max_error=" << variantError
+            << " large_mismatches=" << variantMismatches << '\n';
   int largeMismatches = 0;
   float largeError = std::max({runLargeCase(4, 8, 4096, 64, largeMismatches),
                                runLargeCase(4, 8, 64, 4096, largeMismatches),
@@ -212,7 +287,8 @@ int main() {
   std::cout << "arena_sgemm_max_error="
             << std::max({attentionError, m1AttentionError, broadcastError})
             << '\n';
-  return repeatedMismatches == 0 && largeMismatches == 0 &&
+  return variantMismatches == 0 && variantError < 0.0001f &&
+                 repeatedMismatches == 0 && largeMismatches == 0 &&
                  largeError < 0.0001f && attentionError < 0.0001f &&
                  m1AttentionError < 0.0001f && broadcastError < 0.0001f &&
                  longKBatchedError < 0.001f && longKError < 0.0001f

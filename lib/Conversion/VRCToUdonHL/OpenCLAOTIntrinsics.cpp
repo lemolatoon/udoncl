@@ -138,6 +138,10 @@ struct LowerOpenCLAOTIntrinsicsPass
               "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_batched" ||
           name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
                   "batched_large" ||
+          name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
+                  "batched_wide" ||
+          name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
+                  "batched_deep" ||
           name == "__vrc_opencl_dispatch_udonblas_sgemv" ||
           name == "__vrc_opencl_dispatch_udondnn_large_convolution" ||
           name == "__vrc_opencl_dispatch_udondnn_large_activation" ||
@@ -207,7 +211,11 @@ struct LowerOpenCLAOTIntrinsicsPass
       else if (name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
                        "batched" ||
                name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
-                       "batched_large")
+                       "batched_large" ||
+               name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
+                       "batched_wide" ||
+               name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
+                       "batched_deep")
         arguments = {i32, i32, i32, i32, i32, i32, i32,
                      i32, i32, i32, i32, i32, f32};
       else if (name == "__vrc_opencl_dispatch_udonblas_sgemv")
@@ -496,6 +504,12 @@ struct LowerOpenCLAOTIntrinsicsPass
         bool arenaBatchedSgemmLarge =
             name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
                     "batched_large";
+        bool arenaBatchedSgemmWide =
+            name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
+                    "batched_wide";
+        bool arenaBatchedSgemmDeep =
+            name == "__vrc_opencl_dispatch_udonblas_arena_sgemm_strided_"
+                    "batched_deep";
         bool sgemv = name == "__vrc_opencl_dispatch_udonblas_sgemv";
         bool largeConvolution =
             name == "__vrc_opencl_dispatch_udondnn_large_convolution";
@@ -538,23 +552,26 @@ struct LowerOpenCLAOTIntrinsicsPass
         bool whereF32 = name == "__vrc_opencl_dispatch_udononnx_where_f32";
         bool scatterNDF32 =
             name == "__vrc_opencl_dispatch_udononnx_scatter_nd_f32";
-        unsigned bufferCount = matmulNBitsQ4ZeroPoints             ? 6
-                               : gatherBlockQuantized              ? 5
-                               : matmulNBitsQ4                     ? 5
-                               : rmsFinalize                       ? 4
-                               : whereF32 || scatterNDF32          ? 4
-                               : largeConvolution || largeOpTensor ? 4
-                               : argmaxFinalize                    ? 3
-                               : arenaSgemm || arenaBatchedSgemm ||
-                                       arenaBatchedSgemmLarge || concat ||
-                                       axis0Gather || equalF32
-                                   ? 3
-                               : largeActivation || largePooling ? 3
-                                                                 : 2;
+        unsigned bufferCount =
+            matmulNBitsQ4ZeroPoints             ? 6
+            : gatherBlockQuantized              ? 5
+            : matmulNBitsQ4                     ? 5
+            : rmsFinalize                       ? 4
+            : whereF32 || scatterNDF32          ? 4
+            : largeConvolution || largeOpTensor ? 4
+            : argmaxFinalize                    ? 3
+            : arenaSgemm || arenaBatchedSgemm || arenaBatchedSgemmLarge ||
+                    arenaBatchedSgemmWide || arenaBatchedSgemmDeep || concat ||
+                    axis0Gather || equalF32
+                ? 3
+            : largeActivation || largePooling ? 3
+                                              : 2;
         int32_t kernelId = sgemm                     ? 1
                            : arenaSgemm              ? 221
                            : arenaBatchedSgemm       ? 237
                            : arenaBatchedSgemmLarge  ? 249
+                           : arenaBatchedSgemmWide   ? 252
+                           : arenaBatchedSgemmDeep   ? 253
                            : sgemv                   ? 2
                            : largeConvolution        ? 232
                            : largeActivation         ? 233
@@ -582,7 +599,8 @@ struct LowerOpenCLAOTIntrinsicsPass
                            : whereF32                ? 245
                                                      : 246;
         SmallVector<Attribute> scalarKinds;
-        if (arenaBatchedSgemm || arenaBatchedSgemmLarge) {
+        if (arenaBatchedSgemm || arenaBatchedSgemmLarge ||
+            arenaBatchedSgemmWide || arenaBatchedSgemmDeep) {
           scalarKinds.append(9, rewriter.getStringAttr("i32"));
           scalarKinds.push_back(rewriter.getStringAttr("f32"));
         } else if (arenaSgemm) {
@@ -666,8 +684,11 @@ struct LowerOpenCLAOTIntrinsicsPass
         else if (embedding)
           globalSize = rewriter.getDenseI32ArrayAttr({1536, 1, 1});
         else if (matmulNBitsQ4 || matmulNBitsQ4ZeroPoints || largeOpTensor ||
-                 transpose || expand || arenaBatchedSgemmLarge)
+                 transpose || expand || arenaBatchedSgemmLarge ||
+                 arenaBatchedSgemmDeep)
           globalSize = rewriter.getDenseI32ArrayAttr({8192, 16, 1});
+        else if (arenaBatchedSgemmWide)
+          globalSize = rewriter.getDenseI32ArrayAttr({8192, 128, 1});
         else if (matmulNBits || unary || slice || concat || axis0Gather ||
                  gatherBlockQuantized || castI64F32 || equalF32 || whereF32 ||
                  scatterNDF32)

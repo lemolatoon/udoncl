@@ -18,7 +18,8 @@ extern size_t udonblas_arena_sgemm_cpu_gid_y;
  * short counted loop that the HLSL emitter unrolls, so the Loads of a chunk
  * issue back to back; a K of 64 (an attention head) is exactly one chunk. */
 #define UDONBLAS_ARENA_K_CHUNK 64
-#define UDONBLAS_ARENA_K_CHUNKS 128 /* K <= 8192 */
+#define UDONBLAS_ARENA_K_CHUNKS 128      /* K <= 8192 */
+#define UDONBLAS_ARENA_DEEP_K_CHUNKS 512 /* K <= 32768 */
 
 /* Private texture-arena backend for the public cuBLAS-shaped udonblasSgemm
  * call. ONNX tensors are row-major, so AOT supplies the validated transpose
@@ -52,8 +53,9 @@ __kernel void udonblas_arena_sgemm(__global const float *a,
 /* Device-resident counterpart of udonblasSgemmStridedBatched. A zero input
  * stride broadcasts one matrix across every batch, matching the public API.
  * OPERAND_MASK bounds every operand address for the gather proof: one less
- * than a power of two that holds the largest operand the kernel admits. */
-#define UDONBLAS_ARENA_SGEMM_STRIDED_BATCHED(NAME, OPERAND_MASK)               \
+ * than a power of two that holds the largest operand the kernel admits.
+ * K_CHUNKS chunks of UDONBLAS_ARENA_K_CHUNK bound K. */
+#define UDONBLAS_ARENA_SGEMM_STRIDED_BATCHED(NAME, OPERAND_MASK, K_CHUNKS)     \
   __kernel void NAME(__global const float *a, __global const float *b,         \
                      __global float *output, int m, int n, int k,              \
                      int stride_a, int stride_b, int stride_c,                 \
@@ -72,7 +74,7 @@ __kernel void udonblas_arena_sgemm(__global const float *a,
       size_t b_base = stride_b ? batch * (size_t)stride_b : 0u;                \
       (void)stride_c;                                                          \
       float sum = 0.0f;                                                        \
-      for (int chunk = 0; chunk < UDONBLAS_ARENA_K_CHUNKS; ++chunk)            \
+      for (int chunk = 0; chunk < (K_CHUNKS); ++chunk)                         \
         if (chunk * UDONBLAS_ARENA_K_CHUNK < k)                                \
           for (int lane = 0; lane < UDONBLAS_ARENA_K_CHUNK; ++lane) {          \
             int inner = chunk * UDONBLAS_ARENA_K_CHUNK + lane;                 \
@@ -90,10 +92,21 @@ __kernel void udonblas_arena_sgemm(__global const float *a,
 
 /* Operands of up to 131072 words and a launch surface of 8192 x 2 words. */
 UDONBLAS_ARENA_SGEMM_STRIDED_BATCHED(udonblas_arena_sgemm_strided_batched,
-                                     131071u)
+                                     131071u, UDONBLAS_ARENA_K_CHUNKS)
 /* The same product for operands up to a whole Device buffer texture
  * (8192 x 8192 words) and a launch surface of 8192 x 16 words, for shapes the
  * kernel above cannot hold. Its taller surface charges every dispatch more
  * fragments, so the smaller kernel stays the default. */
 UDONBLAS_ARENA_SGEMM_STRIDED_BATCHED(udonblas_arena_sgemm_strided_batched_large,
-                                     67108863u)
+                                     67108863u, UDONBLAS_ARENA_K_CHUNKS)
+/* The attention of a 32768-token context (one query position, 32 heads in
+ * groups of 4 over 8 key/value heads) needs more than the large kernel in
+ * one direction each: the scores [8 x 4 x 32768] fill a launch surface of
+ * 8192 x 128 words, and their weighted sum of values reduces K = 32768.
+ * Each variant is the large kernel's body with one bound raised, so only a
+ * product beyond the large kernel pays for its taller surface or its longer
+ * K loop. */
+UDONBLAS_ARENA_SGEMM_STRIDED_BATCHED(udonblas_arena_sgemm_strided_batched_wide,
+                                     67108863u, UDONBLAS_ARENA_K_CHUNKS)
+UDONBLAS_ARENA_SGEMM_STRIDED_BATCHED(udonblas_arena_sgemm_strided_batched_deep,
+                                     67108863u, UDONBLAS_ARENA_DEEP_K_CHUNKS)

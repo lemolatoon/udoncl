@@ -256,6 +256,35 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {10, 0, 1},
         {11, 0, 1}},
        FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+      // The wide and deep variants of the large kernel (the attention of a
+      // 32768-token context): 1048576 output words on a launch surface of
+      // 8192 x 128 words, or K up to 32768 in 512 chunks of 64.
+      {252,
+       "udonblas_arena_sgemm_strided_batched_wide",
+       {67108864, 67108864},
+       {{3, 1, 1048576},
+        {4, 1, 1048576},
+        {5, 1, 8192},
+        {6, 0, 67108864},
+        {7, 0, 67108864},
+        {8, 1, 1048576},
+        {9, 1, 1048576},
+        {10, 0, 1},
+        {11, 0, 1}},
+       FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+      {253,
+       "udonblas_arena_sgemm_strided_batched_deep",
+       {67108864, 67108864},
+       {{3, 1, 131072},
+        {4, 1, 131072},
+        {5, 1, 32768},
+        {6, 0, 67108864},
+        {7, 0, 67108864},
+        {8, 1, 131072},
+        {9, 1, 131072},
+        {10, 0, 1},
+        {11, 0, 1}},
+       FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
   };
   return contracts;
 }
