@@ -33,6 +33,7 @@ if output.exists():
 output.mkdir(parents=True)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from onnx_native_harness import Harness, Session, read_words  # noqa: E402
+from onnx_host_interpreter import static_tensor_words  # noqa: E402
 
 harness = Harness(compiler, optimizer, frontend, runner, output)
 OPSETS = [helper.make_opsetid("", 21), helper.make_opsetid("com.microsoft", 1)]
@@ -449,6 +450,65 @@ def gather_block_quantized():
     # The dequantized embedding is exact: (q - zero point) * scale is one
     # rounding of exactly representable operands.
     run_case("gather_block_quantized", model, feeds, (1e-6, 1e-5))
+
+
+@case
+def tied_embedding():
+    """A tied q4 embedding as LFM2 exports it: the GatherBlockQuantized
+    table [V, H / 2] and the lm_head MatMulNBits weight [V, H / 32, 16] are
+    separate initializers with the same bytes, sharing the scales and zero
+    points; a float initializer and its copy of the same type scale the
+    embedding. Both operators read one stored table: the static data
+    directory holds one file per distinct payload, numbered from zero like
+    the module's static tensor records."""
+    rng = np.random.default_rng(0x71ED)
+    vocab, hidden = 2048, 128
+    packed, scales, zero_points = quantized_block_weights(rng, vocab, hidden)
+    gamma = rng.standard_normal(hidden).astype(np.float32)
+    bias = rng.standard_normal(vocab).astype(np.float32)
+    nodes = [
+        helper.make_node("GatherBlockQuantized", ["table", "input_ids", "scales", "zero_points"], ["embedded"],
+                         domain="com.microsoft", bits=4, block_size=32, gather_axis=0, quantize_axis=1),
+        helper.make_node("Mul", ["embedded", "gamma"], ["scaled"]),
+        helper.make_node("Mul", ["embedded", "gamma_copy"], ["copied"]),
+        helper.make_node("MatMulNBits", ["scaled", "head", "scales", "zero_points"], ["projected"],
+                         domain="com.microsoft", K=hidden, N=vocab, bits=4, block_size=32),
+        helper.make_node("Add", ["projected", "bias"], ["logits"]),
+    ]
+    model = save_model(
+        "tied_embedding",
+        nodes,
+        [value("input_ids", TensorProto.INT64, [1, 1])],
+        [
+            value("embedded", TensorProto.FLOAT, [1, 1, hidden]),
+            value("copied", TensorProto.FLOAT, [1, 1, hidden]),
+            value("logits", TensorProto.FLOAT, [1, 1, vocab]),
+        ],
+        [
+            tensor("table", packed.reshape(vocab, hidden // 2)),
+            tensor("scales", scales),
+            tensor("zero_points", zero_points),
+            tensor("gamma", gamma),
+            tensor("gamma_copy", gamma.copy()),
+            tensor("head", packed),
+            # A payload of its own after the shared ones: its file moves to
+            # the next free id.
+            tensor("bias", bias),
+        ],
+    )
+    # The logits sum 128 dequantized products; the rest is exact.
+    run_case("tied_embedding", model, {"input_ids": np.array([[1234]], np.int64)}, (1e-5, 1e-5))
+
+    static = output / "tied_embedding-static"
+    files = {int(path.stem.removeprefix("tensor_")): path.read_bytes() for path in static.glob("tensor_*.bytes")}
+    assert sorted(files) == list(range(len(files))), sorted(files)
+    payloads = list(files.values())
+    assert len(set(payloads)) == len(payloads), "a payload is stored twice"
+    for array in (packed, scales, zero_points, gamma, bias):
+        assert payloads.count(array.tobytes()) == 1, array.shape
+    records = static_tensor_words((output / "tied_embedding.generic.mlir").read_text(encoding="utf-8"))
+    assert sorted(records) == sorted(files), (sorted(records), sorted(files))
+    print(f"tied_embedding: {len(files)} static payloads for 7 initializers")
 
 
 @case

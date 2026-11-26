@@ -104,8 +104,20 @@ for name in ("udononnx_gather_axis0_f32", "udononnx_gather_block_quantized_q4",
     assert name in names, (name, sorted(names))
 for kernel in kernels:
     assert (artifact / kernel["shader"]).is_file(), kernel["shader"]
+# Every static tensor payload is stored once. The tied embedding is two
+# initializers with the same 64 MiB of packed weights (the
+# GatherBlockQuantized table and the lm_head MatMulNBits weight); one
+# resource serves both, which takes the static payloads from 795 MiB to
+# 731 MiB.
+static_tensors = manifest["static_tensors"]
+hashes = [tensor["sha256"] for tensor in static_tensors]
+assert len(set(hashes)) == len(hashes), "a static tensor payload is stored twice"
+assert sorted(tensor["id"] for tensor in static_tensors) == list(range(len(static_tensors)))
+static_bytes = sum(tensor["byte_length"] for tensor in static_tensors)
+assert static_bytes <= 740 * 2**20, static_bytes
 print(
     f"lfm2_chat_unity_library=passed kernels={len(kernels)} "
+    f"static_tensors={len(static_tensors)} static_bytes={static_bytes} "
     f"host_uasm_bytes={assembly.stat().st_size} "
     f"seconds={time.perf_counter() - started:.0f}"
 )
