@@ -37,8 +37,10 @@
  * the conv state to zero and replays from position 0.
  *
  * Every function stays within what udonclc lowers statically: each buffer
- * is created once in initialize, the loops over the layers have a constant
- * trip count, and each graph tensor is bound from one export. */
+ * is created once in initialize, the loops that create, bind and release
+ * the layers' buffers have a constant trip count, the conv state fills and
+ * copies are written out per layer, and each graph tensor is bound from one
+ * export. */
 #define CL_TARGET_OPENCL_VERSION 120
 #include <CL/cl.h>
 #include <stdint.h>
@@ -73,6 +75,10 @@ UDONCL_PROGRAM("lfm2_chat");
 #endif
 #define CONV_LAYERS 10
 #define ATTENTION_LAYERS 6
+/* udonclc unrolls only the loops that create, bind or release Device
+ * buffers; the conv state fills and copies name each layer's buffers at a
+ * constant index instead, X(0) to X(9). */
+#define EACH_CONV_LAYER(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9)
 /* One conv layer's state: [1, 2048, 3] floats. */
 #define CONV_BYTES (2048u * 3u * sizeof(float))
 /* One attention layer's K or V over the whole capacity: [1, 8, capacity,
@@ -211,11 +217,12 @@ static udononnxStatus_t bind_fixed(void) {
 /* The state of position 0: every conv layer's past is zero. The KV cache
  * needs no reset, since a run at position t reads only rows below t. */
 static udononnxStatus_t reset_conv_state(void) {
-  for (int layer = 0; layer < CONV_LAYERS; ++layer)
-    if (clEnqueueFillBuffer(queue, past_conv[layer], &conv_zero,
-                            sizeof(conv_zero), 0, CONV_BYTES, 0, 0,
-                            0) != CL_SUCCESS)
-      return UDONONNX_STATUS_OPENCL_ERROR;
+#define RESET_CONV(layer)                                                      \
+  clEnqueueFillBuffer(queue, past_conv[layer], &conv_zero, sizeof(conv_zero),  \
+                      0, CONV_BYTES, 0, 0, 0) != CL_SUCCESS ||
+  if (EACH_CONV_LAYER(RESET_CONV) 0)
+    return UDONONNX_STATUS_OPENCL_ERROR;
+#undef RESET_CONV
   return UDONONNX_STATUS_SUCCESS;
 }
 
@@ -272,10 +279,12 @@ static udononnxStatus_t run_token(uint32_t value) {
   status = udononnxRun(session);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
-  for (int layer = 0; layer < CONV_LAYERS; ++layer)
-    if (clEnqueueCopyBuffer(queue, present_conv[layer], past_conv[layer], 0, 0,
-                            CONV_BYTES, 0, 0, 0) != CL_SUCCESS)
-      return UDONONNX_STATUS_OPENCL_ERROR;
+#define COPY_CONV(layer)                                                       \
+  clEnqueueCopyBuffer(queue, present_conv[layer], past_conv[layer], 0, 0,      \
+                      CONV_BYTES, 0, 0, 0) != CL_SUCCESS ||
+  if (EACH_CONV_LAYER(COPY_CONV) 0)
+    return UDONONNX_STATUS_OPENCL_ERROR;
+#undef COPY_CONV
   ++position;
   return UDONONNX_STATUS_SUCCESS;
 }
