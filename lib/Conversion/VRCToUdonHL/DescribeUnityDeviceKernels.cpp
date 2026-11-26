@@ -125,6 +125,25 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {9, 1, UDONCL_Q4_MAX_SPLITS},
         {10, 0, UDONCL_Q4_MAX_SPLITS}},
        FragmentCost{0, {5, 6, 9}, {{8, 37}, {10, 1}}}},
+      // udononnx_matmul_nbits_q4 with the packed uint8 zero points as
+      // input 3: [N, ceil(blocks / 2)] bytes, four to a word.
+      {250,
+       "udononnx_matmul_nbits_q4_zero_points",
+       {UDONCL_Q4_MAX_ROWS * UDONCL_Q4_MAX_DEPTH,
+        int64_t{UDONCL_Q4_MAX_COLUMNS} * UDONCL_Q4_MAX_BLOCKS *
+            UDONCL_Q4_BLOCK_WORDS,
+        int64_t{UDONCL_Q4_MAX_COLUMNS} * UDONCL_Q4_MAX_BLOCKS,
+        (int64_t{UDONCL_Q4_MAX_COLUMNS} * ((UDONCL_Q4_MAX_BLOCKS + 1) / 2) +
+         3) /
+            4,
+        UDONCL_Q4_SURFACE_WORDS},
+       {{6, 1, UDONCL_Q4_MAX_ROWS},
+        {7, 1, UDONCL_Q4_MAX_COLUMNS},
+        {8, 1, UDONCL_Q4_MAX_DEPTH},
+        {9, 0, UDONCL_Q4_MAX_BLOCKS},
+        {10, 1, UDONCL_Q4_MAX_SPLITS},
+        {11, 0, UDONCL_Q4_MAX_SPLITS}},
+       FragmentCost{0, {6, 7, 10}, {{9, 38}, {11, 1}}}},
       {236,
        "udondnn_arena_softmax_forward",
        {},

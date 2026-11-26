@@ -382,6 +382,42 @@ def matmul_nbits():
     run_case("matmul_nbits", model, feeds, (1e-4, 1e-5))
 
 
+@case
+def matmul_nbits_zero_points():
+    """The LFM2 lm_head: MatMulNBits K = 2048, N = 65536 with explicit packed
+    uint8 zero points (two per byte, even block in the low nibble), in
+    float; and an odd block count (K = 96, three blocks), whose last zero
+    point byte is half used."""
+    rng = np.random.default_rng(0x2E)
+    head, head_scales, head_zero = quantized_block_weights(rng, 65536, 2048)
+    odd, odd_scales, odd_zero = quantized_block_weights(rng, 40, 96)
+    nodes = [
+        helper.make_node("MatMulNBits", ["h", "head", "head_scales", "head_zero"], ["logits"],
+                         domain="com.microsoft", K=2048, N=65536, bits=4, block_size=32),
+        helper.make_node("MatMulNBits", ["x", "odd", "odd_scales", "odd_zero"], ["y"],
+                         domain="com.microsoft", K=96, N=40, bits=4, block_size=32),
+    ]
+    model = save_model(
+        "matmul_nbits_zero_points",
+        nodes,
+        [value("h", TensorProto.FLOAT, [1, 1, 2048]), value("x", TensorProto.FLOAT, [1, 1, 96])],
+        [value("logits", TensorProto.FLOAT, [1, 1, 65536]), value("y", TensorProto.FLOAT, [1, 1, 40])],
+        [
+            tensor("head", head),
+            tensor("head_scales", head_scales),
+            tensor("head_zero", head_zero),
+            tensor("odd", odd),
+            tensor("odd_scales", odd_scales),
+            tensor("odd_zero", odd_zero),
+        ],
+    )
+    feeds = {
+        "h": rng.standard_normal((1, 1, 2048)).astype(np.float32),
+        "x": rng.standard_normal((1, 1, 96)).astype(np.float32),
+    }
+    run_case("matmul_nbits_zero_points", model, feeds, (1e-4, 1e-5))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_contrib_rewrites=passed cases={len(selected or CASES)}")

@@ -69,6 +69,7 @@ bool isLibraryKernel(llvm::StringRef name) {
       "udonaten_argmax_finalize",
       "udononnx_matmul_nbits",
       "udononnx_matmul_nbits_q4",
+      "udononnx_matmul_nbits_q4_zero_points",
       "udononnx_gather_copy",
       "udononnx_unary_f32",
       "udononnx_transpose_f32",

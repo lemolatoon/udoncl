@@ -180,6 +180,9 @@ std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
 /// words of udonblas_arena_sgemm_strided_batched.
 bool needsLargeBatchedSgemm(const DeviceMatMulShape &shape);
 bool isDeviceQ4Node(const GraphRecord &graph, const NodeRecord &node);
+/// Whether a Device Q4 MatMulNBits node has explicit packed uint8 zero
+/// points (udononnx_matmul_nbits_q4_zero_points) instead of the implicit 8.
+bool hasDeviceQ4ZeroPoints(const NodeRecord &node);
 /// K blocks of 32 that one udononnx_matmul_nbits_q4 fragment accumulates and
 /// partial planes one dispatch writes or sums (udoncl/onnx_device_limits.h).
 inline constexpr int64_t deviceQ4DispatchBlocks = UDONCL_Q4_DISPATCH_BLOCKS;

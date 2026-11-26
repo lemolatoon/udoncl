@@ -91,7 +91,13 @@ chooses S at compile time with the generic cost model `chooseDeviceSplitK`
 from the output count, K and the kernel's per-block cost only, so results
 are deterministic run to run but not bit-identical to the serial K order.
 Changing that schedule keeps the `MatMulNBits` semantics and adds no `Ext`
-entry point.
+entry point. `udononnx_matmul_nbits_q4_zero_points` is the same private
+schedule for a node with explicit zero points: the ONNX Runtime packed
+uint8 `[N, ceil(blocks / 2)]` tensor, two 4-bit zero points per byte with
+the even block in the low nibble, so every weight is
+`(q - zero point) * scale` instead of `(q - 8) * scale` (the LFM2
+lm_head). Its limits, and those of the implicit kernel, are defined once in
+`include/udoncl/onnx_device_limits.h` (M <= 4, N <= 65536, K <= 8192).
 `udoncl-simplify-onnx-views` turns an ONNX `ScatterND` without reduction
 whose constant indices overwrite every element of its data once, in
 row-major order, into a `Reshape` of its updates: by the ONNX definition its

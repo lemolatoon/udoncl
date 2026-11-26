@@ -151,6 +151,8 @@ struct LowerOpenCLAOTIntrinsicsPass
           name == "__vrc_opencl_dispatch_udondnn_arena_softmax" ||
           name == "__vrc_opencl_dispatch_udononnx_matmul_nbits" ||
           name == "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4" ||
+          name ==
+              "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points" ||
           name == "__vrc_opencl_dispatch_udononnx_gather_copy" ||
           name == "__vrc_opencl_dispatch_udononnx_unary_f32" ||
           name == "__vrc_opencl_dispatch_udononnx_transpose_f32" ||
@@ -236,6 +238,10 @@ struct LowerOpenCLAOTIntrinsicsPass
         arguments = {i32, i32, i32, i32, i32, i32};
       else if (name == "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4")
         arguments = {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32};
+      else if (name ==
+               "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points")
+        arguments = {i32, i32, i32, i32, i32, i32,
+                     i32, i32, i32, i32, i32, i32};
       else if (name == "__vrc_opencl_dispatch_udononnx_gather_copy")
         arguments = {i32, i32, i32};
       else if (name == "__vrc_opencl_dispatch_udononnx_unary_f32")
@@ -510,6 +516,9 @@ struct LowerOpenCLAOTIntrinsicsPass
             name == "__vrc_opencl_dispatch_udononnx_matmul_nbits";
         bool matmulNBitsQ4 =
             name == "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4";
+        bool matmulNBitsQ4ZeroPoints =
+            name ==
+            "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points";
         bool gather = name == "__vrc_opencl_dispatch_udononnx_gather_copy";
         bool unary = name == "__vrc_opencl_dispatch_udononnx_unary_f32";
         bool transpose = name == "__vrc_opencl_dispatch_udononnx_transpose_f32";
@@ -523,7 +532,8 @@ struct LowerOpenCLAOTIntrinsicsPass
         bool whereF32 = name == "__vrc_opencl_dispatch_udononnx_where_f32";
         bool scatterNDF32 =
             name == "__vrc_opencl_dispatch_udononnx_scatter_nd_f32";
-        unsigned bufferCount = matmulNBitsQ4                       ? 5
+        unsigned bufferCount = matmulNBitsQ4ZeroPoints             ? 6
+                               : matmulNBitsQ4                     ? 5
                                : rmsFinalize                       ? 4
                                : whereF32 || scatterNDF32          ? 4
                                : largeConvolution || largeOpTensor ? 4
@@ -534,34 +544,35 @@ struct LowerOpenCLAOTIntrinsicsPass
                                    ? 3
                                : largeActivation || largePooling ? 3
                                                                  : 2;
-        int32_t kernelId = sgemm                    ? 1
-                           : arenaSgemm             ? 221
-                           : arenaBatchedSgemm      ? 237
-                           : arenaBatchedSgemmLarge ? 249
-                           : sgemv                  ? 2
-                           : largeConvolution       ? 232
-                           : largeActivation        ? 233
-                           : largePooling           ? 231
-                           : largeOpTensor          ? 234
-                           : embedding              ? 207
-                           : rmsReduce              ? 217
-                           : rmsFinalize            ? 218
-                           : argmaxReduce           ? 247
-                           : argmaxFinalize         ? 248
-                           : arenaSoftmax           ? 236
-                           : matmulNBits            ? 219
-                           : matmulNBitsQ4          ? 235
-                           : gather                 ? 220
-                           : unary                  ? 222
-                           : transpose              ? 238
-                           : slice                  ? 239
-                           : expand                 ? 240
-                           : concat                 ? 241
-                           : axis0Gather            ? 242
-                           : castI64F32             ? 243
-                           : equalF32               ? 244
-                           : whereF32               ? 245
-                                                    : 246;
+        int32_t kernelId = sgemm                     ? 1
+                           : arenaSgemm              ? 221
+                           : arenaBatchedSgemm       ? 237
+                           : arenaBatchedSgemmLarge  ? 249
+                           : sgemv                   ? 2
+                           : largeConvolution        ? 232
+                           : largeActivation         ? 233
+                           : largePooling            ? 231
+                           : largeOpTensor           ? 234
+                           : embedding               ? 207
+                           : rmsReduce               ? 217
+                           : rmsFinalize             ? 218
+                           : argmaxReduce            ? 247
+                           : argmaxFinalize          ? 248
+                           : arenaSoftmax            ? 236
+                           : matmulNBits             ? 219
+                           : matmulNBitsQ4           ? 235
+                           : matmulNBitsQ4ZeroPoints ? 250
+                           : gather                  ? 220
+                           : unary                   ? 222
+                           : transpose               ? 238
+                           : slice                   ? 239
+                           : expand                  ? 240
+                           : concat                  ? 241
+                           : axis0Gather             ? 242
+                           : castI64F32              ? 243
+                           : equalF32                ? 244
+                           : whereF32                ? 245
+                                                     : 246;
         SmallVector<Attribute> scalarKinds;
         if (arenaBatchedSgemm || arenaBatchedSgemmLarge) {
           scalarKinds.append(9, rewriter.getStringAttr("i32"));
@@ -601,7 +612,7 @@ struct LowerOpenCLAOTIntrinsicsPass
           scalarKinds.append(3, rewriter.getStringAttr("i32"));
         } else if (arenaSoftmax) {
           scalarKinds.append(6, rewriter.getStringAttr("i32"));
-        } else if (matmulNBitsQ4) {
+        } else if (matmulNBitsQ4 || matmulNBitsQ4ZeroPoints) {
           scalarKinds.append(6, rewriter.getStringAttr("i32"));
         } else if (matmulNBits) {
           scalarKinds.append(4, rewriter.getStringAttr("i32"));
@@ -644,8 +655,8 @@ struct LowerOpenCLAOTIntrinsicsPass
           globalSize = rewriter.getDenseI32ArrayAttr({1024, 1, 1});
         else if (embedding)
           globalSize = rewriter.getDenseI32ArrayAttr({1536, 1, 1});
-        else if (matmulNBitsQ4 || largeOpTensor || transpose || expand ||
-                 arenaBatchedSgemmLarge)
+        else if (matmulNBitsQ4 || matmulNBitsQ4ZeroPoints || largeOpTensor ||
+                 transpose || expand || arenaBatchedSgemmLarge)
           globalSize = rewriter.getDenseI32ArrayAttr({8192, 16, 1});
         else if (matmulNBits || unary || slice || concat || axis0Gather ||
                  castI64F32 || equalF32 || whereF32 || scatterNDF32)

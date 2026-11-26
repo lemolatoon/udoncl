@@ -2453,14 +2453,21 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       if (!split)
         return emitError(location)
                << "Device Q4 MatMulNBits has no split-K schedule";
+      bool zeroPoints = hasDeviceQ4ZeroPoints(node);
       auto q4 = [&](Value previous, Value destination, int64_t blockCount,
                     int64_t splits, int64_t previousPartials) {
-        dispatch("__vrc_opencl_dispatch_udononnx_matmul_nbits_q4",
-                 ValueRange{buffer(node.inputs[0]), buffer(node.inputs[1]),
-                            buffer(node.inputs[2]), previous, destination,
-                            constant(m), constant(n), constant(k),
-                            constant(blockCount), constant(splits),
-                            constant(previousPartials)});
+        SmallVector<Value> arguments{buffer(node.inputs[0]),
+                                     buffer(node.inputs[1]),
+                                     buffer(node.inputs[2])};
+        if (zeroPoints)
+          arguments.push_back(buffer(node.inputs[3]));
+        arguments.append({previous, destination, constant(m), constant(n),
+                          constant(k), constant(blockCount), constant(splits),
+                          constant(previousPartials)});
+        dispatch(zeroPoints ? "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_"
+                              "zero_points"
+                            : "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4",
+                 arguments);
       };
       // Split-K (see chooseDeviceSplitK): the partial pass writes S planes
       // of m x n partial sums to the operator scratch, and the sum pass
@@ -2736,6 +2743,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   declarations.require("__vrc_opencl_dispatch_udononnx_matmul_nbits_q4",
                        {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32},
                        {i32});
+  declarations.require(
+      "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4_zero_points",
+      {i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32}, {i32});
   declarations.require("__vrc_opencl_dispatch_udonaten_arena_rms_norm_reduce",
                        {i32, i32, i32, i32}, {i32});
   declarations.require("__vrc_opencl_dispatch_udonaten_arena_rms_norm_finalize",

@@ -791,12 +791,18 @@ bool needsLargeBatchedSgemm(const DeviceMatMulShape &shape) {
              deviceBatchedSgemmOutputWords;
 }
 
+bool hasDeviceQ4ZeroPoints(const NodeRecord &node) {
+  return node.inputs.size() > 3 && node.inputs[3] >= 0;
+}
+
 bool isDeviceQ4Node(const GraphRecord &graph, const NodeRecord &node) {
+  // Optional packed uint8 zero points (input 3); no g_idx or bias.
   if (node.operation != "MatMulNBits" ||
       node.provider != "udononnxMatMulNBits" || node.inputs.size() < 3 ||
       node.inputs[0] < 0 || node.inputs[1] < 0 || node.inputs[2] < 0 ||
       llvm::any_of(
-          ArrayRef<int64_t>(node.inputs).drop_front(3),
+          ArrayRef<int64_t>(node.inputs)
+              .drop_front(std::min<size_t>(4, node.inputs.size())),
           [](int64_t input) { return input >= 0; }))
     return false;
   const TensorRecord &activation = graph.tensors[node.inputs[0]];
@@ -818,6 +824,14 @@ bool isDeviceQ4Node(const GraphRecord &graph, const NodeRecord &node) {
     return false;
   int64_t m = activation.type.getNumElements() / k;
   int64_t blocks = (k + 31) / 32;
+  if (hasDeviceQ4ZeroPoints(node)) {
+    // ONNX Runtime packs two 4-bit zero points per byte: [N, ceil(blocks/2)].
+    const TensorRecord &zeroPoints = graph.tensors[node.inputs[3]];
+    if (!zeroPoints.type.getElementType().isInteger(8) ||
+        zeroPoints.staticResourceId < 0 ||
+        zeroPoints.type.getNumElements() != n * ((blocks + 1) / 2))
+      return false;
+  }
   return m >= 1 && m <= UDONCL_Q4_MAX_ROWS && m * n <= q4SurfaceWords &&
          output.type.getNumElements() == m * n &&
          packed.type.getNumElements() == n * blocks * 16 &&

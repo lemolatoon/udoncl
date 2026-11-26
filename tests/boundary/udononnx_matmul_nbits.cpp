@@ -377,6 +377,108 @@ static bool testStackedColumns(int m, int k, std::vector<int> widths,
   return passed;
 }
 
+/* udononnx_matmul_nbits_q4_zero_points: the ONNX Runtime packed uint8 zero
+ * points [N, ceil(blocks / 2)], two per byte, the even block in the low
+ * nibble. Every weight is (q - zero point) * scale. The kernel must
+ *  - be bit identical to udononnx_matmul_nbits_q4 when every zero point is 8,
+ *  - match an independent reference of the same expression and order bit for
+ *    bit, under one split and under split-K, and
+ *  - stay within float rounding of the double product. */
+static bool testZeroPoints(int m, int n, int k, int splits) {
+  Q4Case data = makeQ4Case(m, n, k);
+  int blocks = (k + 31) / 32;
+  int stride = (blocks + 1) / 2;
+  int block_count = (blocks + splits - 1) / splits;
+  splits = (blocks + block_count - 1) / block_count;
+  std::vector<uint8_t> zero_bytes(static_cast<size_t>(n) * stride);
+  for (int column = 0; column < n; ++column)
+    for (int block = 0; block < blocks; ++block) {
+      uint8_t zero = static_cast<uint8_t>((column * 5 + block * 11 + 3) % 16);
+      zero_bytes[column * stride + block / 2] |=
+          static_cast<uint8_t>(zero << ((block % 2) * 4));
+    }
+  auto words_of = [](const std::vector<uint8_t> &bytes) {
+    std::vector<uint> words((bytes.size() + 3) / 4, 0u);
+    std::memcpy(words.data(), bytes.data(), bytes.size());
+    return words;
+  };
+  auto run = [&](const std::vector<uint> &zero_points) {
+    std::vector<float> output(kQ4SurfaceWords, -17.0f);
+    std::vector<float> scratch(kQ4SurfaceWords, 23.0f);
+    auto pass = [&](const float *previous, float *destination, int count,
+                    int planes, int partials) {
+      for (udononnx_matmul_nbits_cpu_gid = 0;
+           udononnx_matmul_nbits_cpu_gid < kQ4SurfaceWords;
+           ++udononnx_matmul_nbits_cpu_gid)
+        udononnx_matmul_nbits_q4_zero_points(
+            data.activation.data(), data.packed.data(), data.scales.data(),
+            zero_points.data(), previous, destination, m, n, k, count, planes,
+            partials);
+    };
+    if (splits == 1) {
+      pass(scratch.data(), output.data(), block_count, 1, 0);
+    } else {
+      pass(output.data(), scratch.data(), block_count, splits, 0);
+      pass(scratch.data(), output.data(), 0, 1, splits);
+    }
+    return std::vector<float>(output.begin(), output.begin() + m * n);
+  };
+  std::vector<float> result = run(words_of(zero_bytes));
+  /* The documented order with the explicit zero points. */
+  std::vector<float> reference(m * n, 0.0f);
+  double error = 0.0;
+  double unit = std::ldexp(1.0, -24);
+  double roundings = 32.0 * block_count + splits + 3.0;
+  double tolerance = roundings * unit / (1.0 - roundings * unit);
+  for (int row = 0; row < m; ++row)
+    for (int column = 0; column < n; ++column) {
+      float total = 0.0f;
+      double exact = 0.0, magnitude = 0.0;
+      for (int split = 0; split < splits; ++split) {
+        float partial = 0.0f;
+        for (int block = split * block_count;
+             block < std::min(blocks, (split + 1) * block_count); ++block) {
+          float scale = data.scales[column * blocks + block];
+          float zero = static_cast<float>(
+              (zero_bytes[column * stride + block / 2] >> ((block % 2) * 4)) &
+              15u);
+          for (int in_block = 0; in_block < 32; ++in_block) {
+            int inner = block * 32 + in_block;
+            if (inner >= k)
+              break;
+            uint packed =
+                data.packed[(column * blocks + block) * 4 + in_block / 8];
+            float q =
+                static_cast<float>((packed >> ((in_block % 8) * 4)) & 15u);
+            partial += ((q - zero) * scale) * data.activation[row * k + inner];
+            double term = (static_cast<double>(q) - zero) * scale *
+                          data.activation[row * k + inner];
+            exact += term;
+            magnitude += std::abs(term);
+          }
+        }
+        total += partial;
+      }
+      reference[row * n + column] = total;
+      error = std::max(error, std::abs(result[row * n + column] - exact) /
+                                  std::max(1.0, magnitude));
+    }
+  int order_mismatches = mismatchesOf(result, reference);
+  /* All zero points 8: the implicit zero point kernel's result. */
+  std::vector<uint8_t> eights(zero_bytes.size(), 0x88);
+  std::vector<float> implicit;
+  runSchedule(data, block_count, splits, implicit);
+  int implicit_mismatches = mismatchesOf(run(words_of(eights)), implicit);
+  bool passed =
+      order_mismatches == 0 && implicit_mismatches == 0 && error <= tolerance;
+  std::cout << "matmul_nbits_q4_zero_points m=" << m << " n=" << n << " k=" << k
+            << " splits=" << splits << " order_mismatches=" << order_mismatches
+            << " implicit_mismatches=" << implicit_mismatches
+            << " relative_error=" << error << "/tolerance=" << tolerance
+            << (passed ? " passed" : " FAILED") << '\n';
+  return passed;
+}
+
 int main() {
   float host_error = testHostManagedKernel();
   bool stacked_passed = testStackedColumns(1, 2048, {64, 8, 8}, 1);
@@ -395,5 +497,13 @@ int main() {
                            {1, 65536, 96}, {2, 65536, 32}};
   for (const auto &shape : shapes)
     q4_passed = testDeviceQ4Kernel(shape[0], shape[1], shape[2]) && q4_passed;
+  /* An odd block count leaves the last zero point byte half used; the
+   * LFM2 lm_head (N = 65536, K = 2048) runs one split. */
+  const int zero_point_shapes[][4] = {{1, 7, 96, 1},     {2, 9, 145, 2},
+                                      {3, 5, 2048, 1},   {1, 33, 2048, 7},
+                                      {1, 65536, 64, 1}, {1, 4, 8192, 1}};
+  for (const auto &shape : zero_point_shapes)
+    q4_passed =
+        testZeroPoints(shape[0], shape[1], shape[2], shape[3]) && q4_passed;
   return host_error < 0.0001f && q4_passed && stacked_passed ? 0 : 1;
 }

@@ -299,6 +299,8 @@ def static_tensor_words(module_text: str) -> dict:
                 raw = struct.pack(f"<{count}q", *values)
             elif data_type == "int32":
                 raw = struct.pack(f"<{count}i", *values)
+            elif data_type == "int8":
+                raw = bytes(value & 0xFF for value in values)
             elif data_type == "bool":
                 raw = struct.pack(f"<{count}f", *[float(value) for value in values])
             else:

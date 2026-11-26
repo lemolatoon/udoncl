@@ -151,4 +151,46 @@ assert (
     "buffer index bounds are not proven within the declared extent for "
     "argument 2" in rejected.stderr
 ), rejected.stderr
-print("matmul_nbits_q4_bundle=" + " ".join(accepted) + " short_scales=rejected")
+
+# udononnx_matmul_nbits_q4_zero_points reads the packed uint8 zero points as
+# input 3 (four bytes to a word) and shifts every later argument by one. The
+# LFM2 lm_head (N = 65536, K = 2048) and an odd block count are accepted with
+# one more Load per block (the zero point of the full and of the tail block);
+# a zero point texture one word short is rejected.
+def zero_point_config(m, n, k, input_words):
+    kernel_config = config(m, n, k, input_words)
+    kernel_config["kernel"] = "udononnx_matmul_nbits_q4_zero_points"
+    kernel_config["kernel_id"] = 250
+    kernel_config["argument_kinds"] = ["buffer"] * 6 + ["i32"] * 6
+    for bound in kernel_config["argument_bounds"]:
+        bound["index"] += 1
+    return kernel_config
+
+
+def zero_point_capacities(m, n, k):
+    blocks = (k + 31) // 32
+    words = capacities(m, n, k)
+    return words[:3] + [(n * ((blocks + 1) // 2) + 3) // 4] + words[3:]
+
+
+for name, (m, n, k) in {"zero-points-lm-head": (1, 65536, 2048), "zero-points-k145": (2, 37, 145)}.items():
+    bundle, _ = lower(name, zero_point_config(m, n, k, zero_point_capacities(m, n, k)))
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    kernel = manifest["device"]["kernels"][0]
+    assert kernel["name"] == "udononnx_matmul_nbits_q4_zero_points"
+    assert len(kernel["args"]) == 12
+    assert [argument["access"] for argument in kernel["args"][:6]] == ["read"] * 5 + ["write"]
+    hlsl = (bundle / "kernels/kernel_250.hlsl").read_text(encoding="utf-8")
+    loads = len(re.findall(r"\.Load\(", hlsl))
+    assert (hlsl.count("[loop]"), hlsl.count("[unroll]")) == (3, 2)
+    assert loads == 43, loads
+    accepted.append(f"{name}:loads={loads}")
+short = zero_point_capacities(1, 64, 2048)
+short[3] -= 1
+_, rejected = lower("short-zero-points", zero_point_config(1, 64, 2048, short), False)
+assert rejected.returncode != 0, rejected.stdout
+assert (
+    "buffer index bounds are not proven within the declared extent for "
+    "argument 3" in rejected.stderr
+), rejected.stderr
+print("matmul_nbits_q4_bundle=" + " ".join(accepted) + " short_scales=rejected short_zero_points=rejected")

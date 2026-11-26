@@ -199,6 +199,14 @@ public:
                                  asInt(a[5]), asInt(a[6]), asInt(a[7]),
                                  asInt(a[8]), asInt(a[9]), asInt(a[10]));
       });
+    } else if (name == "udononnx_matmul_nbits_q4_zero_points") {
+      expect(12);
+      forEachWord(a[5], udononnx_matmul_nbits_cpu_gid, [&] {
+        udononnx_matmul_nbits_q4_zero_points(
+            floats(a[0]), unsignedWords(a[1]), floats(a[2]),
+            unsignedWords(a[3]), floats(a[4]), floats(a[5]), asInt(a[6]),
+            asInt(a[7]), asInt(a[8]), asInt(a[9]), asInt(a[10]), asInt(a[11]));
+      });
     } else if (name == "udonaten_arena_rms_norm_reduce") {
       expect(4);
       forEachWord2D(a[1], udonaten_arena_rms_cpu_gid_x,
