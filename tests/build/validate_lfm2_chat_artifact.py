@@ -1,0 +1,189 @@
+"""Unit tests of scripts/validate_lfm2_chat_artifact.py on synthetic
+manifests of the examples/lfm2-chat artifact."""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(sys.argv[1]).resolve()
+SPEC = importlib.util.spec_from_file_location(
+    "validate_lfm2_chat_artifact",
+    ROOT / "scripts/validate_lfm2_chat_artifact.py",
+)
+VALIDATOR = importlib.util.module_from_spec(SPEC)
+assert SPEC.loader is not None
+SPEC.loader.exec_module(VALIDATOR)
+
+CAPACITY = 32768
+ATTENTION_LAYERS = (2, 5, 8, 10, 12, 14)
+
+
+def tensor(index, name, data_type, dimensions, logical_bytes, bounds=None):
+    entry = {
+        "index": index, "name": name, "data_type": data_type,
+        "dimensions": dimensions, "logical_bytes": logical_bytes,
+        "capacity_bytes": logical_bytes,
+    }
+    if bounds is not None:
+        entry["dimension_bounds"] = bounds
+        entry["dimension_names"] = [
+            "past_sequence_length" if bound else "" for bound in bounds
+        ]
+    return entry
+
+
+def manifest(capacity=CAPACITY):
+    inputs = [
+        tensor(0, "input_ids", "int64", [1, 1], 8),
+        tensor(1, "attention_mask", "int64", [1, -1], 8 * capacity, [0, capacity]),
+        tensor(2, "position_ids", "int64", [1, 1], 8),
+    ]
+    outputs = [tensor(0, "logits", "float32", [1, 1, 65536], 262144)]
+    outputs[0]["capacity_bytes"] = 524288
+    concats = []
+    for layer in range(16):
+        if layer in ATTENTION_LAYERS:
+            for kind in ("key", "value"):
+                concats.append({"input": len(inputs), "output": len(outputs), "axis": 2})
+                inputs.append(tensor(
+                    len(inputs), f"past_key_values.{layer}.{kind}", "float32",
+                    [1, 8, -1, 64], 32 * (capacity - 1) * 64, [0, 0, capacity - 1, 0]))
+                outputs.append(tensor(
+                    len(outputs), f"present.{layer}.{kind}", "float32",
+                    [1, 8, -1, 64], 32 * capacity * 64, [0, 0, capacity, 0]))
+        else:
+            inputs.append(tensor(len(inputs), f"past_conv.{layer}", "float32",
+                                 [1, 2048, 3], 24576))
+            outputs.append(tensor(len(outputs), f"present_conv.{layer}", "float32",
+                                  [1, 2048, 3], 24576))
+    exports = []
+    for public_name, (symbol, kinds, is_async) in VALIDATOR.EXPORTS.items():
+        entry = {
+            "public_name": public_name, "c_symbol": symbol, "async": is_async,
+            "parameters": [{"index": index, "kind": kind}
+                           for index, kind in enumerate(kinds)],
+            "result": {"kind": "i32"},
+        }
+        if public_name in VALIDATOR.ALLOWED_WHILE_BUSY:
+            entry["allowed_while_busy"] = True
+        exports.append(entry)
+    return {
+        "program": {"name": "lfm2_chat",
+                    "binding_class": "UdonclLfm2ChatBinding",
+                    "binding_source": "binding.cs",
+                    "texel_format": "rgba32_float"},
+        "exports": exports,
+        "onnx_binding": {"inputs": inputs, "outputs": outputs, "in_place_concats": concats},
+        "device": {
+            "buffers": [{"name": f"buffer{index}"} for index in range(48)],
+            "kernels": [
+                {"id": 247, "name": "udonaten_argmax_reduce"},
+                {"id": 1024, "name": "lfm2_argmax", "global_size": [1, 1, 1],
+                 "args": [{"kind": "buffer", "required_bytes": 262144},
+                          {"kind": "buffer", "required_bytes": 4}]},
+            ],
+        },
+    }
+
+
+BINDING = "\n".join(
+    f"public int {method}" for method in VALIDATOR.BINDING_METHODS
+) + "\n"
+
+
+class Lfm2ChatArtifactValidatorTests(unittest.TestCase):
+    def validate(self, data, binding=BINDING, capacity=CAPACITY):
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory)
+            (artifact / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+            (artifact / "binding.cs").write_text(binding, encoding="utf-8")
+            return VALIDATOR.validate_artifact(artifact, capacity)
+
+    def rejects(self, mutate, message, binding=BINDING):
+        data = copy.deepcopy(manifest())
+        mutate(data)
+        with self.assertRaisesRegex(ValueError, message):
+            self.validate(data, binding)
+
+    def test_accepts_the_example_artifact(self):
+        summary = self.validate(manifest())
+        self.assertEqual(summary["inputs"], 25)
+        self.assertEqual(summary["outputs"], 23)
+        self.assertEqual(summary["argmax_id"], 1024)
+
+    def test_has_the_tinyllama_chat_exports(self):
+        tinyllama = importlib.util.spec_from_file_location(
+            "validate_tinyllama_chat_artifact",
+            ROOT / "scripts/validate_tinyllama_chat_artifact.py",
+        )
+        module = importlib.util.module_from_spec(tinyllama)
+        tinyllama.loader.exec_module(module)
+        self.assertEqual(VALIDATOR.EXPORTS, module.EXPORTS)
+        self.assertEqual(VALIDATOR.ALLOWED_WHILE_BUSY, module.ALLOWED_WHILE_BUSY)
+        self.assertEqual(VALIDATOR.BINDING_METHODS, module.BINDING_METHODS)
+
+    def test_capacity_is_the_bound_of_the_past(self):
+        self.validate(manifest(512), capacity=512)
+        with self.assertRaisesRegex(ValueError, "attention_mask"):
+            self.validate(manifest(512))
+
+    def test_rejects_another_program(self):
+        self.rejects(lambda data: data["program"].update(name="tinyllama_chat"),
+                     "unexpected program")
+        self.rejects(lambda data: data["program"].update(binding_class="UdonclTinyllamaChatBinding"),
+                     "binding class")
+
+    def test_requires_float_texels(self):
+        self.rejects(lambda data: data["program"].update(texel_format="rgba8_unorm"),
+                     "rgba32_float")
+
+    def test_rejects_an_extra_or_missing_export(self):
+        self.rejects(lambda data: data["exports"].pop(), "unexpected public API")
+
+    def test_only_read_streamed_text_runs_while_busy(self):
+        def busy(data):
+            for item in data["exports"]:
+                item["allowed_while_busy"] = True
+        self.rejects(busy, "invalid busy contract")
+
+    def test_requires_the_layer_layout(self):
+        def swap(data):
+            inputs = data["onnx_binding"]["inputs"]
+            inputs[3]["name"] = "past_key_values.0.key"
+        self.rejects(swap, "past_conv.0")
+
+        def short_conv(data):
+            data["onnx_binding"]["outputs"][1]["dimensions"] = [1, 2048, 2]
+        self.rejects(short_conv, "present_conv.0: invalid dimensions")
+
+    def test_requires_in_place_concat(self):
+        self.rejects(lambda data: data["onnx_binding"].update(in_place_concats=[]),
+                     "in-place Concat")
+
+    def test_rejects_public_buffers(self):
+        self.rejects(lambda data: data["device"]["buffers"][0].update(public_access="read"),
+                     "no public buffers")
+
+    def test_requires_the_user_argmax_kernel(self):
+        self.rejects(lambda data: data["device"]["kernels"].pop(), "lfm2_argmax")
+        self.rejects(lambda data: data["device"]["kernels"][1].update(id=248),
+                     "not a user kernel id")
+        self.rejects(lambda data: data["device"]["kernels"][1].update(global_size=[32, 1, 1]),
+                     "invalid NDRange")
+
+    def test_requires_the_binding_api(self):
+        with self.assertRaisesRegex(ValueError, "TryBeginMessage"):
+            self.validate(manifest(), BINDING.replace("TryBeginMessage", "TryBegin"))
+        with self.assertRaisesRegex(ValueError, "StartRun"):
+            self.validate(manifest(), BINDING + "public int StartRun()\n")
+
+
+if __name__ == "__main__":
+    unittest.main(argv=[sys.argv[0]])
