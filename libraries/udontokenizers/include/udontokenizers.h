@@ -103,11 +103,11 @@ typedef struct udontokenizers_model {
   int32_t merge_hash_multiplier;
   /* One of UDONTOKENIZERS_PRE_TOKENIZER_*. BYTE_LEVEL_SPLIT models have no
    * scalar entries and no normalizer: every character becomes the
-   * byte_token_ids of its UTF-8 bytes. Their split classes are ranges: code
-   * points from split_class_starts[i] (ascending, the first is 0) up to the
-   * next start have class split_class_values[i]. split_fold_scalars
-   * (ascending) lists the code points with UDONTOKENIZERS_SPLIT_FOLD_* bits
-   * split_fold_masks. */
+   * byte_token_ids of its UTF-8 bytes, and token IDs are below 2^30. Their
+   * split classes are ranges: code points from split_class_starts[i]
+   * (ascending, the first is 0) up to the next start have class
+   * split_class_values[i]. split_fold_scalars (ascending) lists the code points
+   * with UDONTOKENIZERS_SPLIT_FOLD_* bits split_fold_masks. */
   int32_t pre_tokenizer;
   const int32_t *split_class_starts;
   const int32_t *split_class_values;
@@ -120,8 +120,9 @@ typedef struct udontokenizers_model {
 /* Encoder workspace: caller-owned int32 words used while one text is encoded.
  * A workspace of UDONTOKENIZERS_ENCODER_WORKSPACE_WORDS(n) words holds a text
  * of at most n pre-merge symbols: one per character with a vocabulary entry,
- * one per UTF-8 byte of a byte-fallback character, one per added token and
- * one per normalizer prefix. A longer text fails with OUTPUT_TOO_SMALL.
+ * one per UTF-8 byte of a byte-fallback character (of every character for a
+ * ByteLevel model), one per added token and one per normalizer prefix. A
+ * longer text fails with OUTPUT_TOO_SMALL.
  *
  * Merging follows the Hugging Face BPE order exactly: a priority queue of
  * adjacent pairs keyed by (merge rank, position) over a doubly linked symbol
@@ -169,6 +170,14 @@ typedef struct udontokenizers_encoder {
   int32_t position_bits;
   int32_t position_mask;
   int32_t status;
+  /* ByteLevel split scanner, between characters of one segment. */
+  int32_t split_state;
+  int32_t split_value;
+  int32_t split_has_newline;
+  int32_t split_run_length;
+  int32_t split_run_start;
+  int32_t split_last;
+  int32_t split_last_is_space;
 } udontokenizers_encoder_t;
 
 udontokenizersStatus_t udontokenizersEncoderBeginRaw(
@@ -198,6 +207,15 @@ udontokenizersStatus_t
 udontokenizersEncoderFinishRaw(const udontokenizers_model_t *model,
                                udontokenizers_encoder_t *encoder,
                                int32_t *workspace, int32_t *output_count);
+
+/* Hugging Face `pre_tokenizer.pre_tokenize_str(text)`: writes the UTF-16
+ * offset of the first code unit of each piece of `input`, in order, and
+ * their number. Added tokens are not split out, as in Hugging Face. A model
+ * without a pre-tokenizer yields one piece for non-empty text. */
+udontokenizersStatus_t
+udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
+                             udon_string_t input, int32_t *piece_offsets,
+                             int32_t capacity, int32_t *piece_count);
 
 /* A chat template compiled at build time into per-role literal prefixes and
  * suffixes around the message content plus a generation prompt. Lengths of
