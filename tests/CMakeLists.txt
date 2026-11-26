@@ -1240,4 +1240,17 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
   set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
+  # The real LFM2.5-1.2B-JP q4 graph, compiled by udoncl_add_onnx_host_library
+  # for a 32768-token conversation, decoding the ORT oracle reply one token
+  # per run natively against ONNX Runtime.
+  add_test(NAME lfm2-real-onnx-native
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_real_onnx.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+      "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}"
+      "${PROJECT_BINARY_DIR}/tests/lfm2-real-onnx")
+  set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400)
 endif()
