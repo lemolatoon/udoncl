@@ -185,7 +185,35 @@ LogicalResult legalizeDivision(RewriterBase &rewriter, Operation *op) {
   return success();
 }
 
+/// Float comparisons. The System.Single comparison externs are C#
+/// comparisons: ==, <, <=, > and >= are false and != is true when an operand
+/// is NaN, so they are oeq, olt, ole, ogt, oge and une; the Udon lowering
+/// also expands uno. The others are composed from them.
+LogicalResult legalizeFloatCompare(RewriterBase &rewriter,
+                                   arith::CmpFOp compare) {
+  Location location = compare.getLoc();
+  Value lhs = compare.getLhs();
+  Value rhs = compare.getRhs();
+  auto make = [&](arith::CmpFPredicate predicate) {
+    return arith::CmpFOp::create(rewriter, location, predicate, lhs, rhs)
+        .getResult();
+  };
+  switch (compare.getPredicate()) {
+  case arith::CmpFPredicate::ONE: {
+    // The ordered inequality is false for NaN.
+    Value less = make(arith::CmpFPredicate::OLT);
+    Value greater = make(arith::CmpFPredicate::OGT);
+    rewriter.replaceOpWithNewOp<arith::OrIOp>(compare, less, greater);
+    return success();
+  }
+  default:
+    return failure();
+  }
+}
+
 bool needsLegalization(Operation *op) {
+  if (auto compare = dyn_cast<arith::CmpFOp>(op))
+    return compare.getPredicate() == arith::CmpFPredicate::ONE;
   if (isa<arith::DivUIOp, arith::RemUIOp>(op))
     return op->getResult(0).getType().isInteger(64);
   if (auto shift = dyn_cast<arith::ShRUIOp>(op))
@@ -216,6 +244,8 @@ void legalizeHostArith(ModuleOp module) {
     rewriter.setInsertionPoint(op);
     if (auto shift = dyn_cast<arith::ShRUIOp>(op))
       (void)legalizeShift(rewriter, shift);
+    else if (auto compare = dyn_cast<arith::CmpFOp>(op))
+      (void)legalizeFloatCompare(rewriter, compare);
     else if (isa<arith::DivUIOp, arith::RemUIOp>(op))
       (void)legalizeDivision(rewriter, op);
     else

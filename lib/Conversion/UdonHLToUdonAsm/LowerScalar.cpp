@@ -494,8 +494,8 @@ static StringRef comparisonExtern(arith::CmpFOp operation) {
   case arith::CmpFPredicate::OEQ:
     name = "Equality";
     break;
+  // C# != is true when an operand is NaN: it is une, not one.
   case arith::CmpFPredicate::UNE:
-  case arith::CmpFPredicate::ONE:
     name = "Inequality";
     break;
   case arith::CmpFPredicate::OLT:
