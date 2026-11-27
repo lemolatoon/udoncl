@@ -1102,8 +1102,9 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   kernels it leaves out the dispatch paths of the UdonCL libraries the Device
   libraries define no kernel of. A kernel's arguments must be its `__global`
   buffers (inputs, then the output) followed by int, uint or float scalars.
-- **Launch binding.** Before the Host C is raised, every
-  `clEnqueueNDRangeKernel` of a user kernel becomes a call of its entry
+- **Launch binding.** Right after the Host C is imported, and before it is
+  raised, `vrc-bind-opencl-user-kernel-launches` turns every
+  `clEnqueueNDRangeKernel` of a user kernel into a call of its entry
   point with the values the last dominating `clSetKernelArg` of each
   argument set, so the static Device resource analysis sees the buffers of
   the launch; a `cl_mem` passed by address must live in a Host global or a
@@ -1116,7 +1117,8 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   pass, so each combination is its own dispatch site with its own material
   (section 7b).
 - **Entry.** The NDRange is the constant global work size every
-  `clEnqueueNDRangeKernel` of the kernel passes; `vrc.device_dispatch` on
+  `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
+  records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on
   the dispatch intrinsic hands it to `LowerOpenCLAOTIntrinsics`, and the
   derived Device kernel entry has the gather profile when the kernel
   reads a buffer (otherwise one invocation) and no further access contract.

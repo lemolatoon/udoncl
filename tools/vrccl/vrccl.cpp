@@ -1716,9 +1716,13 @@ LogicalResult rejectUnlinkedOpenCLHostCalls(const llvm::Module &module) {
   return success();
 }
 
-FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
-                                                      MLIRContext &context,
-                                                      bool linkedRuntime) {
+/// Recovers a Unity Host LLVM module. For a runtime-free Host C it binds the
+/// launches of its OpenCL user kernels (vrc-bind-opencl-user-kernel-launches)
+/// and hands the global work sizes they pass to `launchSizes`.
+FailureOr<OwningOpRef<ModuleOp>>
+recoverUnityHostLLVM(StringRef filename, MLIRContext &context,
+                     bool linkedRuntime,
+                     DictionaryAttr *launchSizes = nullptr) {
   LLVMContext llvmContext;
   SMDiagnostic diagnostic;
   auto inputModule = parseIRFile(filename, diagnostic, llvmContext);
@@ -1739,6 +1743,7 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
   bool hasRuntime =
       inputModule->getFunction("__vrc_opencl_buffer_alloc") != nullptr;
   // The user OpenCL C kernels the Host C launches through the runtime.
+  std::optional<udoncl::OpenCLUserKernelSet> userKernels;
   if (!linkedRuntime && !hasRuntime && !deviceLLVM.empty()) {
     auto deviceModule = parseIRFile(deviceLLVM, diagnostic, llvmContext);
     if (!deviceModule) {
@@ -1747,15 +1752,9 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
     }
     auto kernels =
         udoncl::discoverOpenCLUserKernels(*inputModule, *deviceModule, errs());
-    if (failed(kernels) || failed(udoncl::bindOpenCLUserKernelLaunches(
-                               *inputModule, kernels->kernels, errs())))
+    if (failed(kernels))
       return failure();
-    std::map<std::string, std::string> publicGlobals;
-    for (const udoncl::PublicGlobal &global : annotations->publicGlobals)
-      publicGlobals[global.symbol] = global.elementType;
-    if (failed(udoncl::checkPublicKernelArgumentTypes(
-            *inputModule, kernels->kernels, publicGlobals, errs())))
-      return failure();
+    userKernels = std::move(*kernels);
   }
   if (linkedRuntime && !hasRuntime) {
     errs() << "--host-library-llvm requires the linked OpenCL AOT runtime\n";
@@ -1778,6 +1777,22 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
       return failure();
     }
     function->setAttr("udoncl.export", UnitAttr::get(&context));
+  }
+  if (userKernels) {
+    (*library)->setAttr(
+        "udoncl.opencl_user_kernels",
+        udoncl::describeOpenCLUserKernels(&context, userKernels->kernels,
+                                          annotations->publicGlobals));
+    PassManager binding(&context);
+    binding.addPass(::vrc::createBindOpenCLUserKernelLaunchesPass());
+    if (failed(binding.run(*library)))
+      return failure();
+  }
+  if (auto sizes = (*library)->getAttrOfType<DictionaryAttr>(
+          "udoncl.opencl_user_launch_sizes")) {
+    (*library)->removeAttr("udoncl.opencl_user_launch_sizes");
+    if (launchSizes)
+      *launchSizes = sizes;
   }
   PassManager cleanup(&context);
   cleanup.addPass(createSROA());
@@ -1809,8 +1824,9 @@ recoverLinkedUnityHostLibrary(StringRef filename, MLIRContext &context) {
 }
 
 FailureOr<OwningOpRef<ModuleOp>>
-recoverRuntimeFreeUnityHost(StringRef filename, MLIRContext &context) {
-  return recoverUnityHostLLVM(filename, context, false);
+recoverRuntimeFreeUnityHost(StringRef filename, MLIRContext &context,
+                            DictionaryAttr *launchSizes = nullptr) {
+  return recoverUnityHostLLVM(filename, context, false, launchSizes);
 }
 
 /// Copies each configured kernel's optional `fragment_cost` declaration onto
@@ -2681,9 +2697,12 @@ int main(int argc, char **argv) {
       if (synthesizedDeviceModule && failed(verify(*module)))
         return 1;
     }
+    // The global work sizes the launches of the Host C's user kernels pass.
+    DictionaryAttr userLaunchSizes;
     if (!hostMLIR.empty()) {
       if (!hostLLVM.empty()) {
-        auto program = recoverRuntimeFreeUnityHost(hostLLVM, context);
+        auto program =
+            recoverRuntimeFreeUnityHost(hostLLVM, context, &userLaunchSizes);
         if (failed(program) || failed(linkUnityHostLibrary(*module, **program)))
           return 1;
       }
@@ -2697,8 +2716,8 @@ int main(int argc, char **argv) {
           return 1;
       }
       {
-        auto described =
-            udoncl::describeOpenCLUserDispatches(*module, hostLLVM, errs());
+        auto described = udoncl::describeOpenCLUserDispatches(
+            *module, userLaunchSizes, errs());
         if (failed(described))
           return 1;
         unityUserKernels = std::move(*described);
@@ -2714,7 +2733,8 @@ int main(int argc, char **argv) {
           !configureUnityExports(*module, *unityConfig))
         return 1;
     } else if (!hostLibraryLLVM.empty()) {
-      auto program = recoverRuntimeFreeUnityHost(hostLLVM, context);
+      auto program =
+          recoverRuntimeFreeUnityHost(hostLLVM, context, &userLaunchSizes);
       if (failed(program))
         return 1;
       module = std::move(*program);
@@ -2726,8 +2746,8 @@ int main(int argc, char **argv) {
       if (failed(library) || failed(linkUnityHostLibrary(*module, **library)))
         return 1;
       {
-        auto described =
-            udoncl::describeOpenCLUserDispatches(*module, hostLLVM, errs());
+        auto described = udoncl::describeOpenCLUserDispatches(
+            *module, userLaunchSizes, errs());
         if (failed(described))
           return 1;
         unityUserKernels = std::move(*described);

@@ -4,21 +4,14 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/Constants.h"
-#include "llvm/IR/DataLayout.h"
-#include "llvm/IR/Dominators.h"
-#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Instructions.h"
-#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
-#include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
-#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <optional>
@@ -108,205 +101,6 @@ std::optional<std::string> constantString(const llvm::Value *value) {
   return data->getAsCString().str();
 }
 
-/// The kernel names a cl_kernel value may hold: the constant name of the
-/// clCreateKernel that made it, through loads of the slots and the call
-/// sites of the arguments it was stored to or passed through.
-void kernelNames(const llvm::Value *value, std::set<std::string> &names,
-                 llvm::SmallPtrSetImpl<const llvm::Value *> &visited,
-                 bool &unknown) {
-  value = value->stripPointerCasts();
-  if (!visited.insert(value).second)
-    return;
-  if (auto *call = dyn_cast<llvm::CallBase>(value)) {
-    std::optional<std::string> name =
-        calls(call, "clCreateKernel") && call->arg_size() >= 2
-            ? constantString(call->getArgOperand(1))
-            : std::nullopt;
-    if (name)
-      names.insert(*name);
-    else
-      unknown = true;
-    return;
-  }
-  if (auto *load = dyn_cast<llvm::LoadInst>(value)) {
-    const llvm::Value *slot = load->getPointerOperand()->stripPointerCasts();
-    bool stored = false;
-    for (const llvm::User *user : slot->users())
-      if (auto *store = dyn_cast<llvm::StoreInst>(user))
-        if (store->getPointerOperand()->stripPointerCasts() == slot) {
-          stored = true;
-          kernelNames(store->getValueOperand(), names, visited, unknown);
-        }
-    if (!stored)
-      unknown = true;
-    return;
-  }
-  if (auto *argument = dyn_cast<llvm::Argument>(value)) {
-    const llvm::Function *function = argument->getParent();
-    bool called = false;
-    for (const llvm::User *user : function->users())
-      if (auto *call = dyn_cast<llvm::CallBase>(user))
-        if (calledFunction(call) == function &&
-            argument->getArgNo() < call->arg_size()) {
-          called = true;
-          kernelNames(call->getArgOperand(argument->getArgNo()), names, visited,
-                      unknown);
-        }
-    if (!called)
-      unknown = true;
-    return;
-  }
-  if (auto *phi = dyn_cast<llvm::PHINode>(value)) {
-    for (const llvm::Value *incoming : phi->incoming_values())
-      kernelNames(incoming, names, visited, unknown);
-    return;
-  }
-  if (auto *select = dyn_cast<llvm::SelectInst>(value)) {
-    kernelNames(select->getTrueValue(), names, visited, unknown);
-    kernelNames(select->getFalseValue(), names, visited, unknown);
-    return;
-  }
-  unknown = true;
-}
-
-/// Little-endian bytes of a constant, or nothing for a non-constant.
-bool appendBytes(const llvm::Constant *constant, const llvm::DataLayout &layout,
-                 std::vector<uint8_t> &bytes) {
-  if (auto *integer = dyn_cast<llvm::ConstantInt>(constant)) {
-    uint64_t size = layout.getTypeStoreSize(integer->getType());
-    llvm::APInt value = integer->getValue();
-    for (uint64_t byte = 0; byte < size; ++byte)
-      bytes.push_back(
-          static_cast<uint8_t>(value.extractBitsAsZExtValue(8, byte * 8)));
-    return true;
-  }
-  if (auto *data = dyn_cast<llvm::ConstantDataSequential>(constant)) {
-    for (unsigned index = 0; index < data->getNumElements(); ++index)
-      if (!appendBytes(data->getElementAsConstant(index), layout, bytes))
-        return false;
-    return true;
-  }
-  if (auto *aggregate = dyn_cast<llvm::ConstantAggregate>(constant)) {
-    for (const llvm::Use &operand : aggregate->operands())
-      if (!appendBytes(cast<llvm::Constant>(operand.get()), layout, bytes))
-        return false;
-    return true;
-  }
-  if (isa<llvm::ConstantAggregateZero>(constant)) {
-    bytes.resize(bytes.size() + layout.getTypeStoreSize(constant->getType()),
-                 0);
-    return true;
-  }
-  return false;
-}
-
-/// The constant size_t values at `pointer`: a constant global, or a stack
-/// slot whose bytes are each written once by a constant store or a copy of a
-/// constant global.
-std::optional<std::vector<int64_t>>
-constantSizes(const llvm::Value *pointer, unsigned count,
-              const llvm::DataLayout &layout) {
-  unsigned width = layout.getPointerSize();
-  std::vector<std::optional<uint8_t>> bytes(count * width);
-  auto record = [&](int64_t offset, ArrayRef<uint8_t> values) {
-    for (auto [index, value] : llvm::enumerate(values)) {
-      int64_t at = offset + static_cast<int64_t>(index);
-      if (at < 0 || at >= static_cast<int64_t>(bytes.size()))
-        continue;
-      if (bytes[at] && *bytes[at] != value)
-        return false;
-      bytes[at] = value;
-    }
-    return true;
-  };
-  llvm::APInt base(layout.getIndexSizeInBits(0), 0);
-  const llvm::Value *root =
-      pointer->stripAndAccumulateConstantOffsets(layout, base, true);
-  if (auto *global = dyn_cast<llvm::GlobalVariable>(root)) {
-    std::vector<uint8_t> values;
-    if (!global->isConstant() || !global->hasInitializer() ||
-        !appendBytes(global->getInitializer(), layout, values))
-      return std::nullopt;
-    int64_t offset = base.getSExtValue();
-    for (unsigned index = 0; index < bytes.size(); ++index)
-      if (offset + index < values.size())
-        bytes[index] = values[offset + index];
-  } else if (isa<llvm::AllocaInst>(root)) {
-    std::vector<const llvm::Value *> pointers{root};
-    for (unsigned next = 0; next < pointers.size(); ++next)
-      for (const llvm::User *user : pointers[next]->users()) {
-        if (isa<llvm::GetElementPtrInst>(user)) {
-          if (!llvm::is_contained(pointers, user))
-            pointers.push_back(user);
-          continue;
-        }
-        auto offsetOf =
-            [&](const llvm::Value *address) -> std::optional<int64_t> {
-          llvm::APInt at(layout.getIndexSizeInBits(0), 0);
-          if (address->stripAndAccumulateConstantOffsets(layout, at, true) !=
-              root)
-            return std::nullopt;
-          return at.getSExtValue() - base.getSExtValue();
-        };
-        if (auto *store = dyn_cast<llvm::StoreInst>(user)) {
-          if (store->getPointerOperand() != pointers[next])
-            return std::nullopt;
-          auto *constant = dyn_cast<llvm::Constant>(store->getValueOperand());
-          std::vector<uint8_t> values;
-          std::optional<int64_t> at = offsetOf(store->getPointerOperand());
-          if (!constant || !at || !appendBytes(constant, layout, values) ||
-              !record(*at, values))
-            return std::nullopt;
-          continue;
-        }
-        if (auto *copy = dyn_cast<llvm::MemCpyInst>(user)) {
-          auto *length = dyn_cast<llvm::ConstantInt>(copy->getLength());
-          auto *source = dyn_cast<llvm::GlobalVariable>(
-              copy->getSource()->stripPointerCasts());
-          std::optional<int64_t> at = offsetOf(copy->getDest());
-          std::vector<uint8_t> values;
-          if (copy->getDest() != pointers[next] || !length || !source ||
-              !source->isConstant() || !source->hasInitializer() || !at ||
-              !appendBytes(source->getInitializer(), layout, values))
-            return std::nullopt;
-          values.resize(
-              std::min<size_t>(values.size(), length->getZExtValue()));
-          if (!record(*at, values))
-            return std::nullopt;
-          continue;
-        }
-        if (auto *call = dyn_cast<llvm::CallBase>(user)) {
-          // Reading calls such as clEnqueueNDRangeKernel and lifetime
-          // markers leave the slot unchanged.
-          const llvm::Function *callee = calledFunction(call);
-          if (callee &&
-              (callee->getName() == "clEnqueueNDRangeKernel" ||
-               callee->isIntrinsic()) &&
-              !isa<llvm::MemIntrinsic>(call))
-            continue;
-          return std::nullopt;
-        }
-        if (isa<llvm::LoadInst>(user))
-          continue;
-        return std::nullopt;
-      }
-  } else {
-    return std::nullopt;
-  }
-  std::vector<int64_t> sizes;
-  for (unsigned element = 0; element < count; ++element) {
-    uint64_t value = 0;
-    for (unsigned byte = 0; byte < width; ++byte) {
-      std::optional<uint8_t> part = bytes[element * width + byte];
-      if (!part)
-        return std::nullopt;
-      value |= static_cast<uint64_t>(*part) << (8 * byte);
-    }
-    sizes.push_back(static_cast<int64_t>(value));
-  }
-  return sizes;
-}
-
 struct ParsedDispatch {
   int32_t id;
   unsigned bufferCount;
@@ -340,13 +134,6 @@ std::string bufferElementType(llvm::StringRef baseType) {
   if (baseType == "long" || baseType == "ulong")
     return "int64";
   return "";
-}
-
-/// The C type of a UDONCL_PUBLIC element type.
-llvm::StringRef publicTypeName(llvm::StringRef elementType) {
-  return elementType == "float32" ? "float"
-         : elementType == "int32" ? "int"
-                                  : "long";
 }
 
 std::string enqueueName(const OpenCLUserKernel &kernel) {
@@ -551,180 +338,40 @@ LogicalResult writeOpenCLUserKernelHeaders(const OpenCLUserKernelSet &set,
   return success();
 }
 
-namespace {
-bool sameKernelHandle(const llvm::Value *left, const llvm::Value *right) {
-  left = left->stripPointerCasts();
-  right = right->stripPointerCasts();
-  if (left == right)
-    return true;
-  auto *leftLoad = dyn_cast<llvm::LoadInst>(left);
-  auto *rightLoad = dyn_cast<llvm::LoadInst>(right);
-  return leftLoad && rightLoad &&
-         leftLoad->getPointerOperand()->stripPointerCasts() ==
-             rightLoad->getPointerOperand()->stripPointerCasts();
-}
-} // namespace
-
-LogicalResult bindOpenCLUserKernelLaunches(llvm::Module &host,
-                                           ArrayRef<OpenCLUserKernel> kernels,
-                                           llvm::raw_ostream &diagnostics) {
-  if (kernels.empty())
-    return success();
-  std::set<std::string> userNames;
-  for (const OpenCLUserKernel &kernel : kernels)
-    userNames.insert(kernel.name);
-  SmallVector<llvm::CallInst *> launches;
-  for (llvm::Function &function : host)
-    for (llvm::BasicBlock &block : function)
-      for (llvm::Instruction &instruction : block)
-        if (auto *call = dyn_cast<llvm::CallInst>(&instruction))
-          if (calls(call, "clEnqueueNDRangeKernel") && call->arg_size() == 9)
-            launches.push_back(call);
-  llvm::LLVMContext &context = host.getContext();
-  llvm::Type *i32 = llvm::Type::getInt32Ty(context);
-  llvm::Type *f32 = llvm::Type::getFloatTy(context);
-  llvm::Type *pointer = llvm::PointerType::get(context, 0);
-  std::map<llvm::Function *, std::unique_ptr<llvm::DominatorTree>> dominance;
-  for (llvm::CallInst *launch : launches) {
-    llvm::Function *function = launch->getFunction();
-    std::set<std::string> names;
-    llvm::SmallPtrSet<const llvm::Value *, 16> visited;
-    bool unknown = false;
-    kernelNames(launch->getArgOperand(1), names, visited, unknown);
-    std::set<std::string> user;
-    for (const std::string &name : names)
-      if (userNames.count(name))
-        user.insert(name);
-    if (user.empty() && unknown && userNames.size() == 1 && names.empty())
-      user = userNames;
-    if (user.empty())
-      continue;
-    auto fail = [&](const llvm::Twine &message) {
-      diagnostics << "cannot launch OpenCL kernel " << *user.begin() << " from "
-                  << function->getName() << ": " << message << "\n";
-      return failure();
-    };
-    if (user.size() != 1 || unknown || names.size() != 1)
-      return fail("the clEnqueueNDRangeKernel may launch more than one "
-                  "kernel; create each kernel object with one clCreateKernel "
-                  "of a constant name");
-    const OpenCLUserKernel &kernel =
-        *llvm::find_if(kernels, [&](const OpenCLUserKernel &entry) {
-          return entry.name == *user.begin();
-        });
-    auto *offset = dyn_cast<llvm::Constant>(launch->getArgOperand(3));
-    if (!offset || !offset->isNullValue())
-      return fail("a global work offset is not supported");
-    std::unique_ptr<llvm::DominatorTree> &tree = dominance[function];
-    if (!tree)
-      tree = std::make_unique<llvm::DominatorTree>(*function);
-    unsigned arguments = kernel.bufferCount + kernel.scalarKinds.size();
-    // The clSetKernelArg of every argument that sets the value this launch
-    // passes: the last one of that kernel object dominating the launch.
-    SmallVector<llvm::CallInst *> setters(arguments, nullptr);
-    for (llvm::BasicBlock &block : *function)
-      for (llvm::Instruction &instruction : block) {
-        auto *call = dyn_cast<llvm::CallInst>(&instruction);
-        if (!call || !calls(call, "clSetKernelArg") || call->arg_size() != 4 ||
-            !sameKernelHandle(call->getArgOperand(0), launch->getArgOperand(1)))
-          continue;
-        auto *index = dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
-        if (!index || index->getZExtValue() >= arguments)
-          return fail("clSetKernelArg needs a constant argument index below " +
-                      llvm::Twine(arguments));
-        if (tree->dominates(launch, call))
-          continue;
-        if (!tree->dominates(call, launch))
-          return fail("clSetKernelArg of argument " +
-                      llvm::Twine(index->getZExtValue()) +
-                      " does not dominate the clEnqueueNDRangeKernel");
-        llvm::CallInst *&setter = setters[index->getZExtValue()];
-        if (!setter || tree->dominates(setter, call))
-          setter = call;
-      }
-    SmallVector<llvm::Value *> operands{launch->getArgOperand(0)};
-    SmallVector<llvm::Type *> types{pointer};
-    for (unsigned index = 0; index < arguments; ++index) {
-      llvm::CallInst *setter = setters[index];
-      if (!setter)
-        return fail("argument " + llvm::Twine(index) +
-                    " is not set by a clSetKernelArg in the same function");
-      auto *bytes = dyn_cast<llvm::ConstantInt>(setter->getArgOperand(2));
-      if (!bytes || bytes->getZExtValue() != 4)
-        return fail("clSetKernelArg of argument " + llvm::Twine(index) +
-                    " must pass four bytes");
-      llvm::Type *type =
-          index < kernel.bufferCount
-              ? pointer
-              : (kernel.scalarKinds[index - kernel.bufferCount] == 'f' ? f32
-                                                                       : i32);
-      // clSetKernelArg copies the value when it is called.
-      llvm::IRBuilder<> builder(setter->getNextNode());
-      llvm::LoadInst *value =
-          builder.CreateLoad(type, setter->getArgOperand(3));
-      value->setAlignment(llvm::Align(4));
-      operands.push_back(value);
-      types.push_back(type);
-    }
-    for (unsigned index = 6; index < 9; ++index) {
-      operands.push_back(launch->getArgOperand(index));
-      types.push_back(launch->getArgOperand(index)->getType());
-    }
-    llvm::FunctionCallee entry = host.getOrInsertFunction(
-        enqueueName(kernel), llvm::FunctionType::get(i32, types, false));
-    llvm::IRBuilder<> builder(launch);
-    llvm::CallInst *bound = builder.CreateCall(entry, operands);
-    launch->replaceAllUsesWith(bound);
-    launch->eraseFromParent();
-  }
-  return success();
-}
-
-LogicalResult checkPublicKernelArgumentTypes(
-    const llvm::Module &host, ArrayRef<OpenCLUserKernel> kernels,
-    const std::map<std::string, std::string> &publicGlobals,
-    llvm::raw_ostream &diagnostics) {
-  if (publicGlobals.empty())
-    return success();
+DictionaryAttr describeOpenCLUserKernels(MLIRContext *context,
+                                         ArrayRef<OpenCLUserKernel> kernels,
+                                         ArrayRef<PublicGlobal> publicGlobals) {
+  Builder builder(context);
+  SmallVector<Attribute> entries, publics;
   for (const OpenCLUserKernel &kernel : kernels) {
-    const llvm::Function *entry = host.getFunction(enqueueName(kernel));
-    if (!entry)
-      continue;
-    for (const llvm::User *user : entry->users()) {
-      auto *call = dyn_cast<llvm::CallBase>(user);
-      if (!call || calledFunction(call) != entry)
-        continue;
-      // The buffer operands follow the queue; each loads the handle at the
-      // address its clSetKernelArg passed.
-      for (unsigned index = 0;
-           index < kernel.bufferCount && index + 1 < call->arg_size() &&
-           index < kernel.bufferElementTypes.size();
-           ++index) {
-        auto *load = dyn_cast<llvm::LoadInst>(call->getArgOperand(index + 1));
-        auto *global = load
-                           ? dyn_cast<llvm::GlobalVariable>(
-                                 load->getPointerOperand()->stripPointerCasts())
-                           : nullptr;
-        auto found = global ? publicGlobals.find(global->getName().str())
-                            : publicGlobals.end();
-        const std::string &expected = kernel.bufferElementTypes[index];
-        if (found == publicGlobals.end() || expected.empty() ||
-            found->second == expected)
-          continue;
-        diagnostics << "UDONCL_PUBLIC(" << publicTypeName(found->second)
-                    << ") variable " << found->first
-                    << " is passed to argument " << index
-                    << " of OpenCL kernel " << kernel.name << ", a "
-                    << publicTypeName(expected) << " buffer\n";
-        return failure();
-      }
-    }
+    SmallVector<Attribute> types;
+    for (const std::string &type : kernel.bufferElementTypes)
+      types.push_back(builder.getStringAttr(type));
+    entries.push_back(builder.getDictionaryAttr({
+        builder.getNamedAttr("buffer_count",
+                             builder.getI32IntegerAttr(kernel.bufferCount)),
+        builder.getNamedAttr("buffer_element_types",
+                             builder.getArrayAttr(types)),
+        builder.getNamedAttr("id", builder.getI32IntegerAttr(kernel.id)),
+        builder.getNamedAttr("name", builder.getStringAttr(kernel.name)),
+        builder.getNamedAttr("scalar_kinds",
+                             builder.getStringAttr(kernel.scalarKinds)),
+    }));
   }
-  return success();
+  for (const PublicGlobal &global : publicGlobals)
+    publics.push_back(builder.getDictionaryAttr({
+        builder.getNamedAttr("element_type",
+                             builder.getStringAttr(global.elementType)),
+        builder.getNamedAttr("symbol", builder.getStringAttr(global.symbol)),
+    }));
+  return builder.getDictionaryAttr({
+      builder.getNamedAttr("kernels", builder.getArrayAttr(entries)),
+      builder.getNamedAttr("public_globals", builder.getArrayAttr(publics)),
+  });
 }
 
 FailureOr<std::map<int64_t, std::string>>
-describeOpenCLUserDispatches(ModuleOp host, llvm::StringRef hostLLVMPath,
+describeOpenCLUserDispatches(ModuleOp host, DictionaryAttr launchSizes,
                              llvm::raw_ostream &diagnostics) {
   std::map<int64_t, std::string> names;
   SmallVector<std::pair<func::FuncOp, ParsedDispatch>> declarations;
@@ -735,77 +382,33 @@ describeOpenCLUserDispatches(ModuleOp host, llvm::StringRef hostLLVMPath,
   if (declarations.empty())
     return names;
 
-  // The global work size of every clEnqueueNDRangeKernel of the Host C, by
-  // kernel; a site that cannot be proven records why.
+  // The global work size every clEnqueueNDRangeKernel of the Host C passes,
+  // by kernel, and why a kernel's size cannot be proven.
   std::map<std::string, std::vector<int64_t>> globalSizes;
   std::map<std::string, std::string> unresolved;
   std::string unresolvedKernel;
-  llvm::LLVMContext llvmContext;
-  llvm::SMDiagnostic error;
-  std::unique_ptr<llvm::Module> module =
-      hostLLVMPath.empty()
-          ? nullptr
-          : llvm::parseIRFile(hostLLVMPath, error, llvmContext);
-  if (!hostLLVMPath.empty() && !module) {
-    error.print("udonclc", diagnostics);
-    return failure();
+  if (launchSizes) {
+    auto sizes = launchSizes.getAs<DictionaryAttr>("global_sizes");
+    auto reasons = launchSizes.getAs<DictionaryAttr>("unresolved");
+    if (!sizes || !reasons) {
+      diagnostics << "invalid OpenCL user kernel launch sizes\n";
+      return failure();
+    }
+    for (NamedAttribute entry : sizes) {
+      auto extents = dyn_cast<DenseI64ArrayAttr>(entry.getValue());
+      if (!extents) {
+        diagnostics << "invalid OpenCL user kernel launch sizes\n";
+        return failure();
+      }
+      globalSizes[entry.getName().str()] = std::vector<int64_t>(
+          extents.asArrayRef().begin(), extents.asArrayRef().end());
+    }
+    for (NamedAttribute entry : reasons)
+      if (auto reason = dyn_cast<StringAttr>(entry.getValue()))
+        unresolved[entry.getName().str()] = reason.str();
+    if (auto function = launchSizes.getAs<StringAttr>("unresolved_function"))
+      unresolvedKernel = function.str();
   }
-  std::set<std::string> userNames;
-  for (auto &[function, parsed] : declarations)
-    userNames.insert(parsed.kernel);
-  if (module)
-    for (const llvm::Function &function : *module)
-      for (const llvm::BasicBlock &block : function)
-        for (const llvm::Instruction &instruction : block) {
-          auto *call = dyn_cast<llvm::CallBase>(&instruction);
-          if (!call || !calls(call, "clEnqueueNDRangeKernel") ||
-              call->arg_size() < 6)
-            continue;
-          std::set<std::string> kernels;
-          llvm::SmallPtrSet<const llvm::Value *, 16> visited;
-          bool unknown = false;
-          kernelNames(call->getArgOperand(1), kernels, visited, unknown);
-          // As in bindOpenCLUserKernelLaunches: a launch of named library
-          // kernels only is no user launch, even when its kernel slot may
-          // also hold an unknown value (a library that clears it with 0).
-          if (!kernels.empty() &&
-              llvm::none_of(kernels, [&](const std::string &name) {
-                return userNames.count(name);
-              }))
-            continue;
-          for (auto it = kernels.begin(); it != kernels.end();)
-            it = userNames.count(*it) ? std::next(it) : kernels.erase(it);
-          if (kernels.empty() && unknown && userNames.size() == 1)
-            kernels = userNames;
-          else if (unknown || kernels.size() != 1) {
-            if (!kernels.empty() || unknown)
-              unresolvedKernel = function.getName().str();
-            continue;
-          }
-          const std::string &kernel = *kernels.begin();
-          auto *dimensions =
-              dyn_cast<llvm::ConstantInt>(call->getArgOperand(2));
-          std::optional<std::vector<int64_t>> sizes =
-              dimensions && dimensions->getZExtValue() >= 1 &&
-                      dimensions->getZExtValue() <= 3
-                  ? constantSizes(call->getArgOperand(4),
-                                  dimensions->getZExtValue(),
-                                  module->getDataLayout())
-                  : std::nullopt;
-          if (!sizes) {
-            unresolved[kernel] =
-                "the clEnqueueNDRangeKernel in " + function.getName().str() +
-                " passes a work dimension or global work size that is not a "
-                "compile-time constant";
-            continue;
-          }
-          sizes->resize(3, 1);
-          auto [found, inserted] = globalSizes.insert({kernel, *sizes});
-          if (!inserted && found->second != *sizes)
-            unresolved[kernel] =
-                "its clEnqueueNDRangeKernel calls pass different global work "
-                "sizes";
-        }
 
   Builder builder(host.getContext());
   for (auto &[function, parsed] : declarations) {
