@@ -2,6 +2,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 
 using namespace mlir;
@@ -86,7 +87,48 @@ LogicalResult legalizeCast(RewriterBase &rewriter, Operation *op) {
   return success();
 }
 
+/// The logical right shift of an i64. Udon has only the arithmetic shift of
+/// SystemInt64, which fills with the sign bit; a mask clears its copies.
+Value logicalShiftRight(OpBuilder &builder, Location location, Value value,
+                        Value amount) {
+  Type type = value.getType();
+  llvm::APInt constantAmount;
+  if (matchPattern(amount, m_ConstantInt(&constantAmount)) &&
+      constantAmount.ult(64)) {
+    unsigned bits = static_cast<unsigned>(constantAmount.getZExtValue());
+    if (!bits)
+      return value;
+    Value mask = arith::ConstantOp::create(
+        builder, location, type,
+        builder.getIntegerAttr(type,
+                               llvm::APInt::getLowBitsSet(64, 64 - bits)));
+    Value shifted = arith::ShRSIOp::create(builder, location, value, amount);
+    return arith::AndIOp::create(builder, location, shifted, mask);
+  }
+  // The sign bit shifted arithmetically by the amount covers the copies of
+  // the sign bit and one more bit; shifting it left by one drops that bit,
+  // also for a zero amount.
+  Value sign = arith::ConstantOp::create(
+      builder, location, type,
+      builder.getIntegerAttr(type, llvm::APInt::getSignMask(64)));
+  Value one = constant(builder, location, type, 1);
+  Value ones = constant(builder, location, type, -1);
+  Value shifted = arith::ShRSIOp::create(builder, location, value, amount);
+  Value copies = arith::ShRSIOp::create(builder, location, sign, amount);
+  Value high = arith::ShLIOp::create(builder, location, copies, one);
+  Value mask = arith::XOrIOp::create(builder, location, high, ones);
+  return arith::AndIOp::create(builder, location, shifted, mask);
+}
+
+LogicalResult legalizeShift(RewriterBase &rewriter, arith::ShRUIOp shift) {
+  rewriter.replaceOp(shift, logicalShiftRight(rewriter, shift.getLoc(),
+                                              shift.getLhs(), shift.getRhs()));
+  return success();
+}
+
 bool needsLegalization(Operation *op) {
+  if (auto shift = dyn_cast<arith::ShRUIOp>(op))
+    return shift.getType().isInteger(64);
   if (isa<arith::ExtUIOp, arith::ExtSIOp>(op)) {
     Type source = op->getOperand(0).getType();
     Type target = op->getResult(0).getType();
@@ -111,7 +153,10 @@ void legalizeHostArith(ModuleOp module) {
   IRRewriter rewriter(module.getContext());
   for (Operation *op : candidates) {
     rewriter.setInsertionPoint(op);
-    (void)legalizeCast(rewriter, op);
+    if (auto shift = dyn_cast<arith::ShRUIOp>(op))
+      (void)legalizeShift(rewriter, shift);
+    else
+      (void)legalizeCast(rewriter, op);
   }
 }
 } // namespace vrc
