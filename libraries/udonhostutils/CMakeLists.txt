@@ -30,6 +30,7 @@ endforeach()
 
 file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
      "${PROJECT_SOURCE_DIR}/include/udoncl/*.h")
 set(_objects)
 foreach(_source IN LISTS UDONHOSTUTILS_SOURCES)

@@ -15,6 +15,8 @@
 //   i64 only ("unsigned Udon comparison supports only i32/i64").
 #include <udonhost/utf.h>
 
+#include "utf_private.h"
+
 // The byte s[index], 0 to 255.
 static int32_t byte_at(const char *s, int32_t index) {
   return (uint8_t)s[index];
@@ -32,7 +34,8 @@ static int32_t is_scalar_value(int32_t code_point) {
 // Decodes the UTF-8 sequence at s[0, length), length > 0. Returns the bytes
 // it consumed and stores the code point, or -1 for an invalid sequence, whose
 // maximal subpart was consumed.
-static int32_t decode_utf8(const char *s, int32_t length, int32_t *code_point) {
+int32_t __udonhost_decode_utf8(const char *s, int32_t length,
+                               int32_t *code_point) {
   int32_t lead = byte_at(s, 0);
   if (lead < 0x80) {
     *code_point = lead;
@@ -101,7 +104,7 @@ static int32_t decode_utf16(const uint16_t *s, int32_t length,
 }
 
 // The UTF-8 bytes of a scalar value.
-static int32_t utf8_bytes(int32_t code_point) {
+int32_t __udonhost_utf8_bytes(int32_t code_point) {
   return code_point < 0x80      ? 1
          : code_point < 0x800   ? 2
          : code_point < 0x10000 ? 3
@@ -109,7 +112,7 @@ static int32_t utf8_bytes(int32_t code_point) {
 }
 
 // Writes the `bytes` UTF-8 bytes of a scalar value.
-static void encode_utf8(int32_t code_point, char *s, int32_t bytes) {
+void __udonhost_encode_utf8(int32_t code_point, char *s, int32_t bytes) {
   if (bytes == 1) {
     s[0] = (char)code_point;
   } else if (bytes == 2) {
@@ -142,7 +145,7 @@ int32_t udonUtf8Decode(const char *s, int32_t length, int32_t *code_point) {
   if (length <= 0)
     return 0;
   int32_t decoded;
-  int32_t consumed = decode_utf8(s, length, &decoded);
+  int32_t consumed = __udonhost_decode_utf8(s, length, &decoded);
   if (decoded < 0) {
     *code_point = UDON_REPLACEMENT_CHARACTER;
     return -consumed;
@@ -154,12 +157,12 @@ int32_t udonUtf8Decode(const char *s, int32_t length, int32_t *code_point) {
 int32_t udonUtf8Encode(int32_t code_point, char *s, int32_t capacity) {
   if (!is_scalar_value(code_point)) {
     if (capacity >= 3)
-      encode_utf8(UDON_REPLACEMENT_CHARACTER, s, 3);
+      __udonhost_encode_utf8(UDON_REPLACEMENT_CHARACTER, s, 3);
     return -3;
   }
-  int32_t bytes = utf8_bytes(code_point);
+  int32_t bytes = __udonhost_utf8_bytes(code_point);
   if (capacity >= bytes)
-    encode_utf8(code_point, s, bytes);
+    __udonhost_encode_utf8(code_point, s, bytes);
   return bytes;
 }
 
@@ -190,7 +193,7 @@ int32_t udonUtf16Encode(int32_t code_point, uint16_t *s, int32_t capacity) {
 }
 
 // The length of a source whose length is negative: up to its first 0 unit.
-static int32_t utf8_length(const char *s, int32_t length) {
+int32_t __udonhost_utf8_length(const char *s, int32_t length) {
   if (length >= 0)
     return length;
   length = 0;
@@ -210,14 +213,15 @@ static int32_t utf16_length(const uint16_t *s, int32_t length) {
 
 int32_t udonUtf8ToUtf16(uint16_t *destination, int32_t capacity,
                         const char *source, int32_t length) {
-  length = utf8_length(source, length);
+  length = __udonhost_utf8_length(source, length);
   // Units are written up to `limit`, which leaves room for the terminator,
   // until the first code point that does not fit.
   int32_t limit = capacity > 0 ? capacity - 1 : 0;
   int32_t written = 0, required = 0, full = 0, position = 0;
   while (position < length) {
     int32_t code_point;
-    position += decode_utf8(source + position, length - position, &code_point);
+    position += __udonhost_decode_utf8(source + position, length - position,
+                                       &code_point);
     if (code_point < 0)
       code_point = UDON_REPLACEMENT_CHARACTER;
     int32_t units = code_point < 0x10000 ? 1 : 2;
@@ -244,9 +248,9 @@ int32_t udonUtf16ToUtf8(char *destination, int32_t capacity,
     position += decode_utf16(source + position, length - position, &code_point);
     if (code_point < 0)
       code_point = UDON_REPLACEMENT_CHARACTER;
-    int32_t bytes = utf8_bytes(code_point);
+    int32_t bytes = __udonhost_utf8_bytes(code_point);
     if (!full && bytes <= limit - written) {
-      encode_utf8(code_point, destination + written, bytes);
+      __udonhost_encode_utf8(code_point, destination + written, bytes);
       written += bytes;
     } else {
       full = 1;
@@ -259,11 +263,12 @@ int32_t udonUtf16ToUtf8(char *destination, int32_t capacity,
 }
 
 int32_t udonUtf8CodePointCount(const char *s, int32_t length) {
-  length = utf8_length(s, length);
+  length = __udonhost_utf8_length(s, length);
   int32_t count = 0, position = 0;
   while (position < length) {
     int32_t code_point;
-    position += decode_utf8(s + position, length - position, &code_point);
+    position +=
+        __udonhost_decode_utf8(s + position, length - position, &code_point);
     ++count;
   }
   return count;

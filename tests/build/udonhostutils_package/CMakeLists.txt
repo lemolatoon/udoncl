@@ -12,5 +12,10 @@ udoncl_add_host_library(utf_host "${CMAKE_CURRENT_SOURCE_DIR}/utf_host.c")
 target_link_libraries(utf_host INTERFACE UdonHostUtils::utils)
 udoncl_add_unity_library(utf_unity HOST_LIBRARIES utf_host)
 
+# The bridges to the Udon int[] and string of an export.
+udoncl_add_host_library(array_host "${CMAKE_CURRENT_SOURCE_DIR}/array_host.c")
+target_link_libraries(array_host INTERFACE UdonHostUtils::utils)
+udoncl_add_unity_library(array_unity HOST_LIBRARIES array_host)
+
 udoncl_add_host_library(plain_host "${CMAKE_CURRENT_SOURCE_DIR}/utf_host.c")
 udoncl_add_unity_library(plain_unity HOST_LIBRARIES plain_host)

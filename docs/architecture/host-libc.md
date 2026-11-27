@@ -373,6 +373,30 @@ operation.
     zero-extended `i8` or `i16` load into unsigned `i8`/`i16` comparisons,
     and `LowerScalar` lowers unsigned comparisons of `i32` and `i64` only
     ("unsigned Udon comparison supports only i32/i64").
+- `<udonhost/array.h>` bridges C buffers and the Udon objects of
+  `<udoncl/array.h>` and `<udoncl/string.h>`:
+  - `udonInt32ArrayWrite` and `udonInt32ArrayRead` copy `int32_t` elements
+    from and to `array[offset, offset + count)`, and
+    `udonInt32ArrayWriteBytes` and `udonInt32ArrayReadBytes` copy bytes
+    (elements 0 to 255; the low 8 bits of each element). The range is
+    clamped to the array (nothing for a negative offset or count, or an
+    offset beyond the array) and they return the elements copied.
+  - `udonInt32ArrayWriteUtf16` writes the UTF-16 units of UTF-8 text into
+    the elements from `offset` on, one unit per element, for U# to build a
+    `string` from them. It writes the code points that fit completely, no
+    terminator, and returns the units of the whole text.
+  - `udonStringToUtf16` copies the units of a `udon_string_t` unchanged and
+    `udonStringToUtf8` converts it to UTF-8 (unpaired surrogates become
+    U+FFFD), both `snprintf`-style.
+  - The Udon objects are read and written only through the accessors
+    (`SystemInt32Array.__Get`/`__Set`/`__get_Length`,
+    `SystemString.__get_Length` and `ToCharArray` of one unit), which stay
+    declarations in the link library and are lowered in the linking Host.
+    Helpers that take an Udon object are `always_inline`, so the objects
+    are passed only to the public functions.
+  - `src/utf.c` shares its decoder and encoder with `src/array.c` as
+    external definitions with reserved names (`__udonhost_decode_utf8`,
+    ...), which the Host links with the bridges.
 - TODO: `udonSortInt32` and `udonSortFloat` over `System.Array.Sort` need a
   compiler operation that sorts Host memory through a managed array (a raw
   heap object), which udonclc does not have yet.
@@ -513,9 +537,12 @@ library functions.
   behavior tests (`tests/runtime/udonhostutils_<module>.c`): every UTF-8
   length, the maximum code point, overlong forms, encoded surrogates,
   truncated sequences, unpaired surrogates, empty input and destinations
-  that are too small.
+  that are too small, and the bridges on the native `udon_int32_array_t`
+  and `udon_string_t` structures with clamped offsets and counts.
 - `udonhostutils-cmake-package` installs UdonCL, builds a Unity library
   whose Host links `UdonHostUtils::utils` through the installed package,
   checks its exports and that exactly the called helpers were linked, and
   that a Host library without `UdonHostUtils::utils` does not find
-  `<udonhost/utf.h>`.
+  `<udonhost/utf.h>`. A Host whose exports take an `int[]` and a `string`
+  calls the `SystemInt32Array` and `SystemString` externs through the
+  bridges.

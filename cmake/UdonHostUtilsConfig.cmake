@@ -5,8 +5,10 @@ find_dependency(UdonCL 0.1 CONFIG)
 
 # UdonHostUtils holds the Udon-specific helpers of Host C
 # (docs/architecture/host-libc.md), apart from the C standard library
-# UdonLibC: UTF-8 and UTF-16 conversions (<udonhost/utf.h>). They are built
-# once, with UdonCL, into the Host link library udonhostutils.mlirbc.
+# UdonLibC: UTF-8 and UTF-16 conversions (<udonhost/utf.h>) and bridges
+# between C buffers and the Udon int[] and string (<udonhost/array.h>). They
+# are built once, with UdonCL, into the Host link library
+# udonhostutils.mlirbc.
 # UdonHostUtils::utils carries its headers and the link library. A Host
 # library links it like any CMake library:
 #

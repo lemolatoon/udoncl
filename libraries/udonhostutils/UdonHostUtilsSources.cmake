@@ -5,6 +5,7 @@
 
 # The C sources, relative to libraries/udonhostutils.
 set(UDONHOSTUTILS_SOURCES
+  src/array.c
   src/utf.c)
 
 # The public headers (<udonhost/...>), relative to the repository root.
