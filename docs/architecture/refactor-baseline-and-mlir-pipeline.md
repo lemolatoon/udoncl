@@ -1120,6 +1120,13 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   the entry point for every further combination of buffers its callers
   pass, so each combination is its own dispatch site with its own material
   (section 7b).
+- **Linking.** udonclc recovers the Host C and the linked runtime as
+  separate modules and links them with `vrc-link-host-libraries`: it nests
+  the recovered library in the Host, marked `udoncl.host_library`, and the
+  pass merges it (the runtime-free Host C into an ONNX Host the same way). A
+  library function definition replaces the Host's declaration of it, with
+  the same type, and other library symbols named like a Host symbol are
+  dropped for the Host's.
 - **Entry.** The NDRange is the constant global work size every
   `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
   records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on

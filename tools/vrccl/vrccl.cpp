@@ -2023,42 +2023,16 @@ LogicalResult discoverStaticDeviceResources(ModuleOp module) {
   return verify(module);
 }
 
-LogicalResult linkUnityHostLibrary(ModuleOp destination, ModuleOp library) {
-  for (NamedAttribute attribute : library->getAttrs())
-    if (!destination->hasAttr(attribute.getName()))
-      destination->setAttr(attribute.getName(), attribute.getValue());
-
-  SymbolTable symbols(destination);
-  for (Operation &operation :
-       llvm::make_early_inc_range(library.getBody()->getOperations())) {
-    auto symbol = dyn_cast<SymbolOpInterface>(&operation);
-    if (!symbol) {
-      operation.moveBefore(destination.getBody(), destination.getBody()->end());
-      continue;
-    }
-    Operation *existing = symbols.lookup(symbol.getName());
-    if (existing) {
-      auto existingFunction = dyn_cast<func::FuncOp>(existing);
-      auto libraryFunction = dyn_cast<func::FuncOp>(&operation);
-      if (existingFunction && libraryFunction &&
-          existingFunction.isDeclaration()) {
-        if (existingFunction.getFunctionType() !=
-            libraryFunction.getFunctionType())
-          return existingFunction.emitError(
-                     "Host library definition has a mismatched ABI for ")
-                 << symbol.getName() << ": expected "
-                 << existingFunction.getFunctionType() << ", recovered "
-                 << libraryFunction.getFunctionType();
-        symbols.erase(existingFunction);
-      } else {
-        operation.erase();
-        continue;
-      }
-    }
-    operation.moveBefore(destination.getBody(), destination.getBody()->end());
-    symbols.insert(&operation);
-  }
-  return verify(destination);
+/// Links the recovered Host library `library` into `destination`
+/// (vrc-link-host-libraries).
+LogicalResult linkUnityHostLibrary(ModuleOp destination,
+                                   OwningOpRef<ModuleOp> library) {
+  MLIRContext *context = destination.getContext();
+  (*library)->setAttr("udoncl.host_library", UnitAttr::get(context));
+  destination.getBody()->push_back(library.release());
+  PassManager linking(context);
+  linking.addPass(::vrc::createLinkHostLibrariesPass());
+  return linking.run(destination);
 }
 
 std::string unityLibraryDisplayShader(StringRef program) {
@@ -2703,7 +2677,8 @@ int main(int argc, char **argv) {
       if (!hostLLVM.empty()) {
         auto program =
             recoverRuntimeFreeUnityHost(hostLLVM, context, &userLaunchSizes);
-        if (failed(program) || failed(linkUnityHostLibrary(*module, **program)))
+        if (failed(program) ||
+            failed(linkUnityHostLibrary(*module, std::move(*program))))
           return 1;
       }
       if (!configureUnityExports(*module, *unityConfig,
@@ -2712,7 +2687,8 @@ int main(int argc, char **argv) {
         return 1;
       if (!hostLibraryLLVM.empty()) {
         auto library = recoverLinkedUnityHostLibrary(hostLibraryLLVM, context);
-        if (failed(library) || failed(linkUnityHostLibrary(*module, **library)))
+        if (failed(library) ||
+            failed(linkUnityHostLibrary(*module, std::move(*library))))
           return 1;
       }
       {
@@ -2743,7 +2719,8 @@ int main(int argc, char **argv) {
           failed(discoverStaticDeviceResources(*module)))
         return 1;
       auto library = recoverLinkedUnityHostLibrary(hostLibraryLLVM, context);
-      if (failed(library) || failed(linkUnityHostLibrary(*module, **library)))
+      if (failed(library) ||
+          failed(linkUnityHostLibrary(*module, std::move(*library))))
         return 1;
       {
         auto described = udoncl::describeOpenCLUserDispatches(
