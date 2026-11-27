@@ -34,24 +34,26 @@ imports these artifacts through **Tools → udoncl → Import Artifacts...**.
 The **ONNX MNIST** Package Sample classifies a hand-drawn digit with the
 MNIST binding; the **TinyLlama Chat** and **LFM2 Chat** Package Samples chat
 through the bindings of the user-built chat examples (`examples/tinyllama-chat`
-and `examples/lfm2-chat`).
+and `examples/lfm2-chat`). The **Water MD** Package Sample melts an ice block
+of 4096 water molecules simulated by `examples/water-md` with the players'
+hands, drawing the molecules straight from the binding's Device buffers.
 
 ## Import
 
 Use **Tools → udoncl → Import Artifacts...** and select a compiler output directory containing `manifest.json`, its host `.uasm`, and any referenced generated `.shader` files. The importer checks schema v1, the runtime ABI and target, Worlds SDK version, names, extensions, UTF-8 content, referenced files, and relative paths before writing any assets.
 
 To try the runtime without first building the compiler repository, open
-**Tools → udoncl → Examples**. The menu contains C/OpenCL SAXPY and ONNX
-MNIST. The package contains deterministic archives of both examples. The
+**Tools → udoncl → Examples**. The menu contains C/OpenCL SAXPY, ONNX MNIST
+and Water MD. The package contains deterministic archives of these examples. The
 Editor extracts an archive to a temporary directory, applies the same manifest
 validation and transaction-safe importer, and removes the temporary files
 after import. The imports generate their typed U# binding and finish the
-binding prefab after Unity's script reload. Each packaged import also
-generates a small U# controller, attaches it to the prefab, and binds
-the controller to the typed wrapper. Interact with the placed prefab to run the
-complete upload, asynchronous run and readback without writing raw
-event/slot code. Public buffer semantics generate
-named typed methods such as `TryWriteX` and `StartReadResult`, named after the
+binding prefab after Unity's script reload. The SAXPY and MNIST imports also
+generate a small U# controller, attach it to the prefab, and bind the
+controller to the typed wrapper; Water MD is driven by its Package Sample.
+Interact with the placed SAXPY or MNIST prefab to run the complete upload,
+asynchronous run and readback without writing raw event/slot code. Public
+buffer semantics generate named typed methods such as `TryWriteX` and `StartReadResult`, named after the
 `UDONCL_PUBLIC` C variable (or ONNX tensor) they transfer and documented with
 an XML comment that gives that source, the element type and count, and the
 direction; a `CL_MEM_READ_WRITE` buffer gets both methods. These named
@@ -139,6 +141,17 @@ reports whether it is bound, nested calls return `StatusBusy`, and
 resources. Calling `TryBindProgram` again starts a fresh binding lifetime.
 `TryUnbindProgram` only detaches the binding and runs no Host code, so a Host
 `dispose` export keeps its own name, `TryDispose`.
+An export that launches Device work is a `Start<Export>(…, receiver,
+completionEvent)` method: it returns `StatusSuccess` once the export has
+started, and the binding later sends `completionEvent` to `receiver`, whose
+handler reads `Get<Export>Status()` and `TryGet<Export>Result(out …)`. The
+completion event can run before `Start<Export>` returns: the method pumps
+the Host in the same Udon event, so an export whose Device work fits the
+frame's budget (or needs no readback) completes inside the call. Set any
+"command in flight" state before calling `Start<Export>`, and undo it only
+when the call does not return `StatusSuccess`; state set after the call
+would outlive the completion that should have cleared it. A completion
+handler may start the next export.
 `float[]` and `int[]` parameters are assigned to the raw Udon heap without a
 wrapper-side copy, preserving the shared Udon array object required by Host
 buffer transfers. A library with async exports but no Device buffer gets no

@@ -7,8 +7,8 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 {
     // Compiles every Package Sample to an Udon program against the bindings
     // of the imported example artifacts. Prepare Package Sample Validation
-    // copies the samples into SampleRoot after SAXPY and MNIST are imported;
-    // the TinyLlama Chat and LFM2 Chat samples use the public API of the
+    // copies the samples into SampleRoot after SAXPY, MNIST and Water MD are
+    // imported; the TinyLlama Chat and LFM2 Chat samples use the public API of the
     // bindings of the chat examples (examples/tinyllama-chat and
     // examples/lfm2-chat).
     public sealed class PackageSampleCompilationTests
@@ -32,6 +32,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                 GeneratedRoot + "/generic_onnx_mnist/Bindings",
                 "UdonclGenericOnnxMnistBinding"
             );
+            EnsureCompiled(GeneratedRoot + "/water_md/Bindings", "UdonclWaterMdBinding");
             if (
                 AssetDatabase.LoadAssetAtPath<MonoScript>(
                     SampleRoot + "/UdonclTinyllamaChatBinding.cs"
@@ -49,6 +50,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         [TestCase("MnistClassifier")]
         [TestCase("TinyLlamaChat")]
         [TestCase("Lfm2Chat")]
+        [TestCase("WaterMd")]
         public void PackageSampleCompilesToUdonProgram(string className)
         {
             if (!Enabled())

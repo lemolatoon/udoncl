@@ -44,7 +44,12 @@
 //                               <input buffer ids, comma separated>
 //                               <scalar words in hex, comma separated or ->,
 //                               after a first line "particles <id>"
-//   live                        prints "live objects=<n>"
+//   fail build                  makes the next clBuildProgram fail with
+//                               CL_BUILD_PROGRAM_FAILURE
+//   live                        prints "live objects=<n> stale=<m>": the
+//                               objects not yet released, and the releases
+//                               so far of an object that was not live (a
+//                               handle the Host kept after releasing it)
 // Prints "ok draws=<n>" at the end.
 #define CL_TARGET_OPENCL_VERSION 120
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
@@ -135,6 +140,8 @@ uint32_t nextBuffer = 1;
 std::vector<Launch> launches;
 std::map<std::string, Launch> lastLaunch;
 uint64_t dispatches = 0;
+bool failNextBuild = false;
+uint64_t staleReleases = 0;
 
 template <typename T> bool alive(T *object) {
   return object && live.count(object);
@@ -257,6 +264,10 @@ clBuildProgram(cl_program program, cl_uint, const cl_device_id *, const char *,
                void(CL_CALLBACK *)(cl_program, void *), void *) {
   if (!alive(program))
     return CL_INVALID_PROGRAM;
+  if (failNextBuild) {
+    failNextBuild = false;
+    return CL_BUILD_PROGRAM_FAILURE;
+  }
   program->built = true;
   return CL_SUCCESS;
 }
@@ -435,8 +446,10 @@ CL_API_ENTRY cl_int CL_API_CALL clFinish(cl_command_queue queue) {
 }
 
 CL_API_ENTRY cl_int CL_API_CALL clReleaseMemObject(cl_mem buffer) {
-  if (!alive(buffer))
+  if (!alive(buffer)) {
+    ++staleReleases;
     return CL_INVALID_MEM_OBJECT;
+  }
   live.erase(buffer);
   buffersById.erase(buffer->id);
   delete buffer;
@@ -444,32 +457,40 @@ CL_API_ENTRY cl_int CL_API_CALL clReleaseMemObject(cl_mem buffer) {
 }
 
 CL_API_ENTRY cl_int CL_API_CALL clReleaseKernel(cl_kernel kernel) {
-  if (!alive(kernel))
+  if (!alive(kernel)) {
+    ++staleReleases;
     return CL_INVALID_KERNEL;
+  }
   live.erase(kernel);
   delete kernel;
   return CL_SUCCESS;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL clReleaseProgram(cl_program program) {
-  if (!alive(program))
+  if (!alive(program)) {
+    ++staleReleases;
     return CL_INVALID_PROGRAM;
+  }
   live.erase(program);
   delete program;
   return CL_SUCCESS;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL clReleaseCommandQueue(cl_command_queue queue) {
-  if (!alive(queue))
+  if (!alive(queue)) {
+    ++staleReleases;
     return CL_INVALID_COMMAND_QUEUE;
+  }
   live.erase(queue);
   delete queue;
   return CL_SUCCESS;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL clReleaseContext(cl_context context) {
-  if (!alive(context))
+  if (!alive(context)) {
+    ++staleReleases;
     return CL_INVALID_CONTEXT;
+  }
   live.erase(context);
   delete context;
   return CL_SUCCESS;
@@ -609,6 +630,9 @@ int main(int argc, char **argv) {
       } else if (verb == "premelt" && command.size() == 2 && session) {
         IntArray fraction(readWords(command[1]));
         report(verb, initialize_from_liquid_fraction(&fraction.array), before);
+      } else if (verb == "fail" && command.size() == 2 &&
+                 command[1] == "build") {
+        failNextBuild = true;
       } else if (verb == "dispose" && command.size() == 1) {
         report(verb, dispose(), before);
       } else if (verb == "load" && command.size() == 3 &&
@@ -657,7 +681,8 @@ int main(int argc, char **argv) {
           throw std::runtime_error("cannot write " + command[1]);
         launches.clear();
       } else if (verb == "live" && command.size() == 1) {
-        std::cout << "live objects=" << live.size() << "\n";
+        std::cout << "live objects=" << live.size()
+                  << " stale=" << staleReleases << "\n";
       } else {
         throw std::runtime_error("malformed command");
       }

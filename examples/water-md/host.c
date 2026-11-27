@@ -37,9 +37,11 @@ UDONCL_PROGRAM("water_md");
  * friction (1/fs). */
 #define WATER_DEFAULT_GRAVITY 1e-7f
 #define WATER_DEFAULT_FRICTION 0.01f
-/* Target temperatures are 0.1 K units: 250 K everywhere by default, and at
- * most 1000 K. */
-#define WATER_DEFAULT_TEMPERATURE 2500
+/* Target temperatures are 0.1 K units: 230 K everywhere by default, and at
+ * most 1000 K. The block is about 5 nm across, so its surface premelts and
+ * it melts below the 274.6 K of bulk mW ice: at 250 K its liquid share grows
+ * for hundreds of picoseconds, at 230 K it stays put (water-md-ice-holds). */
+#define WATER_DEFAULT_TEMPERATURE 2300
 #define WATER_MAX_TEMPERATURE 10000
 /* The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)
  * with the cells whose liquid fraction exceeds 500 per mille at 450 K. From
@@ -60,6 +62,10 @@ UDONCL_PROGRAM("water_md");
 /* State A: 8 float words per particle, x, y, z, 0, vx, vy, vz, 0 (A, A/fs).
  * The display reads it; U# may read and write it (CL_MEM_READ_WRITE). */
 UDONCL_PUBLIC(float) cl_mem particles;
+/* The tetrahedral order of every particle at the last measurement: 4 float
+ * words per particle, q, n (its order neighbors), 0, 0. The display may
+ * colour the particles by it. */
+UDONCL_PUBLIC(float) cl_mem order;
 
 static cl_context context;
 static cl_command_queue queue;
@@ -75,17 +81,16 @@ static cl_kernel fraction_kernel;
 /* State B, between the drift and the kick of a step. */
 static cl_mem drifted;
 /* The neighbor list: band counts, candidates, and the mutual list the
- * forces use. */
+ * forces use; and the mutual list of the last measurement. */
 static cl_mem counts;
 static cl_mem candidates;
 static cl_mem neighbors;
+static cl_mem measured_neighbors;
 /* Forces and per-particle energies of the last positions. */
 static cl_mem forces;
 /* The target temperature of every cell, uint 0.1 K units. */
 static cl_mem temperature;
-/* The tetrahedral order of every particle and the liquid fraction of every
- * cell, computed on demand. */
-static cl_mem order;
+/* The liquid fraction of every cell, computed on demand. */
 static cl_mem cell_fraction;
 
 static int initialized;
@@ -122,40 +127,18 @@ static const char kernel_source[] = "device.cl";
 #define ICE_FLOOR 1.0f
 /* Layers of cells the block needs: 7 x 616 sites hold WATER_PARTICLES. */
 #define ICE_LAYERS 7u
-/* The eight sites of a cell by level (four levels by height), the lower-z
- * row of each level first. */
-static const float ice_row0_x[4] = {0.0f, 0.0f, 2.2098906f, 2.2098906f};
-static const float ice_row1_x[4] = {2.2098906f, 2.2098906f, 0.0f, 0.0f};
+/* The eight sites of a cell by row (the lower-z row first) and level (four
+ * levels by height). */
+static const float ice_site_x[2][4] = {
+    {0.0f, 0.0f, 2.2098906f, 2.2098906f},
+    {2.2098906f, 2.2098906f, 0.0f, 0.0f},
+};
 static const float ice_level_y[4] = {0.0f, 2.70655203f, 3.60873628f,
                                      6.31528807f};
-static const float ice_row0_z[4] = {2.55176187f, 2.55176187f, 1.27588093f,
-                                    1.27588093f};
-static const float ice_row1_z[4] = {6.37940454f, 6.37940454f, 5.10352373f,
-                                    5.10352373f};
-
-/* Places the sites of a row of a level along x, while sites remain. */
-#define PLACE_ROW(site_x, site_z)                                              \
-  for (column_x = 0; column_x < ICE_COLUMNS_X; ++column_x)                     \
-    if (index < WATER_PARTICLES) {                                             \
-      unsigned word = index * WATER_STATE_WORDS;                               \
-      float x = site_x[level] + ICE_WIDTH * (float)column_x;                   \
-      float y = ice_level_y[level] + ICE_HEIGHT * (float)layer;                \
-      float z = site_z[level] + ICE_DEPTH * (float)column_z;                   \
-      state[word] = x;                                                         \
-      state[word + 1u] = y;                                                    \
-      state[word + 2u] = z;                                                    \
-      if (x < low_x)                                                           \
-        low_x = x;                                                             \
-      if (x > high_x)                                                          \
-        high_x = x;                                                            \
-      if (y < low_y)                                                           \
-        low_y = y;                                                             \
-      if (z < low_z)                                                           \
-        low_z = z;                                                             \
-      if (z > high_z)                                                          \
-        high_z = z;                                                            \
-      ++index;                                                                 \
-    }
+static const float ice_site_z[2][4] = {
+    {2.55176187f, 2.55176187f, 1.27588093f, 1.27588093f},
+    {6.37940454f, 6.37940454f, 5.10352373f, 5.10352373f},
+};
 
 /* The ice Ih block of ice_ih_block: WATER_PARTICLES sites of an 11 x 7 cell
  * block filled level by level from the floor, row by row (z) and site by
@@ -163,16 +146,35 @@ static const float ice_row1_z[4] = {6.37940454f, 6.37940454f, 5.10352373f,
  * lowest level ICE_FLOOR above the floor, into `state` (8 words per
  * particle). Velocities are zero. */
 static void build_ice_block(float *state) {
-  unsigned index = 0, layer, level, column_z, column_x;
+  unsigned index = 0, layer, level, column_z, row, column_x;
   float low_x = 1e30f, low_y = 1e30f, low_z = 1e30f;
   float high_x = -1e30f, high_z = -1e30f;
   float offset_x, offset_y, offset_z;
   for (layer = 0; layer < ICE_LAYERS; ++layer)
     for (level = 0; level < 4u; ++level)
-      for (column_z = 0; column_z < ICE_COLUMNS_Z; ++column_z) {
-        PLACE_ROW(ice_row0_x, ice_row0_z)
-        PLACE_ROW(ice_row1_x, ice_row1_z)
-      }
+      for (column_z = 0; column_z < ICE_COLUMNS_Z; ++column_z)
+        for (row = 0; row < 2u; ++row)
+          for (column_x = 0; column_x < ICE_COLUMNS_X; ++column_x)
+            if (index < WATER_PARTICLES) {
+              unsigned word = index * WATER_STATE_WORDS;
+              float x = ice_site_x[row][level] + ICE_WIDTH * (float)column_x;
+              float y = ice_level_y[level] + ICE_HEIGHT * (float)layer;
+              float z = ice_site_z[row][level] + ICE_DEPTH * (float)column_z;
+              state[word] = x;
+              state[word + 1u] = y;
+              state[word + 2u] = z;
+              if (x < low_x)
+                low_x = x;
+              if (x > high_x)
+                high_x = x;
+              if (y < low_y)
+                low_y = y;
+              if (z < low_z)
+                low_z = z;
+              if (z > high_z)
+                high_z = z;
+              ++index;
+            }
   offset_x = 0.5f * (WATER_BOX_X - (high_x - low_x)) - low_x;
   offset_y = ICE_FLOOR - low_y;
   offset_z = 0.5f * (WATER_BOX_Z - (high_z - low_z)) - low_z;
@@ -208,9 +210,9 @@ static void build_ice_block(float *state) {
       return status;                                                           \
   } while (0)
 
-/* The neighbor list of state A: band counts, candidates, then the mutual
- * list of the forces. */
-static cl_int rebuild_neighbors(void) {
+/* The neighbor list of state A into `list` (the list of the steps or of a
+ * measurement): band counts, candidates, then the mutual list. */
+static cl_int build_neighbors(cl_mem list) {
   cl_int status;
   SET_ARG(count_kernel, 0, particles);
   SET_ARG(count_kernel, 1, counts);
@@ -220,16 +222,15 @@ static cl_int rebuild_neighbors(void) {
   SET_ARG(build_kernel, 2, candidates);
   LAUNCH_ROWS(build_kernel, 8);
   SET_ARG(mutual_kernel, 0, candidates);
-  SET_ARG(mutual_kernel, 1, neighbors);
+  SET_ARG(mutual_kernel, 1, list);
   LAUNCH_ROWS(mutual_kernel, 8);
   return CL_SUCCESS;
 }
 
-/* The forces of state B. Every force dispatch reads state B: the forces of
- * state A after a kick are those of B, whose positions the kick keeps. */
-static cl_int forces_of_drifted(void) {
+/* The forces of `state` (state A or B) from the neighbor list. */
+static cl_int compute_forces(cl_mem state) {
   cl_int status;
-  SET_ARG(force_kernel, 0, drifted);
+  SET_ARG(force_kernel, 0, state);
   SET_ARG(force_kernel, 1, neighbors);
   SET_ARG(force_kernel, 2, forces);
   LAUNCH_ROWS(force_kernel, 2);
@@ -245,7 +246,7 @@ static cl_int advance(int steps) {
   float dt = WATER_DT;
   for (done = 0; done < steps; ++done) {
     if (step_index != 0u && step_index % WATER_REBUILD_INTERVAL == 0u) {
-      status = rebuild_neighbors();
+      status = build_neighbors(neighbors);
       if (status != CL_SUCCESS)
         return status;
     }
@@ -256,8 +257,9 @@ static cl_int advance(int steps) {
     SET_ARG(drift_kernel, 3, dt);
     SET_ARG(drift_kernel, 4, host_gravity);
     LAUNCH_ROWS(drift_kernel, 4);
-    /* The forces of the drifted positions. */
-    status = forces_of_drifted();
+    /* The forces of the drifted positions; the kick keeps them, so they are
+     * also the forces of state A after it. */
+    status = compute_forces(drifted);
     if (status != CL_SUCCESS)
       return status;
     /* Half kick and the bath, state B -> A. */
@@ -276,9 +278,8 @@ static cl_int advance(int steps) {
   return CL_SUCCESS;
 }
 
-/* Restarts the dynamics from the ice block at rest: uploads it to state A
- * and, for its forces, to state B, then builds its neighbor list and
- * computes its forces. */
+/* Restarts the dynamics from the ice block at rest: uploads it to state A,
+ * then builds its neighbor list and computes its forces. */
 static cl_int start_from_ice(void) {
   cl_int status;
   build_ice_block(initial_state);
@@ -286,29 +287,25 @@ static cl_int start_from_ice(void) {
                                 sizeof(initial_state), initial_state, 0, 0, 0);
   if (status != CL_SUCCESS)
     return status;
-  status = clEnqueueWriteBuffer(queue, drifted, CL_FALSE, 0,
-                                sizeof(initial_state), initial_state, 0, 0, 0);
-  if (status != CL_SUCCESS)
-    return status;
   step_index = 0u;
   measured = 0;
-  status = rebuild_neighbors();
+  status = build_neighbors(neighbors);
   if (status != CL_SUCCESS)
     return status;
-  return forces_of_drifted();
+  return compute_forces(particles);
 }
 
-/* The liquid fraction of state A: a fresh neighbor list, the order of
- * every particle, the fraction of every cell, read back and compacted to
- * one per-mille value per cell. */
+/* The liquid fraction of state A: a fresh neighbor list of its own (the
+ * steps keep theirs), the order of every particle, the fraction of every
+ * cell, read back and compacted to one per-mille value per cell. */
 static cl_int measure_state(void) {
   cl_int status;
   unsigned cell;
-  status = rebuild_neighbors();
+  status = build_neighbors(measured_neighbors);
   if (status != CL_SUCCESS)
     return status;
   SET_ARG(order_kernel, 0, particles);
-  SET_ARG(order_kernel, 1, neighbors);
+  SET_ARG(order_kernel, 1, measured_neighbors);
   SET_ARG(order_kernel, 2, order);
   LAUNCH_ROWS(order_kernel, 2);
   SET_ARG(fraction_kernel, 0, particles);
@@ -352,6 +349,8 @@ static cl_mem create_buffer(cl_mem_flags flags, size_t bytes, cl_int *status) {
   return clCreateBuffer(context, flags, bytes, 0, status);
 }
 
+/* Releases what exists and clears every handle, so a later failed
+ * initialize does not release them again. */
 static void release_objects(void) {
   if (fraction_kernel)
     clReleaseKernel(fraction_kernel);
@@ -379,6 +378,8 @@ static void release_objects(void) {
     clReleaseMemObject(temperature);
   if (forces)
     clReleaseMemObject(forces);
+  if (measured_neighbors)
+    clReleaseMemObject(measured_neighbors);
   if (neighbors)
     clReleaseMemObject(neighbors);
   if (candidates)
@@ -393,9 +394,11 @@ static void release_objects(void) {
     clReleaseCommandQueue(queue);
   if (context)
     clReleaseContext(context);
+  fraction_kernel = order_kernel = kick_kernel = drift_kernel = force_kernel =
+      mutual_kernel = build_kernel = count_kernel = 0;
   program = 0;
-  cell_fraction = order = temperature = forces = neighbors = candidates =
-      counts = drifted = particles = 0;
+  cell_fraction = order = temperature = forces = measured_neighbors =
+      neighbors = candidates = counts = drifted = particles = 0;
   queue = 0;
   context = 0;
 }
@@ -437,6 +440,11 @@ static cl_int create_objects(void) {
   if (status != CL_SUCCESS)
     return status;
   neighbors = create_buffer(
+      CL_MEM_READ_WRITE, WATER_PARTICLES * WATER_NEIGHBORS * sizeof(uint32_t),
+      &status);
+  if (status != CL_SUCCESS)
+    return status;
+  measured_neighbors = create_buffer(
       CL_MEM_READ_WRITE, WATER_PARTICLES * WATER_NEIGHBORS * sizeof(uint32_t),
       &status);
   if (status != CL_SUCCESS)
@@ -495,7 +503,7 @@ static cl_int create_objects(void) {
 
 /* Creates the Device objects, builds the ice block at rest on the floor,
  * builds its neighbor list and computes its forces. The temperature grid
- * starts at 250 K everywhere, gravity and friction at their defaults, and
+ * starts at 230 K everywhere, gravity and friction at their defaults, and
  * `seed` selects the bath's random numbers. The bath then heats the block
  * from rest. */
 UDONCL_EXPORT int initialize(int seed) {
@@ -570,11 +578,12 @@ UDONCL_EXPORT int set_parameters(float gravity, float friction) {
   return CL_SUCCESS;
 }
 
-/* Measures the liquid fraction of every cell of state A: rebuilds its
- * neighbor list (which the next steps then use), computes the tetrahedral
- * order of every molecule and counts per cell the molecules whose order is
- * below 0.8, then reads the counts back from the Device, which takes at
- * least one frame. ReadLiquidFraction copies the result. */
+/* Measures the liquid fraction of every cell of state A: builds its own
+ * neighbor list of A (the steps keep theirs, so a measurement does not
+ * change the dynamics), computes the tetrahedral order of every molecule
+ * and counts per cell the molecules whose order is below 0.8, then reads
+ * the counts back from the Device, which takes at least one frame.
+ * ReadLiquidFraction copies the result. */
 UDONCL_EXPORT int measure_liquid_fraction(void) {
   if (!initialized)
     return CL_INVALID_OPERATION;

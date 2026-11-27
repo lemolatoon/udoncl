@@ -18,6 +18,11 @@ DEFAULT_SAXPY = (
 DEFAULT_MNIST = (
     ROOT / "build/udoncl/tests/cmake-package/onnx-mnist-consumer/udoncl/onnx-mnist/artifact"
 )
+# examples/water-md as the water-md-example-unity-library test builds it.
+DEFAULT_WATER_MD = (
+    ROOT
+    / "build/udoncl/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact"
+)
 # Intermediate MLIR is a compiler diagnostic, not an input of the Unity
 # importer. Packaged examples drop it exactly like OMIT_INTERMEDIATE_IR does:
 # the top-level .mlir files and the program keys that name them.
@@ -76,6 +81,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--saxpy", type=Path, default=DEFAULT_SAXPY)
     parser.add_argument("--mnist", type=Path, default=DEFAULT_MNIST)
+    parser.add_argument("--water-md", type=Path, default=DEFAULT_WATER_MD)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     publish(
@@ -88,6 +94,12 @@ def main() -> None:
         args.mnist,
         PACKAGE_EXAMPLES / "onnx-mnist.zip.bytes",
         "generic_onnx_mnist",
+        args.check,
+    )
+    publish(
+        args.water_md,
+        PACKAGE_EXAMPLES / "water-md.zip.bytes",
+        "water_md",
         args.check,
     )
     print("package_examples=valid" if args.check else "package_examples=updated")

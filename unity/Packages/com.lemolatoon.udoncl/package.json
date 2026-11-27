@@ -36,6 +36,11 @@
       "displayName": "LFM2 Chat",
       "description": "Chat in Japanese with LFM2.5-1.2B-JP through the user-built artifact of examples/lfm2-chat and stream its replies.",
       "path": "Samples~/LFM2 Chat"
+    },
+    {
+      "displayName": "Water MD",
+      "description": "Melt an ice block of 4096 mW water molecules with your hands; the GPU dynamics of examples/water-md, drawn from its Device buffers and synced between players.",
+      "path": "Samples~/Water MD"
     }
   ]
 }

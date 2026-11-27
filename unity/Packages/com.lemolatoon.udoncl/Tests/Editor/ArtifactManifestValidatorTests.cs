@@ -434,6 +434,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 
         [TestCase("saxpy.zip.bytes", "saxpy_demo", "unity-udoncl-library", 1)]
         [TestCase("onnx-mnist.zip.bytes", "generic_onnx_mnist", "unity-udoncl-library", 5)]
+        [TestCase("water-md.zip.bytes", "water_md", "unity-udoncl-library", 8)]
         public void PackagedExampleExtractsAndValidates(
             string archiveName,
             string programName,
