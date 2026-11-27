@@ -1286,6 +1286,37 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-host PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-example-artifact)
+  # Minimal Host C programs of Host lowering bugs (tests/build/host_lowering):
+  # each builds as a Unity library through the package, and the same Host C,
+  # linked natively, runs over an OpenCL API that draws the artifact's kernel
+  # shaders on the native renderer.
+  foreach(case IN ITEMS two_buffers)
+    string(REPLACE "_" "-" name "host-lowering-${case}")
+    add_executable(${name}-runner boundary/host_lowering_runner.cpp
+      "${CMAKE_CURRENT_SOURCE_DIR}/build/host_lowering/${case}.c")
+    target_compile_features(${name}-runner PRIVATE cxx_std_20)
+    set_target_properties(${name}-runner PROPERTIES
+      CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+    target_include_directories(${name}-runner PRIVATE
+      "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
+      "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(${name}-runner PRIVATE VRCNativeOpenCLRuntime)
+    add_test(NAME ${name}
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_lowering.py" ${case}
+        --cmake "${CMAKE_COMMAND}"
+        --generator "${CMAKE_GENERATOR}"
+        --make-program "${CMAKE_MAKE_PROGRAM}"
+        --compiler $<TARGET_FILE:vrccl>
+        --clang "${VRC_TEST_CLANG}"
+        --llvm-link "${VRC_TEST_LLVM_LINK}"
+        --runner $<TARGET_FILE:${name}-runner>
+        --output "${PROJECT_BINARY_DIR}/tests/${name}")
+    set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
+  endforeach()
+  # Not fixed yet: one kernel launched on two static buffers is rejected
+  # ("static dispatch function argument identity is ambiguous").
+  set_tests_properties(host-lowering-two-buffers PROPERTIES WILL_FAIL TRUE)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)

@@ -1,0 +1,182 @@
+"""Build a minimal Host C of tests/build/host_lowering and run it natively.
+
+Each case is one Host lowering bug. The Host compiles as a Unity library
+through the source-tree UdonCL package (udoncl_add_unity_library) to Udon
+Assembly, which must be ready for Unity, and its artifact is checked. The
+same Host C, linked natively into tests/boundary/host_lowering_runner.cpp,
+then runs over an OpenCL API that draws the artifact's kernel shaders on the
+native fragment renderer, and its results are checked.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[2]
+environment = dict(os.environ)
+if sys.platform != "win32":
+    icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+    assert icds, "install mesa-vulkan-drivers and libvulkan-dev"
+    environment["VK_DRIVER_FILES"] = environment["VK_ICD_FILENAMES"] = str(icds[0])
+
+CL_SUCCESS = 0
+WORDS = 32
+
+
+def run(command, **options):
+    result = subprocess.run(
+        [str(value) for value in command], text=True, capture_output=True, env=environment, **options
+    )
+    assert result.returncode == 0, (command, result.stdout[-4000:], result.stderr[-4000:])
+    return result
+
+
+def f32_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def build(args, case):
+    binary = args.output / "build"
+    if binary.exists():
+        shutil.rmtree(binary)
+    binary.mkdir(parents=True)
+    run(
+        [
+            args.cmake, "-S", root / "tests/build/host_lowering", "-B", binary, "-G", args.generator,
+            f"-DCMAKE_MAKE_PROGRAM={args.make_program}", f"-DUdonCL_DIR={root / 'cmake'}",
+            f"-DUDONCLC_EXECUTABLE={Path(args.compiler).resolve()}",
+            f"-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}",
+            f"-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}",
+        ],
+        timeout=600,
+    )
+    target = "host-lowering-" + case.replace("_", "-")
+    run([args.cmake, "--build", binary, "--target", target], timeout=1800)
+    artifact = binary / "udoncl" / target / "artifact"
+    manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ready_for_unity"] is True
+    assert (artifact / "host.uasm").is_file()
+    exports = {export["public_name"] for export in manifest["exports"]}
+    assert exports == {"Initialize", "Run", "ReadResult", "Dispose"}, sorted(exports)
+    return artifact, manifest
+
+
+class Host:
+    """A host-lowering runner session over the artifact's kernels: the
+    commands queue up and run in one process."""
+
+    def __init__(self, args, artifact, manifest):
+        self.runner = args.runner
+        self.work = args.output / "work"
+        self.work.mkdir(exist_ok=True)
+        self.vertex = self.shader(self.work / "fullscreen.hlsl", "vert", write=True)
+        self.commands = []
+        kernels = manifest.get("device", {}).get("kernels", [])
+        for kernel in sorted(kernels, key=lambda kernel: kernel["name"]):
+            fragment = self.shader(artifact / f"kernels/kernel_{kernel['id']}.hlsl", "frag")
+            kinds = "".join(
+                ("w" if arg["access"] == "write" else "r") if arg["kind"] == "buffer" else "s"
+                for arg in kernel["args"]
+            )
+            words = kernel["global_size"][0] * kernel["global_size"][1]
+            self.commands.append(f"kernel {kernel['name']} {kernel['id']} {fragment} {words} {kinds}")
+        if kernels:
+            self.commands.append("session")
+
+    def shader(self, path, stage, write=False):
+        if write:
+            path.write_text(
+                "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3.0 : -1.0, "
+                "id == 1 ? 3.0 : -1.0, 0, 1); }\n",
+                encoding="utf-8",
+            )
+        if sys.platform == "win32":
+            return path
+        glslang = shutil.which("glslangValidator")
+        assert glslang, "install glslang-tools"
+        binary = self.work / (path.stem + f".{stage}.spv")
+        run([glslang, "-D", "-V", "-S", stage, "-e", stage, "--auto-map-locations", path, "-o", binary])
+        return binary
+
+    def execute(self, commands):
+        script = "\n".join(self.commands + commands) + "\n"
+        result = run([self.runner, self.vertex], input=script, timeout=600)
+        lines = result.stdout.strip().splitlines()
+        assert lines and lines[-1].startswith("ok "), lines[-4:]
+        print("\n".join(lines))
+        return lines[:-1]
+
+
+def status(line):
+    """(export, status, dispatches) of an export line."""
+    name, result, dispatches = line.split()
+    return name, int(result.split("=")[1]), int(dispatches.split("=")[1])
+
+
+def words(line):
+    assert line.startswith("result "), line
+    return [int(word, 16) for word in line.split()[1].split(",")]
+
+
+# ------------------------------------------------------------------ cases
+
+
+def check_two_buffers(args):
+    """One kernel launched from two sites on two different static buffers."""
+    artifact, manifest = build(args, "two_buffers")
+    kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
+    assert set(kernels) == {"host_lowering_scale"}, sorted(kernels)
+    kernel = kernels["host_lowering_scale"]
+    # Each launch site is its own dispatch with its own material, which binds
+    # the buffers of that site.
+    sites = manifest["dispatch_sites"]
+    materials = manifest["dispatch_materials"]
+    assert len(sites) == 2 and len(materials) == 2, (sites, materials)
+    assert {material["kernel_id"] for material in materials} == {kernel["id"]}, materials
+
+    host = Host(args, artifact, manifest)
+    factor = 3
+    lines = host.execute(["initialize", f"run {factor}", "result 64", "trace", "dispose", "live"])
+    assert status(lines[0]) == ("initialize", CL_SUCCESS, 0), lines[0]
+    assert status(lines[1]) == ("run", CL_SUCCESS, 2), lines[1]
+    expected = [f32_bits(float(factor * index + 1)) for index in range(WORDS)]
+    expected += [f32_bits(float(factor * (100 + index) + 1)) for index in range(WORDS)]
+    assert words(lines[2]) == expected, lines[2]
+    # Buffer ids in creation order: first 1, second 2, output 3.
+    assert lines[3] == "trace host_lowering_scale:1->3,host_lowering_scale:2->3", lines[3]
+    assert status(lines[4]) == ("dispose", CL_SUCCESS, 0), lines[4]
+    assert lines[5] == "live objects=0", lines[5]
+    print(f"two_buffers dispatch_sites={len(sites)} materials={len(materials)} results=64/64")
+
+
+CASES = {
+    "two_buffers": check_two_buffers,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", choices=sorted(CASES))
+    parser.add_argument("--cmake", required=True)
+    parser.add_argument("--generator", required=True)
+    parser.add_argument("--make-program", required=True)
+    parser.add_argument("--compiler", required=True)
+    parser.add_argument("--clang", required=True)
+    parser.add_argument("--llvm-link", required=True)
+    parser.add_argument("--runner", required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    args.output = args.output.resolve()
+    if args.output.exists():
+        shutil.rmtree(args.output)
+    args.output.mkdir(parents=True)
+    CASES[args.case](args)
+
+
+if __name__ == "__main__":
+    main()
