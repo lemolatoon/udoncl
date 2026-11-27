@@ -36,8 +36,10 @@ UDONCL_PROGRAM("water_md");
  * friction (1/fs). */
 #define WATER_DEFAULT_GRAVITY 1e-7f
 #define WATER_DEFAULT_FRICTION 0.01f
-/* Target temperatures are 0.1 K units: 250 K everywhere by default. */
+/* Target temperatures are 0.1 K units: 250 K everywhere by default, and at
+ * most 1000 K. */
 #define WATER_DEFAULT_TEMPERATURE 2500
+#define WATER_MAX_TEMPERATURE 10000
 
 /* Words per particle of the state and force buffers. */
 #define WATER_STATE_WORDS 8u
@@ -71,8 +73,8 @@ static cl_mem temperature;
 static int initialized;
 static uint32_t step_index;
 static uint32_t bath_seed;
-static float gravity;
-static float friction;
+static float host_gravity;
+static float host_friction;
 /* The target temperature of every cell (0.1 K). */
 static uint32_t temperature_grid[WATER_CELLS];
 /* The initial state, uploaded once per (re)start. */
@@ -227,7 +229,7 @@ static cl_int advance(int steps) {
     SET_ARG(drift_kernel, 1, forces);
     SET_ARG(drift_kernel, 2, drifted);
     SET_ARG(drift_kernel, 3, dt);
-    SET_ARG(drift_kernel, 4, gravity);
+    SET_ARG(drift_kernel, 4, host_gravity);
     LAUNCH_ROWS(drift_kernel, 4);
     /* The forces of the drifted positions. */
     status = forces_of_drifted();
@@ -239,8 +241,8 @@ static cl_int advance(int steps) {
     SET_ARG(kick_kernel, 2, temperature);
     SET_ARG(kick_kernel, 3, particles);
     SET_ARG(kick_kernel, 4, dt);
-    SET_ARG(kick_kernel, 5, gravity);
-    SET_ARG(kick_kernel, 6, friction);
+    SET_ARG(kick_kernel, 5, host_gravity);
+    SET_ARG(kick_kernel, 6, host_friction);
     SET_ARG(kick_kernel, 7, step_index);
     SET_ARG(kick_kernel, 8, bath_seed);
     LAUNCH_ROWS(kick_kernel, 4);
@@ -268,6 +270,13 @@ static cl_int start_from_ice(void) {
   if (status != CL_SUCCESS)
     return status;
   return forces_of_drifted();
+}
+
+/* Uploads the temperature grid U# set last. */
+static cl_int upload_temperature_grid(void) {
+  return clEnqueueWriteBuffer(queue, temperature, CL_FALSE, 0,
+                              sizeof(temperature_grid), temperature_grid, 0, 0,
+                              0);
 }
 
 /* ---------------------------------------------------------------- objects */
@@ -409,13 +418,11 @@ UDONCL_EXPORT int initialize(int seed) {
     return status;
   }
   bath_seed = (uint32_t)seed;
-  gravity = WATER_DEFAULT_GRAVITY;
-  friction = WATER_DEFAULT_FRICTION;
+  host_gravity = WATER_DEFAULT_GRAVITY;
+  host_friction = WATER_DEFAULT_FRICTION;
   for (cell = 0; cell < WATER_CELLS; ++cell)
     temperature_grid[cell] = WATER_DEFAULT_TEMPERATURE;
-  status =
-      clEnqueueWriteBuffer(queue, temperature, CL_FALSE, 0,
-                           sizeof(temperature_grid), temperature_grid, 0, 0, 0);
+  status = upload_temperature_grid();
   if (status == CL_SUCCESS)
     status = start_from_ice();
   if (status != CL_SUCCESS) {
@@ -434,6 +441,42 @@ UDONCL_EXPORT int step(int steps) {
   if (steps < 0)
     return CL_INVALID_VALUE;
   return advance(steps);
+}
+
+/* Sets the target temperature of every cell: `grid` holds WATER_CELLS (512)
+ * ints in 0.1 K units, each within [0, 10000], for the cell ix + 8 iy + 64 iz
+ * of the 8 x 8 x 8 grid over the box (7 x 14 x 7 A cells). An invalid grid
+ * changes nothing. It uploads the whole grid, so call it only when the grid
+ * changes. */
+UDONCL_EXPORT int set_temperature_grid(udon_int32_array_t grid) {
+  int32_t cell;
+  if (!initialized)
+    return CL_INVALID_OPERATION;
+  if (udonInt32ArrayLength(grid) != (int32_t)WATER_CELLS)
+    return CL_INVALID_VALUE;
+  for (cell = 0; cell < (int32_t)WATER_CELLS; ++cell) {
+    int32_t value = udonInt32ArrayGet(grid, cell);
+    if (value < 0 || value > WATER_MAX_TEMPERATURE)
+      return CL_INVALID_VALUE;
+  }
+  for (cell = 0; cell < (int32_t)WATER_CELLS; ++cell)
+    temperature_grid[cell] = (uint32_t)udonInt32ArrayGet(grid, cell);
+  return upload_temperature_grid();
+}
+
+/* Sets gravity (A/fs^2 toward -y, default 1e-7) and the Langevin friction
+ * (1/fs, default 0.01; 0 leaves plain velocity Verlet) of the next steps.
+ * Both must be finite and the friction non-negative. */
+UDONCL_EXPORT int set_parameters(float gravity, float friction) {
+  if (!initialized)
+    return CL_INVALID_OPERATION;
+  /* x - x is NaN for a NaN or an infinity. */
+  if (!(gravity - gravity == 0.0f) || !(friction - friction == 0.0f) ||
+      friction < 0.0f)
+    return CL_INVALID_VALUE;
+  host_gravity = gravity;
+  host_friction = friction;
+  return CL_SUCCESS;
 }
 
 /* Releases everything initialize created; initialize may run again. */

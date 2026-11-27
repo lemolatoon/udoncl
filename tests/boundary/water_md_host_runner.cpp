@@ -21,6 +21,11 @@
 //   initialize <seed>           the Host exports; each prints
 //   step <steps>                "<command> status=<status> dispatches=<n>"
 //   dispose
+//   grid <file>                 set_temperature_grid with the int32 words of
+//                               <file> as the U# int[]
+//   parameters <gravity> <friction>
+//                               set_parameters with two float bit patterns
+//                               in hex
 //   load particles <file>       writes raw little-endian words into the
 //                               public buffer, as U# TryWriteParticles does
 //   save particles <file>       writes the public buffer to <file>
@@ -39,6 +44,7 @@
 #define CL_TARGET_OPENCL_VERSION 120
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
 #include <CL/cl.h>
+#include <udoncl/array.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -58,6 +64,8 @@ extern "C" {
 extern cl_mem particles;
 int initialize(int seed);
 int step(int steps);
+int set_temperature_grid(udon_int32_array_t grid);
+int set_parameters(float gravity, float friction);
 int dispose(void);
 }
 
@@ -510,6 +518,24 @@ const Launch &lastLaunchOf(const std::string &kernel) {
   return found->second;
 }
 
+float floatBits(const std::string &text) {
+  uint32_t word = static_cast<uint32_t>(std::stoul(text, nullptr, 16));
+  float value;
+  std::memcpy(&value, &word, sizeof value);
+  return value;
+}
+
+// A U# int[] of the int32 words of a file.
+struct IntArray {
+  std::vector<int32_t> values;
+  udon_int32_array_native_t array{};
+  explicit IntArray(const std::vector<uint32_t> &words)
+      : values(words.begin(), words.end()) {
+    array.data = values.data();
+    array.length = static_cast<int32_t>(values.size());
+  }
+};
+
 void report(const std::string &command, int status, uint64_t before) {
   std::cout << command << " status=" << status
             << " dispatches=" << dispatches - before << "\n";
@@ -558,6 +584,13 @@ int main(int argc, char **argv) {
         report(verb, initialize(int(number(command[1]))), before);
       } else if (verb == "step" && command.size() == 2 && session) {
         report(verb, step(std::stoi(command[1])), before);
+      } else if (verb == "grid" && command.size() == 2 && session) {
+        IntArray grid(readWords(command[1]));
+        report(verb, set_temperature_grid(&grid.array), before);
+      } else if (verb == "parameters" && command.size() == 3 && session) {
+        report(verb,
+               set_parameters(floatBits(command[1]), floatBits(command[2])),
+               before);
       } else if (verb == "dispose" && command.size() == 1) {
         report(verb, dispose(), before);
       } else if (verb == "load" && command.size() == 3 &&

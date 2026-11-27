@@ -84,6 +84,8 @@ def build_artifact(args, binary, texel_format):
 EXPORTS = {
     "Initialize": (True, [("seed", "i32")]),
     "Step": (True, [("steps", "i32")]),
+    "SetTemperatureGrid": (True, [("grid", "i32_array")]),
+    "SetParameters": (False, [("gravity", "f32"), ("friction", "f32")]),
     "Dispose": (False, []),
 }
 # Kernel -> its constant NDRange (8192 columns by rows, or one row).
@@ -150,16 +152,31 @@ def check_unity_artifact(artifact):
         "public int StartInitialize(int seed, UdonSharpBehaviour receiver, string completionEvent)",
         "public int StartStep(int steps, UdonSharpBehaviour receiver, string completionEvent)",
         "public int TryDispose(out int result)",
+        "public int StartSetTemperatureGrid(int[] grid, UdonSharpBehaviour receiver, string completionEvent)",
+        "public int TrySetParameters(float gravity, float friction, out int result)",
         "public int TryWriteParticles(float[] source)",
         "public int StartReadParticles(float[] destination, UdonSharpBehaviour receiver, string completionEvent)",
     ]:
         assert method in binding, method
+    # While a step (or any export or readback) is pending, the binding
+    # rejects a new temperature grid with StatusBusy before it reaches the
+    # Host; U# retries on a later frame.
+    body = method_body(binding, "public int StartSetTemperatureGrid(")
+    busy = body.index("if (busy || readbackBusy)\n                return StatusBusy;")
+    assert busy < body.index("busy = true;") < body.index('SendCustomEvent("__0_SetTemperatureGrid")'), body
     print(
         f"unity_library={TARGET} program=water_md texel_format={UNITY_TEXEL_FORMAT} "
         f"exports={len(exports)} kernels={len(kernels)} dispatch_sites={len(sites)} "
         f"materials={len(materials)}/{MATERIAL_SLOT_LIMIT} raw_heap_words={program['raw_heap_words']} "
         f"public=particles({particles['public_access']})"
     )
+
+
+def method_body(source, signature):
+    """The text of the C# method that starts with `signature`."""
+    start = source.index(signature)
+    end = source.index("\n        }\n", start)
+    return source[start:end]
 
 
 def build(args):
@@ -303,7 +320,7 @@ def check_initial_forces(state, mutual, force):
     assert energy_error < kernel_test.ENERGY_TOLERANCE, energy_error
 
 
-def check_step_launches(particles, launches, first_step, steps, seed):
+def check_step_launches(particles, launches, first_step, steps, seed, gravity=GRAVITY, friction=FRICTION):
     """The launches of `steps` steps from `first_step`: a rebuild from state A
     before every REBUILD_INTERVAL-th step, then drift A -> B, the forces of
     B and the kick B -> A, each through the same fixed buffers."""
@@ -324,7 +341,7 @@ def check_step_launches(particles, launches, first_step, steps, seed):
         assert [drift[0], force[0], kick[0]] == ["water_drift", "water_force", "water_kick"]
         # Drift: state A and its forces -> state B.
         assert drift[2][0] == particles and drift[1] != particles, drift
-        assert drift[3] == [f32_bits(DT), f32_bits(GRAVITY)], drift
+        assert drift[3] == [f32_bits(DT), f32_bits(gravity)], drift
         drifted = drifted or drift[1]
         forces = forces or drift[2][1]
         assert drift[1] == drifted and drift[2] == [particles, forces], drift
@@ -334,7 +351,7 @@ def check_step_launches(particles, launches, first_step, steps, seed):
         neighbors = force[2][1]
         # Kick: state B -> state A, the public buffer.
         assert kick[2][:2] == [drifted, forces] and kick[1] == particles, kick
-        assert kick[3] == [f32_bits(DT), f32_bits(GRAVITY), f32_bits(FRICTION), index, seed], kick
+        assert kick[3] == [f32_bits(DT), f32_bits(gravity), f32_bits(friction), index, seed], kick
     assert position == len(launches), (position, len(launches))
     return drifted, forces, neighbors
 
@@ -421,7 +438,80 @@ def check_lifecycle(host, device):
     return state
 
 
-CHECKS = ["lifecycle"]
+def int_file(host, values):
+    path = host.path("ints.bin")
+    np.asarray(values, dtype=np.int32).tofile(path)
+    return path
+
+
+def check_temperature(host, device):
+    """set_temperature_grid uploads the targets the kick reads and
+    set_parameters its gravity and friction; an invalid argument changes
+    nothing."""
+    cells = np.arange(ref.CELLS)
+    # 450 K for ix < 4, 250 K beyond, with a per-cell offset that exposes the
+    # cell order (0.1 K units).
+    grid = np.where(cells % ref.GRID < 4, 4500, 2500) + (cells % 7) * 10
+    gravity, friction = 2e-7, 0.02
+    host.call(f"grid {int_file(host, grid)}")
+    host.call(f"parameters {f32_bits(gravity):08x} {f32_bits(friction):08x}")
+    host.call("initialize 5")
+    initial = host.save("particles")
+    invalid_grids = [grid[:-1], np.append(grid, 2500), [], np.where(cells == 9, -1, grid),
+                     np.where(cells == 500, 10001, grid)]
+    for values in invalid_grids:
+        host.call(f"grid {int_file(host, values)}")
+    for values in [(gravity, -0.01), (float("nan"), friction), (gravity, float("inf")), (float("-inf"), friction)]:
+        host.call(f"parameters {f32_bits(values[0]):08x} {f32_bits(values[1]):08x}")
+    host.call("step 1")
+    default = host.save("input", "water_kick", "2", dtype=np.uint32)
+    host.call(f"grid {int_file(host, grid)}")
+    host.call("step 14")
+    targets = host.save("input", "water_kick", "2", dtype=np.uint32)
+    host.trace()
+    host.call(f"parameters {f32_bits(gravity):08x} {f32_bits(friction):08x}")
+    host.call("step 5")
+    trace = host.trace()
+    final = host.save("particles")
+    host.call("dispose")
+    expect(
+        host.execute(),
+        [("grid", CL_INVALID_OPERATION, 0), ("parameters", CL_INVALID_OPERATION, 0), ("initialize", CL_SUCCESS, 4)]
+        + [("grid", CL_INVALID_VALUE, 0)] * len(invalid_grids)
+        + [("parameters", CL_INVALID_VALUE, 0)] * 4
+        + [
+            ("step", CL_SUCCESS, 3),
+            ("grid", CL_SUCCESS, 0),
+            ("step", CL_SUCCESS, 45),
+            ("parameters", CL_SUCCESS, 0),
+            ("step", CL_SUCCESS, 15),
+            ("dispose", CL_SUCCESS, 0),
+        ],
+    )
+    assert np.all(default() == 2500), "250 K by default; the invalid grids changed nothing"
+    assert np.array_equal(targets(), grid), "the kick reads the grid U# set"
+    particles, launches = trace()
+    check_step_launches(particles, launches, 15, 5, 5, gravity, friction)
+
+    simulation = kernel_test.Simulation(
+        device, states(initial()).copy(), DEFAULT_KELVIN, gravity=GRAVITY, friction=FRICTION, seed=5
+    )
+    simulation.advance(1)
+    simulation.set_temperature(grid / 10.0)
+    simulation.advance(14)
+    simulation.gravity, simulation.friction = gravity, friction
+    simulation.advance(5)
+    expected = simulation.sample()
+    device.execute()
+    actual = states(final())
+    assert np.array_equal(actual.view(np.uint32), expected()[0].astype(np.float32).view(np.uint32))
+    print(
+        f"temperature grid={ref.CELLS} cells invalid_grids={len(invalid_grids)} invalid_parameters=4 "
+        f"bitexact_state={actual.size}/{actual.size} steps=1+14+5"
+    )
+
+
+CHECKS = ["lifecycle", "temperature"]
 
 
 def host_checks(args):
@@ -436,6 +526,8 @@ def host_checks(args):
     selected = args.check or CHECKS
     if "lifecycle" in selected:
         check_lifecycle(host, device)
+    if "temperature" in selected:
+        check_temperature(host, device)
 
 
 def main():
