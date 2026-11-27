@@ -1143,6 +1143,15 @@ add_test(NAME host-libc
     --output "${PROJECT_BINARY_DIR}/tests/host-libc"
 )
 set_tests_properties(host-libc PROPERTIES TIMEOUT 120)
+add_test(NAME host-narrow-integers
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_narrow_integers.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-narrow-integers"
+)
+set_tests_properties(host-narrow-integers PROPERTIES TIMEOUT 120)
 add_test(NAME host-link-libraries
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_link_libraries.py"

@@ -23,17 +23,6 @@ bool narrow(Type type) {
   return type.isInteger(1) || type.isInteger(8) || type.isInteger(16);
 }
 
-/// Sign-extends an i16 to i32. The Udon heap holds an i16 zero-extended in a
-/// SystemInt32, so flipping its sign bit and subtracting the sign bit
-/// sign-extends it.
-Value signExtendHalf(OpBuilder &builder, Location location, Value half) {
-  Type word = builder.getI32Type();
-  Value zeroExtended = arith::ExtUIOp::create(builder, location, word, half);
-  Value sign = constant(builder, location, word, 0x8000);
-  Value flipped = arith::XOrIOp::create(builder, location, zeroExtended, sign);
-  return arith::SubIOp::create(builder, location, flipped, sign);
-}
-
 bool byteOrHalf(Type type) { return type.isInteger(8) || type.isInteger(16); }
 
 /// The i8 and i16 values that the Udon heap holds as their zero-extended
@@ -206,9 +195,26 @@ LogicalResult legalizeNarrowCompare(RewriterBase &rewriter,
   return success();
 }
 
+/// Whether the Udon lowering of the extension of the narrow `value` to i32
+/// is exact. It copies the SystemInt32 of an i8 or i16 for a zero extension
+/// and subtracts 256 from one of 128 to 255 for an i8 sign extension, so it
+/// is exact for a value held zero-extended. It has no i16 sign extension.
+/// An i1 is held as 0 or 1.
+bool extendsExactly(Value value, bool isSigned,
+                    ZeroExtendedNarrowValues &zeroExtended) {
+  Type type = value.getType();
+  if (type.isInteger(1))
+    return true;
+  if (isSigned && type.isInteger(16))
+    return false;
+  return zeroExtended.contains(value);
+}
+
 /// Integer casts. The Udon lowering converts between i32 and i64 and between
 /// i32 and i1, i8 and i16 (other than an i16 sign extension), which the Udon
-/// heap holds as SystemInt32 values. The other casts go through i32.
+/// heap holds as SystemInt32 values. The other casts go through i32. An
+/// extension of an i8 or i16 the heap may not hold zero-extended (an add,
+/// sub or mul does not wrap) masks its low bits first.
 LogicalResult legalizeCast(RewriterBase &rewriter, Operation *op,
                            ZeroExtendedNarrowValues &zeroExtended) {
   Location location = op->getLoc();
@@ -233,23 +239,27 @@ LogicalResult legalizeCast(RewriterBase &rewriter, Operation *op,
   }
   if (isa<arith::ExtUIOp, arith::ExtSIOp>(op)) {
     bool isSigned = isa<arith::ExtSIOp>(op);
-    if (isSigned && source.isInteger(16)) {
-      Value extended = signExtendHalf(rewriter, location, input);
-      if (target.isInteger(64))
-        extended = arith::ExtSIOp::create(rewriter, location, target, extended);
-      rewriter.replaceOp(op, extended);
-      return success();
-    }
-    if (!narrow(source) || !target.isInteger(64))
+    if (!narrow(source) || !(target.isInteger(32) || target.isInteger(64)))
       return failure();
+    bool exact = extendsExactly(input, isSigned, zeroExtended);
+    if (exact && target.isInteger(32))
+      return success();
+    Value extended;
+    if (exact)
+      extended = isSigned
+                     ? arith::ExtSIOp::create(rewriter, location, word, input)
+                           .getResult()
+                     : arith::ExtUIOp::create(rewriter, location, word, input)
+                           .getResult();
+    else
+      extended =
+          isSigned ? signExtendNarrow(rewriter, location, input, zeroExtended)
+                   : zeroExtendNarrow(rewriter, location, input, zeroExtended);
     // A narrow value extended to i32 fits in it, so the extension to i64 is
     // signed for both kinds: SystemConvert.ToInt64 is one extern.
-    Value extended =
-        isSigned ? arith::ExtSIOp::create(rewriter, location, word, input)
-                       .getResult()
-                 : arith::ExtUIOp::create(rewriter, location, word, input)
-                       .getResult();
-    rewriter.replaceOpWithNewOp<arith::ExtSIOp>(op, target, extended);
+    if (target.isInteger(64))
+      extended = arith::ExtSIOp::create(rewriter, location, target, extended);
+    rewriter.replaceOp(op, extended);
     return success();
   }
   auto truncation = dyn_cast<arith::TruncIOp>(op);
@@ -472,7 +482,7 @@ bool needsLegalization(Operation *op) {
     Type source = op->getOperand(0).getType();
     Type target = op->getResult(0).getType();
     return (narrow(source) && target.isInteger(64)) ||
-           (isa<arith::ExtSIOp>(op) && source.isInteger(16));
+           (byteOrHalf(source) && target.isInteger(32));
   }
   if (isa<arith::TruncIOp>(op)) {
     Type source = op->getOperand(0).getType();
