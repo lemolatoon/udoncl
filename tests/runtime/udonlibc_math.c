@@ -12,6 +12,7 @@
 // UdonLibC headers, whose functions are renamed to udonlibc_<name>.
 float native_truncf(float) __asm__("truncf");
 float native_roundf(float) __asm__("roundf");
+float native_modff(float, float *) __asm__("modff");
 float native_copysignf(float, float) __asm__("copysignf");
 float native_fmodf(float, float) __asm__("fmodf");
 float native_fmaxf(float, float) __asm__("fmaxf");
@@ -79,6 +80,24 @@ static void rounding(void) {
   CHECK(roundf(2.5f) == 3.0f && roundf(-2.5f) == -3.0f);
   CHECK(bits(roundf(-0.25f)) == bits(-0.0f));
   CHECK(bits(truncf(-0.75f)) == bits(-0.0f));
+}
+
+// modff splits a float into its integral part and its fraction, both with
+// the sign of the argument.
+static void split(void) {
+  for (int index = 0; index < value_count + 3; ++index) {
+    float x =
+        index < value_count ? values[index] : special(index - value_count);
+    float integral = 0.0f;
+    float native_integral = 0.0f;
+    CHECK(same(modff(x, &integral), native_modff(x, &native_integral)));
+    CHECK(same(integral, native_integral));
+  }
+  float integral = 0.0f;
+  CHECK(bits(modff(-3.0f, &integral)) == bits(-0.0f) && integral == -3.0f);
+  CHECK(bits(modff(-INFINITY, &integral)) == bits(-0.0f) &&
+        integral == -INFINITY);
+  CHECK(modff(-2.5f, &integral) == -0.5f && integral == -2.0f);
 }
 
 static void sign_and_magnitude(void) {
@@ -200,6 +219,7 @@ int udonlibc_math_tests(udonlibc_test_failure *failure) {
   report = failure;
   failures = 0;
   rounding();
+  split();
   sign_and_magnitude();
   remainder_of_division();
   multiply_add();

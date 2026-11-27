@@ -33,6 +33,7 @@ extern int errno UDONLIBC_RENAME(errno);
 // <math.h>: the functions implemented in C.
 float truncf(float) UDONLIBC_RENAME(truncf);
 float roundf(float) UDONLIBC_RENAME(roundf);
+float modff(float, float *) UDONLIBC_RENAME(modff);
 float copysignf(float, float) UDONLIBC_RENAME(copysignf);
 float fmaf(float, float, float) UDONLIBC_RENAME(fmaf);
 float fmodf(float, float) UDONLIBC_RENAME(fmodf);

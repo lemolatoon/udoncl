@@ -160,7 +160,7 @@ operation.
     rounds halfway cases to even: that is `rintf` (round to nearest without
     a floating-point environment), not `roundf`.
   - C (`libraries/udonlibc/src/math`, in `udonlibc.mlirbc`): `truncf`;
-    `roundf` (halfway cases away from zero); `copysignf`; `fminf` and
+    `roundf` (halfway cases away from zero); `modff`; `copysignf`; `fminf` and
     `fmaxf` (`Mathf.Min`/`Max` return their second operand when the
     comparison is false, so `Mathf.Max(1, NaN)` would be NaN); `fmaf`,
     which is not fused (`a*b` is rounded before `c` is added; Udon has no
@@ -174,8 +174,9 @@ operation.
     predicates (`ult`, `uge`, `ueq`, ...), which the Host does not lower:
     `fmodf` compares the bits of non-negative floats and `roundf` truncates
     twice the fraction.
-  - Not provided: `modff` (Clang emits `llvm.modf`, which returns a
-    structure) and `nearbyintf` (`llvm.nearbyint` has no libcall rewrite).
+  - Not provided: `nearbyintf` (`llvm.nearbyint` has no libcall rewrite).
+    A Host call of `modff` compiled with builtins is the intrinsic
+    `llvm.modf`, which returns a structure and has no libcall rewrite yet.
     No function sets `errno` or raises floating-point exceptions
     (`math_errhandling` is 0).
 

@@ -95,6 +95,8 @@ float rintf(float);
 float truncf(float);
 /* Rounds halfway cases away from zero. */
 float roundf(float);
+/* The fraction; the integral part goes to the pointer. */
+float modff(float, float *);
 float copysignf(float, float);
 float fmaxf(float, float);
 float fminf(float, float);

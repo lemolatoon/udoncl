@@ -1,7 +1,7 @@
-// truncf and roundf. Floats of magnitude 2^23 or more, infinities and NaN are
-// integral or unordered and are returned unchanged; smaller values convert
-// exactly through int. The result keeps the sign of the argument, so values
-// that round to zero give a signed zero.
+// truncf, roundf and modff. Floats of magnitude 2^23 or more, infinities
+// and NaN are integral or unordered and are returned unchanged; smaller
+// values convert exactly through int. The result keeps the sign of the
+// argument, so values that round to zero give a signed zero.
 #include <math.h>
 
 #include "float_bits.h"
@@ -25,4 +25,16 @@ float roundf(float x) {
   float fraction = magnitude - integral;
   integral += (float)(int)(fraction + fraction);
   return udonlibc_with_sign(integral, x);
+}
+
+// The integral part goes to *integral and the fraction is returned, both
+// with the sign of the argument. Below 2^23 the fraction is exact; an
+// integral float, including an infinity, has a zero fraction, and NaN gives
+// NaN for both.
+float modff(float x, float *integral) {
+  float whole = truncf(x);
+  *integral = whole;
+  if (!(udonlibc_magnitude(x) < UDONLIBC_INTEGRAL_BOUND))
+    return x != x ? x : udonlibc_with_sign(0.0f, x);
+  return udonlibc_with_sign(x - whole, x);
 }
