@@ -17,7 +17,7 @@ import sys
 
 # The behavior tests, tests/runtime/udonhostutils_<module>.c, which
 # tests/runtime/udonhostutils_main.c runs.
-MODULES = ['utf', 'array']
+MODULES = ['utf', 'array', 'sort']
 
 
 def run(command):

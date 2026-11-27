@@ -7,6 +7,7 @@ typedef void udonhostutils_test_failure(const char *file, int line,
 
 int udonhostutils_utf_tests(udonhostutils_test_failure *failure);
 int udonhostutils_array_tests(udonhostutils_test_failure *failure);
+int udonhostutils_sort_tests(udonhostutils_test_failure *failure);
 
 static void report(const char *file, int line, const char *expression) {
   fprintf(stderr, "%s:%d: CHECK failed: %s\n", file, line, expression);
@@ -18,6 +19,7 @@ static const struct {
 } modules[] = {
     {"utf", udonhostutils_utf_tests},
     {"array", udonhostutils_array_tests},
+    {"sort", udonhostutils_sort_tests},
 };
 
 int main(void) {

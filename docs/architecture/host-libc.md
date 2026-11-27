@@ -15,7 +15,7 @@ operation.
   `UdonHostUtils::utils`, headers `<udonhost/...>`) holds the Udon-specific
   helpers that are not part of the C standard: UTF-8 and UTF-16
   conversions, bridges between C buffers and `udon_int32_array_t`, and
-  (not yet) typed sorts backed by `System.Array.Sort` (`udonSortInt32`,
+  typed sorts backed by `System.Array.Sort` (`udonSortInt32`,
   `udonSortFloat`). Standard names stay in UdonLibC; UdonCL-only helpers use
   the `udon` camelCase prefix.
 
@@ -389,8 +389,11 @@ operation.
   with the Host flags plus `-ffreestanding -fno-builtin`, links them with
   `llvm-link` and imports them with `udonclc --emit-host-link-library` into
   `udonhostutils.mlirbc` (target `udonhostutils`, part of `all`), and
-  udonclc links only the helpers a Host calls. UdonHostUtils does not need
-  UdonLibC.
+  udonclc links only the helpers a Host calls. Its MLIR modules of Udon
+  extern stubs (`UDONHOSTUTILS_EXTERN_STUBS`: `src/sort.mlir`) are written
+  as bytecode by `udoncl-opt` into `udonhostutils-<name>.mlirbc`
+  (`udonhostutils-sort.mlirbc`) next to it, and `UdonHostUtils::utils`
+  links both. UdonHostUtils does not need UdonLibC.
 - The `UdonCLCompiler` install component puts the link library and the
   headers into `share/udonhostutils` (apart from the UdonCL headers every
   Host sees) and `UdonHostUtilsConfig.cmake` into
@@ -456,9 +459,28 @@ operation.
   - `src/utf.c` shares its decoder and encoder with `src/array.c` as
     external definitions with reserved names (`__udonhost_decode_utf8`,
     ...), which the Host links with the bridges.
-- TODO: `udonSortInt32` and `udonSortFloat` over `System.Array.Sort` need a
-  compiler operation that sorts Host memory through a managed array (a raw
-  heap object), which udonclc does not have yet.
+- `<udonhost/sort.h>`: `void udonSortInt32(int32_t *values, int32_t
+  count)` and `void udonSortFloat(float *values, int32_t count)` sort in
+  place in ascending order. A count of 0 or 1, or a negative one, sorts
+  nothing (`values` may then be null); otherwise the values are 4-byte
+  aligned, as C requires of `int32_t` and `float` objects.
+  - In Udon `udonSortInt32` calls `System.Array.Sort(Array, int, int)` on
+    the raw heap: `src/sort.c` passes `udonRawMemoryArray()`,
+    `udonRawMemoryWordIndex(values)` and `count` to the extern stub
+    `__udonhost_sort_int32_words` (`src/sort.mlir`). A misaligned pointer
+    would sort the elements that contain it (undefined behavior, as in C).
+  - `udonSortFloat` sorts the numbers in the IEEE 754 total order (`-inf <
+    ... < -0.0 < +0.0 < ... < +inf`) and puts every NaN after them with its
+    bits (sign and payload) kept; the order of the NaNs is unspecified. It
+    moves the numbers to the front, maps their bits to `int32_t` values in
+    the same order (a negative pattern `b` becomes `b ^ 0x7fffffff`, so
+    `-0.0` is -1), sorts them with `udonSortInt32` and maps them back. The
+    float bits are accessed through a `may_alias` `int32_t` type.
+  - `<udoncl/raw_memory.h>` exists only for SPIR, so `src/sort.c` selects
+    the implementation of `udonSortInt32` with `__SPIR__`: a native build
+    (the native tests) sorts with a heap sort in C, without recursion. The
+    float sort is the same C in both builds, so the native tests check its
+    order and NaN placement.
 
 ## Linking at the MLIR level
 
@@ -568,8 +590,8 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
   be 4-byte aligned for the element to start at it.
 - An extern may only touch elements of non-const objects the caller owns.
   Sorting a range of `int32_t` sorts those values; a `float` range would be
-  ordered by its bit patterns, which is wrong for negative values, so a
-  float sort copies through a `SystemSingleArray` or maps the bits.
+  ordered by its bit patterns, which is wrong for negative values, so
+  `udonSortFloat` maps the bits first.
 - `vrc-fold-immutable-host-memory` treats the raw heap array as an address
   of every raw object, so loads after an extern that was handed it are not
   folded.
@@ -668,12 +690,19 @@ library functions.
   behavior tests (`tests/runtime/udonhostutils_<module>.c`): every UTF-8
   length, the maximum code point, overlong forms, encoded surrogates,
   truncated sequences, unpaired surrogates, empty input and destinations
-  that are too small, and the bridges on the native `udon_int32_array_t`
-  and `udon_string_t` structures with clamped offsets and counts.
+  that are too small, the bridges on the native `udon_int32_array_t` and
+  `udon_string_t` structures with clamped offsets and counts, and the
+  sorts against `qsort` on random arrays (negative, extreme and duplicate
+  values; `-0.0` and `+0.0`, infinities, subnormals and NaNs of either sign;
+  counts 0, 1 and negative; a range inside an array).
 - `udonhostutils-cmake-package` installs UdonCL, builds a Unity library
   whose Host links `UdonHostUtils::utils` through the installed package,
   checks its exports and that exactly the called helpers were linked, and
   that a Host library without `UdonHostUtils::utils` does not find
   `<udonhost/utf.h>`. A Host whose exports take an `int[]` and a `string`
   calls the `SystemInt32Array` and `SystemString` externs through the
-  bridges.
+  bridges. A Host that calls `udonSortInt32`, and one that calls
+  `udonSortFloat`, call the `SystemArray.__Sort__SystemArray_SystemInt32_`
+  `SystemInt32__SystemVoid` extern once with `__vrc_raw_heap`; the sorts
+  they do not call, and in the other Hosts both sorts and the extern, are
+  absent.

@@ -64,9 +64,24 @@ add_custom_command(
   DEPENDS vrccl "${_module}"
   COMMENT "Importing UdonHostUtils as a Host link library"
   VERBATIM)
-add_custom_target(udonhostutils ALL DEPENDS "${UDONHOSTUTILS_LINK_LIBRARY}")
+set(_link_libraries "${UDONHOSTUTILS_LINK_LIBRARY}")
+# Each module of Udon extern stubs is verified and written as bytecode into
+# its own link library, udonhostutils-<name>.mlirbc.
+foreach(_stubs IN LISTS UDONHOSTUTILS_EXTERN_STUBS)
+  get_filename_component(_name "${_stubs}" NAME_WE)
+  set(_library "${CMAKE_CURRENT_BINARY_DIR}/udonhostutils-${_name}.mlirbc")
+  add_custom_command(
+    OUTPUT "${_library}"
+    COMMAND vrc-opt "${CMAKE_CURRENT_SOURCE_DIR}/${_stubs}" --emit-bytecode
+            -o "${_library}"
+    DEPENDS vrc-opt "${CMAKE_CURRENT_SOURCE_DIR}/${_stubs}"
+    COMMENT "Writing the UdonHostUtils extern stubs ${_stubs}"
+    VERBATIM)
+  list(APPEND _link_libraries "${_library}")
+endforeach()
+add_custom_target(udonhostutils ALL DEPENDS ${_link_libraries})
 
-install(FILES "${UDONHOSTUTILS_LINK_LIBRARY}"
+install(FILES ${_link_libraries}
   DESTINATION "${CMAKE_INSTALL_DATADIR}/udonhostutils"
   COMPONENT UdonCLCompiler)
 # The headers go to their own directory: only Host C that links

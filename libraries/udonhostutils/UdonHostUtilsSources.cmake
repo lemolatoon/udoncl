@@ -6,7 +6,14 @@
 # The C sources, relative to libraries/udonhostutils.
 set(UDONHOSTUTILS_SOURCES
   src/array.c
+  src/sort.c
   src/utf.c)
+
+# Udon extern stubs written in MLIR, relative to libraries/udonhostutils.
+# Each is built into its own Host link library, udonhostutils-<name>.mlirbc:
+# System.Array.Sort for the typed sorts (src/sort.mlir).
+set(UDONHOSTUTILS_EXTERN_STUBS
+  src/sort.mlir)
 
 # The public headers (<udonhost/...>), relative to the repository root.
 # Consumers that link UdonHostUtils::utils compile their Host C with them;

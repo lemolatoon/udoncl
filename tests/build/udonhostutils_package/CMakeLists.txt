@@ -17,5 +17,16 @@ udoncl_add_host_library(array_host "${CMAKE_CURRENT_SOURCE_DIR}/array_host.c")
 target_link_libraries(array_host INTERFACE UdonHostUtils::utils)
 udoncl_add_unity_library(array_unity HOST_LIBRARIES array_host)
 
+# The typed sorts: System.Array.Sort on the raw heap.
+udoncl_add_host_library(sort_int_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/sort_host.c")
+target_link_libraries(sort_int_host INTERFACE UdonHostUtils::utils)
+udoncl_add_unity_library(sort_int_unity HOST_LIBRARIES sort_int_host)
+udoncl_add_host_library(sort_float_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/sort_host.c")
+target_link_libraries(sort_float_host INTERFACE UdonHostUtils::utils)
+target_compile_definitions(sort_float_host INTERFACE SORT_FLOAT)
+udoncl_add_unity_library(sort_float_unity HOST_LIBRARIES sort_float_host)
+
 udoncl_add_host_library(plain_host "${CMAKE_CURRENT_SOURCE_DIR}/utf_host.c")
 udoncl_add_unity_library(plain_unity HOST_LIBRARIES plain_host)

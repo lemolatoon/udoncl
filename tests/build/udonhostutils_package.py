@@ -32,6 +32,12 @@ ARRAY_EXTERNS = [
     'SystemString.__ToCharArray__SystemInt32_SystemInt32__SystemCharArray',
 ]
 
+# udonSortInt32 sorts Host memory in place with System.Array.Sort(Array,
+# int, int) on the raw heap; udonSortFloat sorts through it.
+SORT_EXTERN = ('EXTERN, "SystemArray.__Sort__SystemArray_SystemInt32_'
+               'SystemInt32__SystemVoid"')
+SORTS = ['udonSortInt32', 'udonSortFloat']
+
 
 def run(command, **kwargs):
     return subprocess.run([str(item) for item in command], **kwargs)
@@ -98,7 +104,9 @@ def main():
     artifact = consumer / 'udoncl' / 'utf_unity' / 'artifact'
     check_exports((artifact / 'host.uasm').read_text(encoding='utf-8'),
                   UTF_EXPORTS)
-    check_linked(artifact, UTF_LINKED, UTF_UNUSED)
+    check_linked(artifact, UTF_LINKED, [*UTF_UNUSED, *SORTS])
+    assert SORT_EXTERN not in (artifact / 'host.uasm').read_text(
+        encoding='utf-8')
 
     # The bridges to the Udon int[] and string of an export call their
     # externs; only the bridges the Host calls are linked.
@@ -109,7 +117,26 @@ def main():
     check_exports(uasm, ARRAY_EXPORTS)
     for name in ARRAY_EXTERNS:
         assert f'EXTERN, "{name}"' in uasm, (name, uasm)
-    check_linked(artifact, ARRAY_LINKED, ARRAY_UNUSED)
+    check_linked(artifact, ARRAY_LINKED, [*ARRAY_UNUSED, *SORTS])
+    assert SORT_EXTERN not in uasm, uasm
+
+    # The sorts hand the raw heap itself, the word index of the values and
+    # the count to System.Array.Sort. Only the sorts the Host calls are
+    # linked.
+    for unity, linked, unused in [
+            ('sort_int_unity', ['udonSortInt32'], ['udonSortFloat']),
+            ('sort_float_unity', SORTS, [])]:
+        run([args.cmake, '--build', consumer, '--target', unity], check=True)
+        artifact = consumer / 'udoncl' / unity / 'artifact'
+        uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
+        check_exports(uasm, ['SortValues'])
+        lines = [line.strip() for line in uasm.splitlines()]
+        assert lines.count(SORT_EXTERN) == 1, (unity, uasm)
+        sort = lines.index(SORT_EXTERN)
+        assert lines[sort - 3] == 'PUSH, __vrc_raw_heap', lines[sort - 4:sort]
+        assert re.search(r'^\s*__vrc_raw_heap: %SystemInt32Array, null$',
+                         uasm, re.M), uasm
+        check_linked(artifact, linked, unused)
 
     # A Host library that does not link UdonHostUtils::utils does not see
     # the UdonHostUtils headers.
