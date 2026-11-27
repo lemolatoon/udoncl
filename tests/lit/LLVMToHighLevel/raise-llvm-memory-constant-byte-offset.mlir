@@ -1,5 +1,4 @@
 // RUN: %vrc-opt --vrc-raise-llvm-memory %s | %FileCheck %s
-// XFAIL: *
 
 // clang emits `sites[4 + (column & 3)]` as a GEP of four-byte elements by the
 // column followed by a constant i8 GEP of 16 bytes. A constant byte offset

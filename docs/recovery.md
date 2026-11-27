@@ -145,8 +145,12 @@ inner-array boundary while staying in the same allocation. Each intermediate
 GEP offset must be proven within `[0,N]`; load/store must be within `[0,N)`.
 One-past pointers are accepted only as intermediates; escaping them or
 reading/writing through them is rejected. The supported GEP flags are none and
-inbounds. Type reinterpretation and padded layouts require future raw-memory
-recovery rather than silently changing stride or element type.
+inbounds. A constant GEP index may step any dense type: clang adds constant
+offsets as i8 GEPs, so `table[4 + i]` of a float table ends in a GEP of 16
+bytes, which is four elements. The constant step must be a whole number of
+allocation elements, and a run-time index must step whole elements. Other type
+reinterpretation and padded layouts require future raw-memory recovery rather
+than silently changing stride or element type.
 
 Dynamic bounds are proven for constants, nonnegative constant bit masks,
 widening integer casts and simple guarded induction variables. A counted-loop

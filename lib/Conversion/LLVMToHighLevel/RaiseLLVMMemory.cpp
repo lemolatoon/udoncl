@@ -652,7 +652,8 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
   PointerInfo info = *base;
   Type type = gep.getElemType(), leaf;
   auto &allocation = allocations[info.allocation];
-  auto allocationUnits = [&](Type current) -> FailureOr<int64_t> {
+  // The byte stride of a dense scalar or array type the GEP steps over.
+  auto denseBytes = [&](Type current) -> FailureOr<int64_t> {
     auto leaves = leafCount(current, leaf);
     if (failed(leaves))
       return failure();
@@ -660,23 +661,20 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
     uint64_t currentBytes = byteStride(current);
     if (!leafBytes || leafBytes > INT64_MAX)
       return failure();
-    auto denseBytes =
-        llvm::checkedMul(*leaves, static_cast<int64_t>(leafBytes));
-    if (!denseBytes || currentBytes != static_cast<uint64_t>(*denseBytes) ||
-        currentBytes % allocation.bytes)
+    auto dense = llvm::checkedMul(*leaves, static_cast<int64_t>(leafBytes));
+    if (!dense || currentBytes != static_cast<uint64_t>(*dense) ||
+        !currentBytes || currentBytes > INT32_MAX)
       return failure();
-    uint64_t units = currentBytes / allocation.bytes;
-    if (!units || units > INT32_MAX)
-      return failure();
-    return static_cast<int64_t>(units);
+    return static_cast<int64_t>(currentBytes);
   };
-  auto size = allocationUnits(type);
-  if (failed(size))
+  auto stride = denseBytes(type);
+  if (failed(stride))
     return reject(gep,
                   "GEP type reinterpretation or padded layout is unsupported");
   uint64_t abi = abiAlignment(type);
-  if (!abi || (static_cast<uint64_t>(*size) * allocation.bytes) % abi)
+  if (!abi || static_cast<uint64_t>(*stride) % abi)
     return reject(gep, "padded GEP allocation stride is unsupported");
+  int64_t elementBytes = static_cast<int64_t>(allocation.bytes);
   bool first = true;
   for (auto index : gep.getIndices()) {
     if (!first) {
@@ -684,8 +682,8 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
       if (!array)
         return reject(gep, "GEP descent requires an array type");
       type = array.getElementType();
-      size = allocationUnits(type);
-      if (failed(size))
+      stride = denseBytes(type);
+      if (failed(stride))
         return reject(
             gep, "GEP type reinterpretation or padded layout is unsupported");
     }
@@ -699,17 +697,30 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
       c = constant(dynamic);
     }
     if (c) {
-      auto offset = llvm::checkedMulAdd(*c, *size, info.offset);
+      // A constant step of any type (clang adds constant offsets as i8
+      // GEPs) is a whole number of allocation elements or a reinterpretation.
+      auto bytes = llvm::checkedMul(*c, *stride);
+      if (!bytes)
+        return reject(gep, "GEP offset arithmetic overflows");
+      if (*bytes % elementBytes)
+        return reject(
+            gep, "GEP type reinterpretation or padded layout is unsupported");
+      auto offset = llvm::checkedAdd(*bytes / elementBytes, info.offset);
       if (!offset)
         return reject(gep, "GEP offset arithmetic overflows");
       info.offset = *offset;
     } else {
+      // A run-time index steps whole allocation elements.
+      if (*stride % elementBytes)
+        return reject(
+            gep, "GEP type reinterpretation or padded layout is unsupported");
+      int64_t size = *stride / elementBytes;
       auto bounds = range(dynamic, gep);
       if (!bounds || bounds->min < 0 ||
-          bounds->max > INT32_MAX / allocation.bytes / *size)
+          bounds->max > INT32_MAX / allocation.bytes / size)
         return reject(
             gep, "GEP index bounds are not proven without signed overflow");
-      info.terms.push_back({dynamic, *size});
+      info.terms.push_back({dynamic, size});
     }
     auto bounds = range(info, gep);
     if (!bounds || bounds->min < 0 || bounds->max > allocation.count)

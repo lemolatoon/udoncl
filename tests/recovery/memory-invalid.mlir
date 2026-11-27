@@ -89,3 +89,33 @@ module attributes {vrc.llvm_data_layout = "", llvm.data_layout = "e-p:32:32"} {
     llvm.return
   }
 }
+
+// -----
+// A constant byte offset into a float table that is not a whole number of
+// floats reinterprets it.
+module {
+  llvm.mlir.global internal constant @table(dense<[1.0, 2.0]> : tensor<2xf32>) {addr_space = 0 : i32, alignment = 4 : i64} : !llvm.array<2 x f32>
+  llvm.func @unaligned_byte_offset() -> f32 {
+    %two = llvm.mlir.constant(2 : i32) : i32
+    %table = llvm.mlir.addressof @table : !llvm.ptr
+    // expected-error @below {{GEP type reinterpretation or padded layout is unsupported}}
+    %half = llvm.getelementptr %table[%two] : (!llvm.ptr, i32) -> !llvm.ptr, i8
+    %value = llvm.load %half {alignment = 2 : i64} : !llvm.ptr -> f32
+    llvm.return %value : f32
+  }
+}
+
+// -----
+// A run-time byte index into a float table may land between floats.
+module {
+  llvm.mlir.global internal constant @bytes(dense<[1.0, 2.0]> : tensor<2xf32>) {addr_space = 0 : i32, alignment = 4 : i64} : !llvm.array<2 x f32>
+  llvm.func @dynamic_byte_offset(%byte: i32) -> f32 {
+    %mask = llvm.mlir.constant(4 : i32) : i32
+    %masked = llvm.and %byte, %mask : i32
+    %table = llvm.mlir.addressof @bytes : !llvm.ptr
+    // expected-error @below {{GEP type reinterpretation or padded layout is unsupported}}
+    %at = llvm.getelementptr %table[%masked] : (!llvm.ptr, i32) -> !llvm.ptr, i8
+    %value = llvm.load %at {alignment = 4 : i64} : !llvm.ptr -> f32
+    llvm.return %value : f32
+  }
+}
