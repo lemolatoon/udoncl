@@ -56,3 +56,48 @@ __kernel void water_neighbor_count(__global const float *state,
   }
   counts[word] = band == 0u ? c0 : band == 1u ? c1 : band == 2u ? c2 : c3;
 }
+
+/* The neighbor list: up to WATER_NEIGHBORS candidates per particle, nearer
+ * bands first and ascending index within a band, from the band counts of
+ * the same state. Empty entries hold WATER_NO_NEIGHBOR. NDRange 8192 x 8. */
+__kernel void water_neighbor_build(__global const float *state,
+                                   __global const uint *counts,
+                                   __global uint *list) {
+  uint word = water_word(), i = (word >> 4) & WATER_PARTICLE_MASK,
+       slot = word & 15u;
+  uint base = i * 8u, first = i * 4u;
+  float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  uint c0 = counts[first], c1 = counts[first + 1u], c2 = counts[first + 2u],
+       c3 = counts[first + 3u];
+  /* The band of this slot and its rank among that band's candidates; a
+   * slot past every candidate selects nothing (an empty r^2 interval). */
+  float lower = 0.0f, upper = -1.0f;
+  uint rank = 0u;
+  if (slot < c0) {
+    lower = -1.0f;
+    upper = WATER_BAND0_R2;
+    rank = slot;
+  } else if (slot < c0 + c1) {
+    lower = WATER_BAND0_R2;
+    upper = WATER_BAND1_R2;
+    rank = slot - c0;
+  } else if (slot < c0 + c1 + c2) {
+    lower = WATER_BAND1_R2;
+    upper = WATER_BAND2_R2;
+    rank = slot - c0 - c1;
+  } else if (slot < c0 + c1 + c2 + c3) {
+    lower = WATER_BAND2_R2;
+    upper = WATER_BAND3_R2;
+    rank = slot - c0 - c1 - c2;
+  }
+  uint found = WATER_NO_NEIGHBOR, seen = 0u;
+  for (uint j = 0; j < WATER_PARTICLES; ++j) {
+    float r2 = water_r2(state, j, x, y, z);
+    if (j != i && r2 >= lower && r2 < upper) {
+      if (seen == rank)
+        found = j;
+      ++seen;
+    }
+  }
+  list[word] = found;
+}

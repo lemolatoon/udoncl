@@ -144,6 +144,7 @@ class Device:
         script = "\n".join(self.declarations + ["session"] + self.commands) + "\n"
         result = run([self.runner, self.vertex], input=script, timeout=timeout)
         self.commands = []
+        print(f"runner: {result.stdout.strip()}")
         return result.stdout.strip()
 
 
@@ -189,8 +190,27 @@ def check_neighbor_count(device):
         )
 
 
+def check_neighbor_build(device):
+    cases = {"ice": ice_state(3), "dense": ice_state(4, noise=0.25, scale=0.88)}
+    readbacks = {}
+    for name, state in cases.items():
+        device.load("state", state.view(np.float32))
+        device.dispatch("water_neighbor_count", "counts", ["state"])
+        device.dispatch("water_neighbor_build", "list", ["state", "counts"])
+        readbacks[name] = device.save("list")
+    device.execute()
+    for name, state in cases.items():
+        actual = readbacks[name](np.uint32).reshape(-1, ref.NEIGHBORS)
+        expected = ref.neighbor_list(state[:, 0:3])
+        mismatches = int((actual != expected).any(axis=1).sum())
+        assert mismatches == 0, (name, mismatches, np.argwhere(actual != expected)[:5])
+        filled = int((actual != ref.NO_NEIGHBOR).sum())
+        print(f"neighbor_build[{name}] exact={len(actual) - mismatches}/{len(actual)} entries={filled}")
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
+    "neighbor_build": check_neighbor_build,
 }
 
 

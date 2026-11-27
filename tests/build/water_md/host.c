@@ -11,6 +11,7 @@ UDONCL_PROGRAM("water_md_kernels");
 static const char kernel_source[] = "water MD kernels of the Device library";
 static cl_mem state_a;
 static cl_mem counts;
+static cl_mem list;
 
 /* Each launch site states its constant NDRange: 8192 columns by `rows`, or
  * one row of `words`. */
@@ -36,6 +37,7 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   cl_command_queue queue;
   cl_program program;
   cl_kernel count;
+  cl_kernel build;
   const char *source = kernel_source;
 
   (void)clGetPlatformIDs(1, &platform, 0);
@@ -46,6 +48,8 @@ UDONCL_EXPORT int water_md_test_launch(void) {
                            WATER_PARTICLES * 8u * 4u, 0, 0);
   counts = clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_PARTICLES * 4u * 4u,
                           0, 0);
+  list = clCreateBuffer(context, CL_MEM_READ_WRITE,
+                        WATER_PARTICLES * WATER_NEIGHBORS * 4u, 0, 0);
   program = clCreateProgramWithSource(context, 1, &source, 0, 0);
   (void)clBuildProgram(program, 0, 0, 0, 0, 0);
 
@@ -54,6 +58,11 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   (void)clSetKernelArg(count, 0, sizeof(state_a), &state_a);
   (void)clSetKernelArg(count, 1, sizeof(counts), &counts);
   LAUNCH_ROWS(count, 2);
+  build = clCreateKernel(program, "water_neighbor_build", 0);
+  (void)clSetKernelArg(build, 0, sizeof(state_a), &state_a);
+  (void)clSetKernelArg(build, 1, sizeof(counts), &counts);
+  (void)clSetKernelArg(build, 2, sizeof(list), &list);
+  LAUNCH_ROWS(build, 8);
 
   (void)clFinish(queue);
   return 0;
