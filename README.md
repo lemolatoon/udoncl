@@ -209,6 +209,17 @@ directory-picker UI are not provided yet. For the compiler-development
 boundary bundles of `udoncl_add_artifact`, which Unity cannot import, see
 [docs/development.md](docs/development.md#hostdevice-boundary-bundles).
 
+### Host C library
+
+Host C sees only freestanding headers by default. `find_package(UdonLibC 0.1
+CONFIG REQUIRED)` and `target_link_libraries(my_host INTERFACE
+UdonLibC::libc)` add a Picolibc-based C library: `string.h`, `ctype.h`,
+integer `stdlib.h`, `malloc` (`UdonLibC::heap`), float-only `math.h` and
+byte I/O `stdio.h` (`UdonLibC::stdio_debuglog` or `UdonLibC::stdio_buffer`).
+`UdonHostUtils::utils` adds UTF-8/UTF-16, `int[]`/`string` and sort helpers.
+See the quick reference in
+[docs/architecture/host-libc.md](docs/architecture/host-libc.md#quick-reference).
+
 ### Tokenizers
 
 Projects generate and link Hugging Face tokenizer tables through the
@@ -1750,6 +1761,8 @@ reference.
 - [docs/architecture/operator-ownership.md](docs/architecture/operator-ownership.md):
   which public library owns each ONNX/PyTorch operator, and what the UdonONNX
   session API mirrors from ONNX Runtime and where it deviates.
+- [docs/architecture/host-libc.md](docs/architecture/host-libc.md): the Host
+  C standard library (UdonLibC) and the UdonHostUtils helpers.
 - [docs/architecture/udon-vrchat-shader-constraints.md](docs/architecture/udon-vrchat-shader-constraints.md):
   confirmed U#, Udon, and VRChat shader platform constraints.
 - [docs/decisions.md](docs/decisions.md): summary of design decisions.

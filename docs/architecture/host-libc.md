@@ -7,6 +7,85 @@ freestanding headers. UdonLibC adds a C standard library for Host code. It is
 based on Picolibc and uses Udon externs wherever Udon already provides the
 operation.
 
+## Quick reference
+
+```cmake
+find_package(UdonCL 0.1 CONFIG REQUIRED)
+find_package(UdonLibC 0.1 CONFIG REQUIRED)
+find_package(UdonHostUtils 0.1 CONFIG REQUIRED)
+udoncl_add_host_library(app host.c)
+target_link_libraries(app INTERFACE
+  UdonLibC::libc            # or only the targets below, which link it
+  UdonLibC::heap            # malloc needs an sbrk
+  UdonLibC::stdio_debuglog  # or UdonLibC::stdio_buffer, or your own hooks
+  UdonHostUtils::utils)
+target_compile_definitions(app INTERFACE UDONLIBC_HEAP_BYTES=16384)
+udoncl_add_unity_library(app_unity HOST_LIBRARIES app)
+```
+
+| Target | Provides | Definition (default) |
+| --- | --- | --- |
+| `UdonLibC::libc` | headers and link libraries (`udonlibc.mlirbc`, `udonlibc-mathf.mlirbc`) | |
+| `UdonLibC::heap` | `sbrk` over a static arena (Host C) | `UDONLIBC_HEAP_BYTES` (65536) |
+| `UdonLibC::stdio_buffer` | stdio hooks over ring buffers; U# exports `UdonlibcStdioDrain`, `UdonlibcStdioPending`, `UdonlibcStdioFeed` | `UDONLIBC_STDIO_BUFFER_BYTES` (4096 per stream, power of two) |
+| `UdonLibC::stdio_debuglog` | stdio hooks that log each stdout/stderr line with `Debug.Log`/`LogError` | `UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES` (256, power of two) |
+| `UdonHostUtils::utils` | `<udonhost/...>` and `udonhostutils.mlirbc`, `udonhostutils-sort.mlirbc`; no UdonLibC needed | |
+
+udonclc links only the functions a Host calls. Link at most one stdio
+provider; a stdio call without one fails with "requires a definition:
+udonlibc_write", and `malloc` without `UdonLibC::heap` (or a Host `sbrk`)
+with "requires a definition: sbrk". Everything listed below is linked and
+lowered for Udon unless marked otherwise.
+
+- `<string.h>`: `memchr`, `memcmp`, `memcpy`, `memmove`, `memset`, `strcat`,
+  `strchr`, `strcmp`, `strcpy`, `strcspn`, `strlen`, `strncat`, `strncmp`,
+  `strncpy`, `strpbrk`, `strrchr`, `strspn`, `strstr`; `strnlen` and
+  `strtok_r` need `_POSIX_C_SOURCE` or `_DEFAULT_SOURCE`.
+- `<ctype.h>`: `isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`,
+  `isgraph`, `islower`, `isprint`, `ispunct`, `isspace`, `isupper`,
+  `isxdigit`, `tolower`, `toupper` (ASCII, C locale, inlined).
+- `<stdlib.h>`: `abs`, `labs`, `llabs`, `div`, `ldiv`, `lldiv`, `atoi`,
+  `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`, `rand`,
+  `srand`, `rand_r`; `malloc`, `free`, `calloc`, `realloc` (nano-malloc,
+  `NULL` with `ENOMEM` when the arena is full). `long` is 64-bit.
+- `<errno.h>`: a global `errno`.
+- `<math.h>` (float only, UdonLibC's header): `sqrtf`, `expf`, `exp2f`,
+  `logf`, `log2f`, `log10f`, `powf`, `sinf`, `cosf`, `tanf`, `asinf`,
+  `acosf`, `atanf`, `atan2f`, `floorf`, `ceilf`, `fabsf`, `rintf`,
+  `nearbyintf` (`UnityEngineMathf` externs); `truncf`, `roundf`, `modff`,
+  `copysignf`, `fminf`, `fmaxf`, `fmaf` (not fused), `fmodf`, `ldexpf`,
+  `frexpf` (C); `fpclassify`, `isnan`, `isinf`, `isfinite`, `isnormal`,
+  `signbit`, the comparison macros, `INFINITY`, `NAN`, `HUGE_VALF` and the
+  `M_*` constants as `float`. No `errno`, no exceptions.
+- `<stdio.h>` (stage 1, UdonLibC's header, unbuffered): `fputc`, `putc`,
+  `putchar`, `fputs`, `puts`, `fwrite`, `fflush`, `fgetc`, `getc`,
+  `getchar`, `fgets`, `fread`, `feof`, `ferror`, `clearerr`, `EOF`,
+  `stdin`, `stdout`, `stderr`. A Host may instead define the hooks
+  `udonlibc_write`, `udonlibc_read` and optionally `udonlibc_flush`
+  (`<udonlibc/stdio_hooks.h>`).
+- `<udonhost/utf.h>`: `udonUtf8Decode`, `udonUtf8Encode`, `udonUtf16Decode`,
+  `udonUtf16Encode`, `udonUtf8ToUtf16`, `udonUtf16ToUtf8`,
+  `udonUtf8CodePointCount`, `udonUtf16CodePointCount` (U+FFFD for invalid
+  input, `snprintf`-style converters).
+- `<udonhost/array.h>`: `udonInt32ArrayWrite`, `udonInt32ArrayRead`,
+  `udonInt32ArrayWriteBytes`, `udonInt32ArrayReadBytes`,
+  `udonInt32ArrayWriteUtf16`, `udonStringToUtf16`, `udonStringToUtf8`.
+- `<udonhost/sort.h>`: `udonSortInt32`, `udonSortFloat` (`System.Array.Sort`
+  on the raw heap).
+- UdonCL headers every Host sees, lowered as intrinsics without a link
+  library: `udonStringFromUtf16` (`<udoncl/string.h>`); `udonDebugLog`,
+  `udonDebugLogWarning`, `udonDebugLogError` (`<udoncl/debug.h>`);
+  `udonRawMemoryArray`, `udonRawMemoryWordIndex` (`<udoncl/raw_memory.h>`,
+  SPIR only). In a native build the string and debug functions are only
+  declared.
+- Declared but not provided (link error "requires a definition"): the
+  other Picolibc `string.h`/`stdlib.h` functions, such as `strdup`,
+  `strerror`, `strtok`, `strtod`, `atof`, `aligned_alloc`, `reallocarray`,
+  `qsort` and `bsearch`.
+- Not yet: the `printf`/`scanf` families need varargs (stage 2); `qsort`,
+  `bsearch` and Picolibc `FILE` streams need indirect calls (stage 3);
+  `double` is not supported (no f64 storage on the Host).
+
 ## Packages
 
 - `libraries/udonlibc` (`UdonLibCConfig.cmake`, target `UdonLibC::libc`): the
