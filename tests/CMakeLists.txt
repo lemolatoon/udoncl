@@ -727,7 +727,7 @@ add_test(NAME llvm-memory-diagnostics
     "${CMAKE_CURRENT_SOURCE_DIR}/recovery/memory-invalid.mlir"
 )
 # One recovered LLVM fixture each, run natively against its original.
-foreach(fixture IN ITEMS byte-offset-table)
+foreach(fixture IN ITEMS byte-offset-table two-dimensional-table)
   add_test(NAME llvm-recovery-${fixture}
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/recovery/differential.py"
@@ -737,6 +737,8 @@ foreach(fixture IN ITEMS byte-offset-table)
       "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}.ll"
       "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}-harness.c")
 endforeach()
+# Not fixed yet: the initial value of a two-dimensional table keeps its shape.
+set_tests_properties(llvm-recovery-two-dimensional-table PROPERTIES WILL_FAIL TRUE)
 add_test(NAME host-runtime-lowering
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
     $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
@@ -1301,7 +1303,7 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   # each builds as a Unity library through the package, and the same Host C,
   # linked natively, runs over an OpenCL API that draws the artifact's kernel
   # shaders on the native renderer.
-  foreach(case IN ITEMS two_buffers constant_table)
+  foreach(case IN ITEMS two_buffers constant_table constant_rows)
     string(REPLACE "_" "-" name "host-lowering-${case}")
     add_executable(${name}-runner boundary/host_lowering_runner.cpp
       "${CMAKE_CURRENT_SOURCE_DIR}/build/host_lowering/${case}.c")
@@ -1325,6 +1327,10 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         --output "${PROJECT_BINARY_DIR}/tests/${name}")
     set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
   endforeach()
+  # Not fixed yet: the initial value of a two-dimensional table keeps its
+  # shape ("'memref.global' op initial value shape expected to be 8 but was
+  # 2, 4").
+  set_tests_properties(host-lowering-constant-rows PROPERTIES WILL_FAIL TRUE)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)
