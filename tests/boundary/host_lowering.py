@@ -206,11 +206,31 @@ def check_constant_table(args, case="constant_table"):
     print(f"{case} columns={len(columns)}")
 
 
+def check_equality_latch(args):
+    """Loops whose latch compares the index with `!=`."""
+    artifact, manifest = build(args, "equality_latch")
+    assert not manifest.get("device", {}).get("kernels"), manifest.get("device")
+    seeds = [0, 1, -3, 1000]
+    commands = ["initialize"]
+    for seed in seeds:
+        commands += [f"run {seed}", "result 2"]
+    host = Host(args, artifact, manifest)
+    lines = host.execute(commands + ["dispose"])
+    assert status(lines[0]) == ("initialize", CL_SUCCESS, 0), lines[0]
+    for index, seed in enumerate(seeds):
+        assert status(lines[1 + 2 * index]) == ("run", CL_SUCCESS, 0), lines[1 + 2 * index]
+        expected = [f32_bits(float(16 * seed + 120)), f32_bits(float(seed + 15))]
+        assert words(lines[2 + 2 * index]) == expected, (seed, lines[2 + 2 * index])
+    assert status(lines[-1]) == ("dispose", CL_SUCCESS, 0), lines[-1]
+    print(f"equality_latch seeds={len(seeds)}")
+
+
 CASES = {
     "two_buffers": check_two_buffers,
     "constant_table": check_constant_table,
     # The same sites as a two-dimensional table.
     "constant_rows": lambda args: check_constant_table(args, "constant_rows"),
+    "equality_latch": check_equality_latch,
 }
 
 

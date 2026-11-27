@@ -20,7 +20,7 @@ foreach(case IN ITEMS two_buffers)
 endforeach()
 
 # Hosts without OpenCL.
-foreach(case IN ITEMS constant_table constant_rows)
+foreach(case IN ITEMS constant_table constant_rows equality_latch)
   udoncl_add_host_library(host_lowering_${case}_host ${case}.c)
   string(REPLACE "_" "-" target "host-lowering-${case}")
   udoncl_add_unity_library(${target} HOST_LIBRARIES host_lowering_${case}_host)
