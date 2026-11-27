@@ -35,6 +35,7 @@ Shader "UdonCL/Samples/Water MD Particles"
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.5
+            #pragma multi_compile_instancing
             #include "UnityCG.cginc"
 
             Texture2D<float4> _Particles;
@@ -48,11 +49,18 @@ Shader "UdonCL/Samples/Water MD Particles"
             float4 _LiquidColor;
             float4 _UnmeasuredColor;
 
+            struct appdata
+            {
+                uint vertex : SV_VertexID;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
             struct v2f
             {
                 float4 position : SV_POSITION;
                 float2 corner : TEXCOORD0;
                 float3 color : TEXCOORD1;
+                UNITY_VERTEX_OUTPUT_STEREO
             };
 
             float4 Texel(Texture2D<float4> words, uint width, uint texel)
@@ -60,10 +68,14 @@ Shader "UdonCL/Samples/Water MD Particles"
                 return words.Load(int3(texel % width, texel / width, 0));
             }
 
-            v2f vert(uint vertex : SV_VertexID)
+            v2f vert(appdata input)
             {
-                uint molecule = vertex >> 2;
-                uint corner = vertex & 3u;
+                v2f output;
+                // Single-pass instanced stereo selects the eye's matrices.
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
+                uint molecule = input.vertex >> 2;
+                uint corner = input.vertex & 3u;
                 float3 position =
                     Texel(_Particles, (uint)_ParticlesWidth, 2u * molecule).xyz * _AngstromScale;
                 float2 offset = float2(
@@ -75,7 +87,6 @@ Shader "UdonCL/Samples/Water MD Particles"
                 float radius = _Radius * _AngstromScale * scale;
                 float3 view = UnityObjectToViewPos(position) + float3(offset * radius, 0.0);
 
-                v2f output;
                 output.position = mul(UNITY_MATRIX_P, float4(view, 1.0));
                 output.corner = offset;
                 float q = Texel(_Order, (uint)_OrderWidth, molecule).x;
