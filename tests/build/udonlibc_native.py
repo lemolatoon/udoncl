@@ -47,6 +47,10 @@ def main():
     parser.add_argument('--stdio-buffer-source', action='append', default=[],
                         help='stdio buffer backend source relative to '
                              'libraries/udonlibc')
+    parser.add_argument('--stdio-debuglog-source', action='append',
+                        default=[],
+                        help='stdio Debug.Log backend source relative to '
+                             'libraries/udonlibc')
     args = parser.parse_args()
     root = args.root.resolve()
     picolibc = root / 'third_party/picolibc'
@@ -113,6 +117,29 @@ def main():
     run_tests(args.clang, runtime, output / 'udonlibc-native-stdio-buffer',
               [buffer_main, buffer_test, *buffer_objects, *objects],
               ['stdio_buffer'])
+
+    # The Debug.Log backend (UdonLibC::stdio_debuglog) defines the hooks as
+    # well, so it gets a third executable, with lines of 8 bytes. Its test
+    # defines udonStringFromUtf16 and udonDebugLog*, which <udoncl/debug.h>
+    # only declares natively, to record the messages.
+    debuglog_flags = [*library_flags, f'-I{root / "include"}',
+                      '-DUDONLIBC_STDIO_DEBUGLOG_LINE_BYTES=8']
+    debuglog_objects = []
+    for source in args.stdio_debuglog_source:
+        debuglog_objects.append(
+            output / f'debuglog-{Path(source).stem}{extension}')
+        run([args.clang, *debuglog_flags, '-c',
+             root / 'libraries/udonlibc' / source, '-o', debuglog_objects[-1]])
+    debuglog_test = output / f'udonlibc_stdio_debuglog{extension}'
+    run([args.clang, *debuglog_flags, '-c',
+         root / 'tests/runtime/udonlibc_stdio_debuglog.c', '-o',
+         debuglog_test])
+    debuglog_main = output / f'udonlibc_main_stdio_debuglog{extension}'
+    run([args.clang, *runtime, '-std=c11', '-DUDONLIBC_STDIO_DEBUGLOG_MAIN',
+         '-c', root / 'tests/runtime/udonlibc_main.c', '-o', debuglog_main])
+    run_tests(args.clang, runtime, output / 'udonlibc-native-stdio-debuglog',
+              [debuglog_main, debuglog_test, *debuglog_objects, *objects],
+              ['stdio_debuglog'])
 
 
 def run_tests(clang, runtime, executable, objects, modules):

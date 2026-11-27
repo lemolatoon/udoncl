@@ -106,6 +106,13 @@ set(UDONLIBC_HEAP_SOURCES
 set(UDONLIBC_STDIO_BUFFER_SOURCES
   backends/stdio_buffer.c)
 
+# The stdio Debug.Log backend (UdonLibC::stdio_debuglog), relative to
+# libraries/udonlibc. It is Host C like the buffer backend: each Host sets
+# its line length (UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES), so it joins the Host
+# unit instead of a link library.
+set(UDONLIBC_STDIO_DEBUGLOG_SOURCES
+  backends/stdio_debuglog.c)
+
 # Udon extern stubs written in MLIR, relative to libraries/udonlibc. Each is
 # built into its own Host link library, udonlibc-<name>.mlirbc.
 set(UDONLIBC_EXTERN_STUBS

@@ -1182,6 +1182,9 @@ endforeach()
 foreach(source IN LISTS UDONLIBC_STDIO_BUFFER_SOURCES)
   list(APPEND udonlibc_native_arguments --stdio-buffer-source "${source}")
 endforeach()
+foreach(source IN LISTS UDONLIBC_STDIO_DEBUGLOG_SOURCES)
+  list(APPEND udonlibc_native_arguments --stdio-debuglog-source "${source}")
+endforeach()
 add_test(NAME udonlibc-native
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_native.py"

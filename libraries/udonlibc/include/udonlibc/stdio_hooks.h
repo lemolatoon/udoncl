@@ -4,11 +4,12 @@
  * Every stdio function reads and writes through udonlibc_write and
  * udonlibc_read, and fflush calls udonlibc_flush.
  * Exactly one provider defines them: a bundled backend that the Host links
- * (UdonLibC::stdio_buffer) or the Host's own definitions. A Host that calls
- * a stdio function without a provider fails to compile ("Unity library
- * helper requires a definition: udonlibc_write"). A Host that defines them
- * and also links UdonLibC::stdio_buffer, whose definitions are Host sources,
- * has two definitions and fails to link.
+ * (UdonLibC::stdio_buffer or UdonLibC::stdio_debuglog) or the Host's own
+ * definitions. A Host that calls a stdio function without a provider fails
+ * to compile ("Unity library helper requires a definition:
+ * udonlibc_write"). A Host that defines them and also links a backend,
+ * whose definitions are Host sources, or that links both backends, has two
+ * definitions and fails to link.
  *
  * fd is 0 (stdin), 1 (stdout) or 2 (stderr).
  *

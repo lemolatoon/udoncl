@@ -44,7 +44,7 @@ operation.
 - `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
   the Picolibc sources, UdonLibC's own C sources (`src/math`, `src/stdio`,
   `src/malloc`), the Host C sources that consumers compile (`host/heap.c`,
-  `backends/stdio_buffer.c`), the MLIR
+  `backends/stdio_buffer.c`, `backends/stdio_debuglog.c`), the MLIR
   modules of Udon extern stubs (`src/math/mathf.mlir`), the public include
   directories
   (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
@@ -335,9 +335,49 @@ operation.
     off. A full stdin likewise takes only what fits. An empty stdin reads 0
     bytes, which is the end of the file. A Host that links the backend and
     also defines the hooks fails to link ("symbol multiply defined").
-  - TODO: a `Debug.Log` backend (`UnityEngine.Debug.Log` of each line of
-    stdout and stderr) needs an Udon operation that builds a
-    `System.String` from Host bytes, which the compiler does not have yet.
+  - `UdonLibC::stdio_debuglog`
+    (`libraries/udonlibc/backends/stdio_debuglog.c`) is the bundled
+    `Debug.Log` backend. Like the buffer backend it is Host C installed as
+    source that links `UdonLibC::libc` and joins the Host unit:
+
+    ```cmake
+    target_link_libraries(app INTERFACE UdonLibC::stdio_debuglog)
+    target_compile_definitions(app INTERFACE
+                               UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES=128)
+    ```
+
+    It collects one line per output stream, of at most
+    `UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES` bytes (default 256, a power of two
+    of at least 4, so every index is masked), and logs it with
+    `udonDebugLog` (stdout) or `udonDebugLogError` (stderr) of the
+    `System.String` that `udonStringFromUtf16` builds from its UTF-16 code
+    units: `UnityEngine.Debug.Log`/`LogError` of a `string` made from a
+    `char[]`.
+    - A newline logs the line without the newline; an empty line is an
+      empty message. A byte that does not fit in a full line first logs the
+      line, so a longer line is logged in pieces of that many bytes (and a
+      line of exactly that many bytes is one message). A piece ends before
+      a UTF-8 sequence it would cut, which starts the next piece.
+      `fflush` (`udonlibc_flush`) logs a partial line; `fflush(NULL)` logs
+      stdout's, then stderr's.
+    - The bytes are decoded as UTF-8: invalid UTF-8 becomes U+FFFD, one per
+      maximal subpart as in UdonHostUtils, and a sequence that the end of
+      the line or `fflush` cuts off is one U+FFFD. Code points above U+FFFF
+      become surrogate pairs.
+    - The backend has its own small decoder rather than linking
+      UdonHostUtils: UdonLibC stays usable without UdonHostUtils, and the
+      decoder must tell a sequence cut off by the end of a full line (kept
+      for the next piece) from an invalid one, which the `snprintf`-style
+      converters of `<udonhost/utf.h>` do not report.
+    - `udonlibc_write` accepts every byte; stdin has no input
+      (`udonlibc_read` returns 0, the end of the file). A Host that links
+      both backends, or a backend and its own hooks, fails to link
+      ("symbol multiply defined").
+    - The lengths of the two lines are separate variables, not an `int`
+      array: Clang indexes an `int` array with a constant index by bytes
+      (`getelementptr i8, @lengths, 4`), which the Host memory recovery of
+      an array that is not part of the raw heap rejects ("GEP type
+      reinterpretation").
 
 ## UdonHostUtils package
 
@@ -543,10 +583,10 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
    conversion and `rand`, `errno`, the `float` subset of `math.h`, and
    the byte I/O of `stdio.h` (`putchar`, `puts`, `fputs`, `fwrite`, `fgetc`,
    `fgets`, `fread`, ...). stdio goes through link-time hooks
-   `udonlibc_write`/`udonlibc_read`. The bundled backends are a buffer
-   backend that U# drains and fills (`UdonLibC::stdio_buffer`) and a
-   `Debug.Log` backend (not yet: it needs `System.String` construction); a
-   user may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
+   `udonlibc_write`/`udonlibc_read` (and the optional `udonlibc_flush`).
+   The bundled backends are a buffer backend that U# drains and fills
+   (`UdonLibC::stdio_buffer`) and a `Debug.Log` backend
+   (`UdonLibC::stdio_debuglog`); a user may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
    nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB,
    `UdonLibC::heap`). Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler, then the `printf` family.
@@ -587,7 +627,14 @@ library functions.
   fewer bytes or fail, and read a scripted input. The stdio buffer backend
   defines the hooks too, so its test (with `UDONLIBC_STDIO_BUFFER_BYTES=8`)
   is a second executable, `udonlibc-native-stdio-buffer`, that links the
-  backend instead and uses the default `udonlibc_flush`. The
+  backend instead and uses the default `udonlibc_flush`. The `Debug.Log`
+  backend is a third executable, `udonlibc-native-stdio-debuglog`, with
+  `UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES=8`; its test defines
+  `udonStringFromUtf16` and `udonDebugLog*`, which `<udoncl/debug.h>` only
+  declares natively, to record each message with its UTF-16 code units,
+  and checks line splitting, `fflush`, two-, three- and four-byte
+  sequences (also across pieces) and U+FFFD for invalid and cut-off
+  sequences. The
   malloc test runs nano-malloc over `host/heap.c` with
   `UDONLIBC_HEAP_BYTES=4096`: block reuse, `calloc` zeroing and overflow,
   `realloc` growing, shrinking, `NULL` and 0, and exhaustion of the arena
@@ -605,7 +652,11 @@ library functions.
   udonlibc_write". A Host that links `UdonLibC::stdio_buffer` with a
   capacity of 1024 has the backend's exports next to its own and calls the
   `SystemInt32Array` externs; one that also defines the hooks fails to
-  link. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
+  link. A Host that links `UdonLibC::stdio_debuglog` with lines of 128
+  bytes and calls `puts`, `fputs(stderr)`, `putchar` and `fflush` builds a
+  `SystemCharArray` and a `SystemString` and calls
+  `UnityEngineDebug.__Log__SystemObject__SystemVoid` and `__LogError__`;
+  one that links both backends fails to link. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
   links `UdonLibC::heap` links them and `sbrk` and has an arena of
   `UDONLIBC_HEAP_BYTES` (4096) bytes; the same Host with the default arena
   has exactly 65536 - 4096 bytes more raw heap. Without `UdonLibC::heap`

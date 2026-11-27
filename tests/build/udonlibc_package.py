@@ -78,6 +78,21 @@ DEFAULT_HEAP_BYTES = 65536
 # The exports of the stdio buffer backend (UdonLibC::stdio_buffer).
 STDIO_BUFFER_EXPORTS = ['UdonlibcStdioDrain', 'UdonlibcStdioPending',
                         'UdonlibcStdioFeed']
+# The Debug.Log backend (UdonLibC::stdio_debuglog) defines udonlibc_flush,
+# which replaces the default of the link library.
+STDIO_DEBUGLOG_LINKED = ['puts', 'fputs', 'fputc', 'putchar', 'fflush',
+                         'udonlibc_write', 'udonlibc_flush']
+# A line becomes a System.String: a char[] filled from the UTF-16 code units
+# in Host memory, then the string of its chars, which Debug.Log (stdout) or
+# Debug.LogError (stderr) logs.
+STDIO_DEBUGLOG_EXTERNS = [
+    'SystemCharArray.__ctor__SystemInt32__SystemCharArray',
+    'SystemCharArray.__Set__SystemInt32_SystemChar__SystemVoid',
+    'SystemString.__ctor__SystemCharArray_SystemInt32_SystemInt32__'
+    'SystemString',
+    'UnityEngineDebug.__Log__SystemObject__SystemVoid',
+    'UnityEngineDebug.__LogError__SystemObject__SystemVoid',
+]
 
 
 def run(command, **kwargs):
@@ -238,6 +253,31 @@ def main():
     # Hooks defined by the Host and by the buffer backend do not link.
     both = run([args.cmake, '--build', consumer, '--target',
                 'stdio_both_unity'], text=True, capture_output=True)
+    assert both.returncode != 0, both.stdout
+    assert ("Linking globals named 'udonlibc_write': symbol multiply "
+            'defined' in both.stdout + both.stderr), (both.stdout,
+                                                      both.stderr)
+
+    # <stdio.h> with the Debug.Log backend, whose lines are 128 bytes long.
+    run([args.cmake, '--build', consumer, '--target', 'stdio_debuglog_unity'],
+        check=True)
+    artifact = consumer / 'udoncl' / 'stdio_debuglog_unity' / 'artifact'
+    uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
+    check_exports(uasm, ['Greet'])
+    for export in STDIO_BUFFER_EXPORTS:
+        assert export not in uasm, (export, uasm)
+    for name in STDIO_DEBUGLOG_EXTERNS:
+        assert f'EXTERN, "{name}"' in uasm, (name, uasm)
+    assert 'UnityEngineDebug.__LogWarning__' not in uasm, uasm
+    check_linked(artifact, STDIO_DEBUGLOG_LINKED, ['fgets', 'fwrite'])
+    recovered = (artifact / 'frontend.recovered.mlir').read_text(
+        encoding='utf-8')
+    assert '!llvm.array<128 x i8>' in recovered, 'line length'
+    check_no_arena(artifact)
+
+    # Both backends define the hooks.
+    both = run([args.cmake, '--build', consumer, '--target',
+                'stdio_backends_unity'], text=True, capture_output=True)
     assert both.returncode != 0, both.stdout
     assert ("Linking globals named 'udonlibc_write': symbol multiply "
             'defined' in both.stdout + both.stderr), (both.stdout,

@@ -61,6 +61,25 @@ udoncl_add_host_library(stdio_both_host
 target_link_libraries(stdio_both_host INTERFACE UdonLibC::stdio_buffer)
 udoncl_add_unity_library(stdio_both_unity HOST_LIBRARIES stdio_both_host)
 
+# <stdio.h> with the bundled Debug.Log backend: each line of stdout and
+# stderr is a UnityEngine.Debug.Log or LogError message. Its sources join the
+# Host unit, so the Host's definitions set its line length.
+udoncl_add_host_library(stdio_debuglog_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_debuglog_host.c")
+target_link_libraries(stdio_debuglog_host INTERFACE UdonLibC::stdio_debuglog)
+target_compile_definitions(stdio_debuglog_host INTERFACE
+                           UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES=128)
+udoncl_add_unity_library(stdio_debuglog_unity
+                         HOST_LIBRARIES stdio_debuglog_host)
+
+# A Host that links both backends has two definitions of the hooks.
+udoncl_add_host_library(stdio_backends_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_debuglog_host.c")
+target_link_libraries(stdio_backends_host INTERFACE UdonLibC::stdio_buffer
+                      UdonLibC::stdio_debuglog)
+udoncl_add_unity_library(stdio_backends_unity
+                         HOST_LIBRARIES stdio_backends_host)
+
 # malloc over the arena of UdonLibC::heap: the Host's UDONLIBC_HEAP_BYTES sets
 # its size (default 65536 bytes), so the same Host with the default arena
 # has exactly 65536 - 4096 bytes more raw heap. A Host that links only

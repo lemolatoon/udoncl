@@ -35,6 +35,15 @@ find_dependency(UdonCL 0.1 CONFIG)
 #
 #   target_link_libraries(app INTERFACE UdonLibC::stdio_buffer)
 #   target_compile_definitions(app INTERFACE UDONLIBC_STDIO_BUFFER_BYTES=1024)
+#
+# UdonLibC::stdio_debuglog is the Debug.Log backend: Host C sources that
+# define the stdio hooks to log each line of stdout with
+# UnityEngine.Debug.Log and each line of stderr with Debug.LogError. Its
+# sources join the unit of the linking Host library too
+# (UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES, default 256 bytes per line). A Host
+# links at most one backend:
+#
+#   target_link_libraries(app INTERFACE UdonLibC::stdio_debuglog)
 get_filename_component(_UDONLIBC_CONFIG_DIR "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
 get_filename_component(_UDONLIBC_INSTALL_PREFIX "${_UDONLIBC_CONFIG_DIR}/../../.." ABSOLUTE)
 get_filename_component(_UDONLIBC_SOURCE_HINT "${_UDONLIBC_CONFIG_DIR}/.." ABSOLUTE)
@@ -68,7 +77,7 @@ if(NOT EXISTS "${UDONLIBC_LINK_LIBRARY}")
     "the udonlibc target of UdonCL or set UDONLIBC_LINK_LIBRARY.")
 endif()
 # UDONLIBC_COMPILE_DEFINITIONS, UDONLIBC_EXTERN_STUBS, UDONLIBC_HEAP_SOURCES,
-# UDONLIBC_STDIO_BUFFER_SOURCES
+# UDONLIBC_STDIO_BUFFER_SOURCES, UDONLIBC_STDIO_DEBUGLOG_SOURCES
 include("${_UDONLIBC_SOURCES_FILE}")
 # The Udon extern stub libraries (udonlibc-mathf.mlirbc, ...) are built and
 # installed next to udonlibc.mlirbc.
@@ -125,6 +134,21 @@ if(NOT TARGET udonlibc_stdio_buffer)
 endif()
 if(NOT TARGET UdonLibC::stdio_buffer)
   add_library(UdonLibC::stdio_buffer ALIAS udonlibc_stdio_buffer)
+endif()
+
+# The Debug.Log backend is compiled as Host sources of its consumers.
+if(NOT TARGET udonlibc_stdio_debuglog)
+  set(_UDONLIBC_STDIO_DEBUGLOG_SOURCES)
+  foreach(_source IN LISTS UDONLIBC_STDIO_DEBUGLOG_SOURCES)
+    list(APPEND _UDONLIBC_STDIO_DEBUGLOG_SOURCES
+         "${_UDONLIBC_SOURCE_ROOT}/${_source}")
+  endforeach()
+  udoncl_add_host_library(udonlibc_stdio_debuglog
+                          ${_UDONLIBC_STDIO_DEBUGLOG_SOURCES})
+  target_link_libraries(udonlibc_stdio_debuglog INTERFACE UdonLibC::libc)
+endif()
+if(NOT TARGET UdonLibC::stdio_debuglog)
+  add_library(UdonLibC::stdio_debuglog ALIAS udonlibc_stdio_debuglog)
 endif()
 
 set(UdonLibC_VERSION 0.1.0)
