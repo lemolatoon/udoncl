@@ -101,3 +101,19 @@ __kernel void water_neighbor_build(__global const float *state,
   }
   list[word] = found;
 }
+
+/* The mutual neighbor list: entry j of particle i is kept only when i is
+ * also in j's list, so the pair relation is symmetric and every particle
+ * finds all the energy terms it takes part in. NDRange 8192 x 8. */
+__kernel void water_neighbor_mutual(__global const uint *list,
+                                    __global uint *mutual) {
+  uint word = water_word(), i = (word >> 4) & WATER_PARTICLE_MASK;
+  uint j = list[word], kept = WATER_NO_NEIGHBOR;
+  if (j < WATER_PARTICLES) {
+    uint base = (j & WATER_PARTICLE_MASK) * WATER_NEIGHBORS;
+    for (uint slot = 0; slot < WATER_NEIGHBORS; ++slot)
+      if (list[base + slot] == i)
+        kept = j;
+  }
+  mutual[word] = kept;
+}

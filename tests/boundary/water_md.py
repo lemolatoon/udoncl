@@ -208,9 +208,44 @@ def check_neighbor_build(device):
         print(f"neighbor_build[{name}] exact={len(actual) - mismatches}/{len(actual)} entries={filled}")
 
 
+def rebuild(device, state="state", mutual="mutual"):
+    """Queue the three dispatches of a neighbor-list rebuild."""
+    device.dispatch("water_neighbor_count", "counts", [state])
+    device.dispatch("water_neighbor_build", "list", [state, "counts"])
+    device.dispatch("water_neighbor_mutual", mutual, ["list"])
+
+
+def symmetric(mutual):
+    count = len(mutual)
+    pairs = {(i, int(j)) for i in range(count) for j in mutual[i] if j < count}
+    return all((j, i) in pairs for i, j in pairs)
+
+
+def check_neighbor_mutual(device):
+    cases = {"ice": ice_state(5), "dense": ice_state(6, noise=0.25, scale=0.88)}
+    readbacks = {}
+    for name, state in cases.items():
+        device.load("state", state.view(np.float32))
+        rebuild(device)
+        readbacks[name] = device.save("mutual")
+    device.execute()
+    for name, state in cases.items():
+        actual = readbacks[name](np.uint32).reshape(-1, ref.NEIGHBORS)
+        neighbors = ref.neighbor_list(state[:, 0:3])
+        expected = ref.mutual_list(neighbors)
+        mismatches = int((actual != expected).any(axis=1).sum())
+        assert mismatches == 0, (name, mismatches, np.argwhere(actual != expected)[:5])
+        assert symmetric(actual), name
+        dropped = int((neighbors != ref.NO_NEIGHBOR).sum() - (actual != ref.NO_NEIGHBOR).sum())
+        if name == "dense":
+            assert dropped > 0
+        print(f"neighbor_mutual[{name}] exact={len(actual) - mismatches}/{len(actual)} symmetric dropped={dropped}")
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
     "neighbor_build": check_neighbor_build,
+    "neighbor_mutual": check_neighbor_mutual,
 }
 
 
