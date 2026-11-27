@@ -118,10 +118,7 @@ __kernel void water_neighbor_mutual(__global const uint *list,
   mutual[word] = kept;
 }
 
-/* The interaction cutoff a sigma, squared. */
-#define WATER_CUTOFF_R2 (WATER_CUTOFF * WATER_CUTOFF)
-
-/* The mW pair energy phi2(r) for r^2 < WATER_CUTOFF_R2; *slope is
+/* The mW pair energy phi2(r) for r^2 < WATER_INTERACTION_R2; *slope is
  * (d phi2 / dr) / r, so the force on i from j is *slope * (r_j - r_i). */
 INLINE float water_pair(float r2, float *slope) {
   float r = sqrt(r2), gap = r - WATER_CUTOFF;
@@ -144,7 +141,7 @@ INLINE float water_leg(float r2, float *slope) {
 }
 
 /* The mW triplet energy phi3 of a centre with legs u and w (vectors from the
- * centre, both shorter than the cutoff), and its gradient with respect to u
+ * centre, both inside WATER_INTERACTION_R2), and its gradient with respect to u
  * (*gu*) and w (*gw*). */
 INLINE float water_triplet(float ux, float uy, float uz, float u2, float wx,
                            float wy, float wz, float w2, float *gux, float *guy,
@@ -189,7 +186,7 @@ __kernel void water_force(__global const float *state,
       float xj = state[jbase], yj = state[jbase + 1u], zj = state[jbase + 2u];
       float ux = xj - x, uy = yj - y, uz = zj - z;
       float u2 = ux * ux + uy * uy + uz * uz;
-      if (u2 < WATER_CUTOFF_R2) {
+      if (u2 < WATER_INTERACTION_R2) {
         float slope;
         energy += 0.5f * water_pair(u2, &slope);
         fx += slope * ux;
@@ -204,7 +201,7 @@ __kernel void water_force(__global const float *state,
             float wx = state[kbase] - x, wy = state[kbase + 1u] - y,
                   wz = state[kbase + 2u] - z;
             float w2 = wx * wx + wy * wy + wz * wz;
-            if (w2 < WATER_CUTOFF_R2) {
+            if (w2 < WATER_INTERACTION_R2) {
               energy += water_triplet(ux, uy, uz, u2, wx, wy, wz, w2, &gux,
                                       &guy, &guz, &gwx, &gwy, &gwz);
               fx += gux + gwx;
@@ -222,7 +219,7 @@ __kernel void water_force(__global const float *state,
             float wx = state[kbase] - xj, wy = state[kbase + 1u] - yj,
                   wz = state[kbase + 2u] - zj;
             float w2 = wx * wx + wy * wy + wz * wz;
-            if (w2 < WATER_CUTOFF_R2) {
+            if (w2 < WATER_INTERACTION_R2) {
               water_triplet(-ux, -uy, -uz, u2, wx, wy, wz, w2, &gux, &guy, &guz,
                             &gwx, &gwy, &gwz);
               fx -= gux;

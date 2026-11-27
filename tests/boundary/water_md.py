@@ -249,8 +249,26 @@ FORCE_TOLERANCE = 2e-3
 ENERGY_TOLERANCE = 2e-4
 
 
+def cutoff_state():
+    """Ice plus an isolated pair whose float32 r^2 is the float just below
+    the squared cutoff; its float32 square root rounds up to a sigma itself."""
+    state = ice_state(18)
+    state[0, 0:3] = [20.0, 80.0, 20.0]
+    state[1, 0:3] = [20.813142776489258, 79.1456298828125, 24.141834259033203]
+    d = state[1, 0:3] - state[0, 0:3]
+    cutoff = np.float32(ref.A) * np.float32(ref.SIGMA)
+    r2 = (d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]
+    assert r2 < cutoff * cutoff and np.sqrt(r2) == cutoff
+    return state
+
+
 def check_force(device):
-    cases = {"ice": ice_state(7), "disordered": ice_state(8, noise=0.3), "dense": ice_state(9, noise=0.25, scale=0.88)}
+    cases = {
+        "ice": ice_state(7),
+        "disordered": ice_state(8, noise=0.3),
+        "dense": ice_state(9, noise=0.25, scale=0.88),
+        "cutoff": cutoff_state(),
+    }
     readbacks = {}
     for name, state in cases.items():
         device.load("state", state.view(np.float32))
@@ -263,6 +281,7 @@ def check_force(device):
         actual = readbacks[name][1](np.float32).reshape(-1, ref.FORCE_WORDS).astype(np.float64)
         assert np.array_equal(mutual, ref.mutual_list(ref.neighbor_list(state[:, 0:3])))
         force, energy = ref.forces(state[:, 0:3].astype(np.float64), mutual)
+        assert np.all(np.isfinite(actual)), (name, np.argwhere(~np.isfinite(actual))[:4])
         force_error = np.abs(actual[:, 0:3] - force).max()
         energy_error = np.abs(actual[:, 3] - energy).max()
         net = np.abs(actual[:, 0:3].sum(axis=0)).max()

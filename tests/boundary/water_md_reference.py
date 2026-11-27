@@ -47,6 +47,9 @@ SW_A = 7.049556277
 SW_B = 0.6022245584
 SW_GAMMA = 1.2
 CUTOFF = A * SIGMA
+# Pairs and legs interact below this r^2 (a sigma - 0.0199 A): beyond it the
+# cutoff exponentials are below exp(-120), zero in float32.
+INTERACTION_R2 = 18.375
 MASS = 18.015
 
 KCAL = 4.184e-4  # kcal/mol in g/mol A^2/fs^2
@@ -81,6 +84,7 @@ HEADER_VALUES = {
     "WATER_SW_B": SW_B,
     "WATER_SW_GAMMA": SW_GAMMA,
     "WATER_MASS": MASS,
+    "WATER_INTERACTION_R2": INTERACTION_R2,
     "WATER_KCAL": KCAL,
     "WATER_KB": KB,
     "WATER_BAND0_R2": BAND_R2[0],
@@ -248,8 +252,9 @@ def mutual_list(neighbors):
 
 
 def _cutoff_exp(r, scale):
-    """exp(scale sigma / (r - a sigma)) for r < a sigma, else 0, and its r derivative."""
-    inside = r < CUTOFF
+    """exp(scale sigma / (r - a sigma)) for r^2 < INTERACTION_R2, else 0, and
+    its r derivative."""
+    inside = r * r < INTERACTION_R2
     gap = np.where(inside, r - CUTOFF, -1.0)
     value = np.where(inside, np.exp(scale * SIGMA / gap), 0.0)
     return value, value * (-scale * SIGMA / (gap * gap))
@@ -485,10 +490,14 @@ def check_header(path):
     for name, expected in HEADER_VALUES.items():
         assert name in values, f"{name} missing from {path}"
         assert np.float32(values[name]) == np.float32(expected), (name, values[name], expected)
-    for name in ["WATER_BAND0_R2", "WATER_BAND1_R2", "WATER_BAND2_R2", "WATER_BAND3_R2", "WATER_ORDER_R2"]:
+    for name in ["WATER_BAND0_R2", "WATER_BAND1_R2", "WATER_BAND2_R2", "WATER_BAND3_R2", "WATER_ORDER_R2",
+                 "WATER_INTERACTION_R2"]:
         value = values[name]
         assert float(np.float32(value)) == value, f"{name} must be an exact float"
     assert BAND_R2[0] >= np.float32(CUTOFF) ** 2, "band 0 must cover the interaction cutoff"
+    # Beyond the interaction radius both cutoff exponentials underflow float32.
+    gap = math.sqrt(INTERACTION_R2) - CUTOFF
+    assert SIGMA / gap < -104.0 and SW_GAMMA * SIGMA / gap < -104.0, gap
     print(f"header_constants={len(HEADER_VALUES)}")
 
 

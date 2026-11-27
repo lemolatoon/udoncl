@@ -44,6 +44,13 @@
 #define WATER_SW_GAMMA 1.2f
 /* p = 4 and q = 0 are folded into the two-body expression. */
 #define WATER_CUTOFF (WATER_A * WATER_SIGMA)
+/* Pairs and triplet legs interact below r^2 = 18.375 (r = a sigma - 0.0199
+ * A). Beyond it exp(sigma / (r - a sigma)) < exp(-120) and
+ * exp(gamma sigma / (r - a sigma)) < exp(-144) are zero in float, so the
+ * truncation changes no float32 energy, and r - a sigma stays clear of 0
+ * after the float32 square root (just below a sigma it rounds up to a sigma
+ * and 1 / (r - a sigma) would be infinite). */
+#define WATER_INTERACTION_R2 18.375f
 #define WATER_MASS 18.015f
 
 /* kcal/mol expressed in g/mol A^2/fs^2, and the Boltzmann constant. */
