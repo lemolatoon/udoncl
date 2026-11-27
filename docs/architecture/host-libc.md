@@ -119,26 +119,30 @@ operation.
   `strtoull` (`ERANGE` and `EINVAL` in `errno`), `rand`, `srand` (Picolibc's
   64-bit linear congruential `random`/`srandom`, `RAND_MAX` 0x7fffffff) and
   `rand_r` (the minimal standard generator). `long` is 64-bit on the Host.
-  All of them are in the link library and checked natively, but today only
-  `div`, `ldiv`, `lldiv` and `errno` lower for Udon (64-bit signed division
-  and structure returns through a pointer work). The others stop at Host
-  compiler limits:
+  All of them are in the link library, checked natively and lowered for
+  Udon (`udonlibc-cmake-package` calls each of them). They rely on these
+  Host compiler expansions, since Udon has only signed SystemInt64 externs:
   - `abs`, `labs`, `llabs`: Clang emits `llvm.abs` for the builtin call in
-    the Host and for `i < 0 ? -i : i` in the library, and
-    `RaiseLLVMToScalar` has no mapping for `llvm.intr.abs` (it rejects its
-    `is_int_min_poison` attribute first).
+    the Host (so the library definitions are not linked) and for
+    `i < 0 ? -i : i` in the library; `vrc-expand-scalar-intrinsics`
+    expands it to a select of the value and its negation.
   - `atoi`, `atol`, `atoll`, `strtol`, `strtoll`: the overflow cutoff of
-    `strtoi.h` zero-extends an `i8` to `i64` ("unsupported unsigned integer
-    extension from 'i8' to 'i64'") and divides it with `udiv i64`
-    (`LowerScalar`: "unsigned Udon division/remainder currently requires
-    i32").
+    `strtoi.h` zero-extends an `i8` to `i64` (`LowerHostToUdonHL` extends
+    through i32) and divides with `udiv i64`. `LowerHostToUdonHL` expands
+    the unsigned i64 division and remainder with signed operations
+    (Hacker's Delight 9-3): a divisor of 2^63 or more gives 0 or 1, a
+    smaller one divides the halved dividend as a signed value and corrects
+    the doubled quotient by one.
   - `strtoul`, `strtoull`: `__builtin_mul_overflow` and
     `__builtin_add_overflow` on 64-bit values become
-    `llvm.umul.with.overflow.i64` and `llvm.uadd.with.overflow.i64`; udonclc
-    expands only `llvm.umul.with.overflow.i32`.
-  - `rand`, `srand`: `random` shifts its 64-bit state with `lshr i64`
-    ("logical right shift currently requires i32 operands").
-  - `rand_r`: `udiv i64` by 127773.
+    `llvm.umul.with.overflow.i64` and `llvm.uadd.with.overflow.i64`, which
+    `vrc-expand-scalar-intrinsics` expands (the product overflowed when
+    the multiplier is not zero and the product divided by it is not the
+    multiplicand; the sum when it is below an operand).
+  - `rand`, `srand`: `random` shifts its 64-bit state with `lshr i64`,
+    which `LowerHostToUdonHL` expands to the arithmetic shift masked below
+    the copies of the sign bit.
+  - `rand_r`: `udiv i64` by 127773, the halved division only.
 
   `stdlib.h` also declares functions UdonLibC does not provide yet, such as
   `strtod`, `atof` and `malloc`; calling them fails at link time ("requires
@@ -167,13 +171,19 @@ operation.
     fused multiply-add); `fmodf`, exact by binary long division with float
     subtractions; `ldexpf` and `frexpf` with subnormals; and
     `__fpclassifyf`. Clang folds classifying comparisons of one float
-    (`isnan(x) || isinf(x)`, `__builtin_isnormal`) into `llvm.is.fpclass`,
-    which the Host does not lower, so `fpclassify`, `isnan`, `isinf`,
-    `isfinite` and `isnormal` call `__fpclassifyf`.
+    (`isnan(x) || isinf(x)`, `__builtin_isnormal`) into `llvm.is.fpclass`.
+    The Host did not lower it when the header was written, so
+    `fpclassify`, `isnan`, `isinf`, `isfinite` and `isnormal` call
+    `__fpclassifyf`, and `islessgreater` is not `fcmp one`, which the Host
+    then lowered like `!=`. Both are lowered correctly now
+    (`vrc-expand-scalar-intrinsics` tests the bits for `llvm.is.fpclass`,
+    and `one` is `olt` or `ogt`); the macros stay correct as they are.
   - The C code avoids float comparisons that Clang turns into unordered
-    predicates (`ult`, `uge`, `ueq`, ...), which the Host does not lower:
-    `fmodf` compares the bits of non-negative floats and `roundf` truncates
-    twice the fraction.
+    predicates (`ult`, `uge`, `ueq`, ...), which the Host did not lower
+    then: `fmodf` compares the bits of non-negative floats and `roundf`
+    truncates twice the fraction. `LowerHostToUdonHL` now composes every
+    unordered predicate from the ordered System.Single comparisons and
+    `x != x`.
   - Clang emits `nearbyintf` as `llvm.nearbyint`, which the libcall
     rewrite turns into `rintf` (nothing observes the inexact exception
     that only `rint` raises), and `modff` as `llvm.modf`, which returns a

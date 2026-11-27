@@ -21,6 +21,11 @@ LINKED = [
     'islower', 'isprint', 'ispunct', 'isspace', 'isupper', 'isxdigit',
     'tolower', 'toupper',
     'div', 'ldiv', 'lldiv',
+    # <stdlib.h> conversions and pseudo-random numbers: strtol, strtoll,
+    # strtoul and strtoull divide, shift and check overflow in 64 bits; rand
+    # and srand are random and srandom.
+    'atoi', 'atol', 'atoll', 'strtol', 'strtoll', 'strtoul', 'strtoull',
+    'rand', 'srand', 'random', 'srandom', 'rand_r',
     # <math.h>: Udon extern stubs (MATH_EXTERNS) and C implementations.
     'sqrtf', 'expf', 'logf', 'log10f', 'powf', 'sinf', 'cosf', 'tanf',
     'asinf', 'acosf', 'atanf', 'atan2f', 'floorf', 'ceilf', 'rintf', 'exp2f',
@@ -38,13 +43,17 @@ MATH_EXTERNS = [
 ] + [
     MATHF.format(name, '_SystemSingle') for name in ['Pow', 'Atan2', 'Log']
 ]
+# Clang emits the builtin abs, labs and llabs as llvm.abs, which udonclc
+# expands natively, so the library definitions are not linked either.
 UNUSED = [
     'memcpy', 'memset', 'memcmp', 'strncat', 'strrchr', 'strcspn', 'strpbrk',
+    'abs', 'labs', 'llabs',
 ]
 EXPORTS = [
     'Measure', 'Compare', 'Search', 'Tokens', 'Classify', 'Convert',
-    'LibraryClassify', 'LibraryConvert', 'Divide', 'ErrorNumber', 'Externs',
-    'Implemented', 'ClassifyFloat', 'Constants',
+    'LibraryClassify', 'LibraryConvert', 'Divide', 'ErrorNumber', 'Magnitude',
+    'Parse', 'RandomNumber', 'Externs', 'Implemented', 'ClassifyFloat',
+    'Constants',
 ]
 
 
