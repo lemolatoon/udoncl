@@ -42,11 +42,15 @@ def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
     nested in the module, in order, into it and erases it: udonclc nests the
     recovered runtime-free Host C into an ONNX Host and the recovered OpenCL
     AOT runtime into the Host. Module attributes the Host does not have are
-    copied. A library symbol named like a Host symbol is resolved by name: a
-    library function definition replaces a Host function declaration of the
-    same type (a different type fails, naming both), and any other library
-    symbol is dropped for the Host's. Every other library operation is
-    appended.
+    copied. As in the LLVM linker, only symbols of external linkage resolve
+    by name: a private or internal symbol of either module (a private
+    function definition, an internal `udonhl.global`, a `memref.global`)
+    named like a symbol of the other is renamed to a name neither module
+    has, the library's first, and the references of its own module follow.
+    A library function replaces a Host function declaration of the same
+    type (a different type fails, naming both), an external definition in
+    both modules fails, and any other library symbol of external linkage is
+    dropped for the Host's. Every other library operation is appended.
   }];
   let dependentDialects = ["mlir::func::FuncDialect"];
 }

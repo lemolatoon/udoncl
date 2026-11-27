@@ -1129,9 +1129,11 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   other is renamed, the library's first, so the string literals clang names
   `@.str`, `@.str.1`, ... in every module stay apart and the runtime's
   kernel name table compares with its own. A library function definition
-  replaces the Host's declaration of it, with the same type, and other
-  library symbols of external linkage named like a Host symbol are dropped
-  for the Host's.
+  replaces the Host's declaration of it, with the same type, a symbol
+  both modules define fails the build ("Host library redefines ..."), and
+  a library declaration of a symbol the Host defines is dropped. Weak and
+  linkonce symbols never reach the linking: the recovery rejects every
+  linkage other than external, internal and private.
 - **Entry.** The NDRange is the constant global work size every
   `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
   records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on

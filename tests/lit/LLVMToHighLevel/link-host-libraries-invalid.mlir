@@ -10,3 +10,20 @@ module {
     }
   }
 }
+
+// -----
+
+// An external definition in both the Host and the library.
+module {
+  func.func @udoncl_entry() -> i32 {
+    %one = arith.constant 1 : i32
+    return %one : i32
+  }
+  module attributes {udoncl.host_library} {
+    // expected-error @+1 {{Host library redefines udoncl_entry, which the Host defines}}
+    func.func @udoncl_entry() -> i32 {
+      %two = arith.constant 2 : i32
+      return %two : i32
+    }
+  }
+}

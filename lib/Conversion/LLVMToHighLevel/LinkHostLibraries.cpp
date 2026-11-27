@@ -86,11 +86,16 @@ LogicalResult linkLibrary(ModuleOp destination, ModuleOp library) {
     }
     // Only a declaration or an external definition of either side is left
     // under a shared name: a library function replaces the Host's
-    // declaration of it, and any other library symbol is dropped for the
+    // declaration of it, an external definition in both modules fails, as
+    // in the LLVM linker, and any other library symbol is dropped for the
     // Host's.
     if (Operation *existing = symbols.lookup(symbol.getName())) {
       auto existingFunction = dyn_cast<func::FuncOp>(existing);
       auto libraryFunction = dyn_cast<func::FuncOp>(&operation);
+      if (linkageOf(&operation) == Linkage::External &&
+          linkageOf(existing) == Linkage::External)
+        return operation.emitError("Host library redefines ")
+               << symbol.getName() << ", which the Host defines";
       if (existingFunction && libraryFunction &&
           existingFunction.isDeclaration()) {
         if (existingFunction.getFunctionType() !=
