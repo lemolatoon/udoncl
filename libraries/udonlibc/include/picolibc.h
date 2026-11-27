@@ -58,8 +58,13 @@
 #define __OBSOLETE_MATH_FLOAT 0
 #define __OBSOLETE_MATH_DOUBLE 0
 
-/* The newlib release Picolibc 1.8.12 derives from. */
+/*
+ * The newlib release Picolibc 1.8.12 derives from (NEWLIB_VERSION in its
+ * meson.build and CMakeLists.txt). __NEWLIB_VERSION__ is not in
+ * picolibc.h.in, but the meson build of the release defines it too.
+ */
 #define _NEWLIB_VERSION "4.3.0"
+#define __NEWLIB_VERSION__ "4.3.0"
 #define __NEWLIB__ 4
 #define __NEWLIB_MINOR__ 3
 #define __NEWLIB_PATCHLEVEL__ 0

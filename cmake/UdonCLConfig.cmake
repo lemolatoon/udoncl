@@ -455,6 +455,45 @@ function(_udoncl_append_target_usage target expected_kind sources_var
     endforeach()
   endif()
 
+  # target_link_libraries(<target> INTERFACE <library>...) names further
+  # UdonCL libraries of the same kind, as in CMake: their sources join this
+  # unit and their include directories, definitions, compile options and
+  # Host link libraries apply to it (UdonLibC::libc). The ::@ directory
+  # markers that CMake records around links made from another directory are
+  # skipped; a link cycle is followed once.
+  get_target_property(_interface_links "${target}" INTERFACE_LINK_LIBRARIES)
+  if(_interface_links)
+    get_target_property(_target_name "${target}" ALIASED_TARGET)
+    if(NOT _target_name)
+      set(_target_name "${target}")
+    endif()
+    list(APPEND _UDONCL_TARGET_USAGE_STACK "${_target_name}")
+    foreach(_interface_link IN LISTS _interface_links)
+      if(_interface_link MATCHES "^::@")
+        continue()
+      endif()
+      if(_interface_link MATCHES "\\$<")
+        message(FATAL_ERROR
+          "Generator expressions in UdonCL link libraries are not supported yet: ${_interface_link}")
+      endif()
+      if(NOT TARGET "${_interface_link}")
+        message(FATAL_ERROR
+          "UdonCL target '${target}' links '${_interface_link}', which is "
+          "not an UdonCL ${expected_kind} library")
+      endif()
+      get_target_property(_linked_name "${_interface_link}" ALIASED_TARGET)
+      if(NOT _linked_name)
+        set(_linked_name "${_interface_link}")
+      endif()
+      if(_linked_name IN_LIST _UDONCL_TARGET_USAGE_STACK)
+        continue()
+      endif()
+      _udoncl_append_target_usage("${_interface_link}" "${expected_kind}"
+                                  _compiled_sources _dependencies _flags
+                                  _link_libraries)
+    endforeach()
+  endif()
+
   set(${sources_var} "${_compiled_sources}" PARENT_SCOPE)
   set(${dependencies_var} "${_dependencies}" PARENT_SCOPE)
   set(${flags_var} "${_flags}" PARENT_SCOPE)

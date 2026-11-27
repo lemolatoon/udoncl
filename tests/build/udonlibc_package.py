@@ -26,6 +26,22 @@ def run(command, **kwargs):
     return subprocess.run([str(item) for item in command], **kwargs)
 
 
+def check_artifact(artifact):
+    uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
+    for export in EXPORTS:
+        assert re.search(rf'^\s*\.export __\d+_{export}$', uasm, re.M), (
+            export, uasm)
+    # Only the library functions the Host calls are linked and raised.
+    recovered = (artifact / 'frontend.recovered.mlir').read_text(
+        encoding='utf-8')
+    functions = set(re.findall(r'func\.func (?:private )?@([A-Za-z_0-9]+)',
+                               recovered))
+    for name in LINKED:
+        assert name in functions, (name, sorted(functions))
+    for name in UNUSED:
+        assert name not in functions, (name, sorted(functions))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path)
@@ -61,23 +77,11 @@ def main():
         f'-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}',
         f'-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}',
     ], check=True)
-    run([args.cmake, '--build', consumer, '--target', 'string_unity'],
-        check=True)
-
-    artifact = consumer / 'udoncl/string_unity/artifact'
-    uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
-    for export in EXPORTS:
-        assert re.search(rf'^\s*\.export __\d+_{export}$', uasm, re.M), (
-            export, uasm)
-    # Only the library functions the Host calls are linked and raised.
-    recovered = (artifact / 'frontend.recovered.mlir').read_text(
-        encoding='utf-8')
-    functions = set(re.findall(r'func\.func (?:private )?@([A-Za-z_0-9]+)',
-                               recovered))
-    for name in LINKED:
-        assert name in functions, (name, sorted(functions))
-    for name in UNUSED:
-        assert name not in functions, (name, sorted(functions))
+    # string_unity links UdonLibC::libc with target_link_libraries;
+    # aggregate_unity names it next to its sources in an aggregate.
+    for unity in ['string_unity', 'aggregate_unity']:
+        run([args.cmake, '--build', consumer, '--target', unity], check=True)
+        check_artifact(consumer / 'udoncl' / unity / 'artifact')
 
     # A Host library that does not name UdonLibC::libc does not see
     # <string.h>.

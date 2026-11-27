@@ -68,21 +68,26 @@ operation.
   `UDONLIBC_LINK_LIBRARY` overrides the path.
 - `UdonLibC::libc` is a Host library without sources that carries the
   include directories, the compile definitions and the link library
-  (`UDONCL_HOST_LINK_LIBRARIES`). The include directories and definitions
-  reach the sources of the same `HOST_LIBRARIES` entry of
-  `udoncl_add_unity_library`, so a Host names it next to its sources in an
-  aggregate Host library:
+  (`UDONCL_HOST_LINK_LIBRARIES`). A Host library links it like a CMake
+  library:
 
   ```cmake
   find_package(UdonLibC 0.1 CONFIG REQUIRED)
-  udoncl_add_host_library(app_sources host.c)
-  add_library(app INTERFACE)
-  set_property(TARGET app PROPERTY UDONCL_HOST_LIBRARIES
-               app_sources UdonLibC::libc)
+  udoncl_add_host_library(app host.c)
+  target_link_libraries(app INTERFACE UdonLibC::libc)
   udoncl_add_unity_library(app_unity HOST_LIBRARIES app)
   ```
 
-  A Host library that does not name it does not see the UdonLibC headers.
+  `udoncl_add_unity_library` follows the `INTERFACE_LINK_LIBRARIES` of
+  UdonCL source libraries transitively, as CMake propagates usage
+  requirements: the sources of a linked library of the same kind join the
+  unit of the linking library, and its include directories, definitions,
+  compile options and Host link libraries apply to that unit. An aggregate
+  Host library may instead name it next to its sources
+  (`UDONCL_HOST_LIBRARIES app_sources UdonLibC::libc`); as a separate
+  `HOST_LIBRARIES` entry it is linked, but gives the other entries no
+  headers. A Host library that does not link it does not see the UdonLibC
+  headers.
 - The headers follow the C standard: `-std=c11` hides POSIX functions such
   as `strnlen` and `strtok_r` unless the Host defines `_POSIX_C_SOURCE`
   (or `_DEFAULT_SOURCE`) before including them.
@@ -184,7 +189,8 @@ library functions.
   test driver is not replaced. Native `long` and `size_t` differ from the
   SPIR Host (64-bit `long` and 32-bit `size_t`); the `string.h` code does
   not depend on them.
-- `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose
-  Host links `UdonLibC::libc` through the installed package, checks its
-  exports and that exactly the called library functions were linked, and
-  that a Host library without `UdonLibC::libc` does not find `<string.h>`.
+- `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
+  links `UdonLibC::libc` through the installed package (with
+  `target_link_libraries` and as an aggregate), checks its exports and that
+  exactly the called library functions were linked, and that a Host library
+  without `UdonLibC::libc` does not find `<string.h>`.

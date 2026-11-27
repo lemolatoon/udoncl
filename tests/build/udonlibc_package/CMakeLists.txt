@@ -8,11 +8,18 @@ project(udoncl_udonlibc_package_test LANGUAGES NONE)
 find_package(UdonCL 0.1 CONFIG REQUIRED)
 find_package(UdonLibC 0.1 CONFIG REQUIRED)
 
-udoncl_add_host_library(string_host_sources "${CMAKE_CURRENT_SOURCE_DIR}/host.c")
-add_library(string_host INTERFACE)
-set_property(TARGET string_host PROPERTY UDONCL_HOST_LIBRARIES
-             string_host_sources UdonLibC::libc)
+# The usual CMake form: the Host library links UdonLibC::libc.
+udoncl_add_host_library(string_host "${CMAKE_CURRENT_SOURCE_DIR}/host.c")
+target_link_libraries(string_host INTERFACE UdonLibC::libc)
 udoncl_add_unity_library(string_unity HOST_LIBRARIES string_host)
+
+# An aggregate Host library that names UdonLibC::libc next to its sources.
+udoncl_add_host_library(aggregate_host_sources
+                        "${CMAKE_CURRENT_SOURCE_DIR}/host.c")
+add_library(aggregate_host INTERFACE)
+set_property(TARGET aggregate_host PROPERTY UDONCL_HOST_LIBRARIES
+             aggregate_host_sources UdonLibC::libc)
+udoncl_add_unity_library(aggregate_unity HOST_LIBRARIES aggregate_host)
 
 udoncl_add_host_library(plain_host "${CMAKE_CURRENT_SOURCE_DIR}/host.c")
 udoncl_add_unity_library(plain_unity HOST_LIBRARIES plain_host)

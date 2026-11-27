@@ -6,16 +6,15 @@ find_dependency(UdonCL 0.1 CONFIG)
 # UdonLibC is the C standard library of Host C (docs/architecture/host-libc.md):
 # Picolibc built once, with UdonCL, into the Host link library
 # udonlibc.mlirbc. UdonLibC::libc carries its headers, its compile
-# definitions and the link library. A Host library uses it by naming it next
-# to its sources in an aggregate Host library, so that its sources are
-# compiled with the UdonLibC headers:
+# definitions and the link library. A Host library links it like any CMake
+# library, and its sources are compiled with the UdonLibC headers:
 #
-#   udoncl_add_host_library(app_sources host.c)
-#   add_library(app INTERFACE)
-#   set_property(TARGET app PROPERTY UDONCL_HOST_LIBRARIES
-#                app_sources UdonLibC::libc)
+#   udoncl_add_host_library(app host.c)
+#   target_link_libraries(app INTERFACE UdonLibC::libc)
 #   udoncl_add_unity_library(app_unity HOST_LIBRARIES app)
 #
+# An aggregate Host library may also name it next to its sources
+# (UDONCL_HOST_LIBRARIES app_sources UdonLibC::libc).
 # udonclc links only the library functions the Host uses.
 get_filename_component(_UDONLIBC_CONFIG_DIR "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
 get_filename_component(_UDONLIBC_INSTALL_PREFIX "${_UDONLIBC_CONFIG_DIR}/../../.." ABSOLUTE)
