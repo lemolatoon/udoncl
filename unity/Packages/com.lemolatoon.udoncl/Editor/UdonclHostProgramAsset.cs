@@ -97,17 +97,6 @@ namespace Lemolatoon.Udoncl.Editor
             }
         }
 
-        /// <summary>
-        /// Loads the program from its serialized program asset when it has
-        /// not been loaded yet, as the SDK Inspector does before drawing.
-        /// </summary>
-        internal IUdonProgram LoadProgram()
-        {
-            if (program == null && serializedUdonProgramAsset != null)
-                program = serializedUdonProgramAsset.RetrieveProgram();
-            return program;
-        }
-
         protected override void RefreshProgramImpl()
         {
             // The SDK's AssembleProgram uses a 512-slot heap, which a Host
@@ -148,10 +137,17 @@ namespace Lemolatoon.Udoncl.Editor
                 if (sourceView == null)
                 {
                     if (GUILayout.Button("Show source"))
+                    {
                         sourceView = new PagedText(SplitLines(udonAssembly ?? ""));
+                        // The view changes the layout: end this event.
+                        GUIUtility.ExitGUI();
+                    }
                 }
                 else if (GUILayout.Button("Hide source"))
+                {
                     sourceView = null;
+                    GUIUtility.ExitGUI();
+                }
             }
             sourceView?.Draw();
         }
@@ -232,10 +228,14 @@ namespace Lemolatoon.Udoncl.Editor
                     {
                         string[] lines = Disassembly;
                         disassemblyView = lines == null ? null : new PagedText(lines);
+                        GUIUtility.ExitGUI();
                     }
                 }
                 else if (GUILayout.Button("Hide disassembly"))
+                {
                     disassemblyView = null;
+                    GUIUtility.ExitGUI();
+                }
             }
             if (ReferenceEquals(disassembledProgram, program))
                 disassemblyView?.Draw();
