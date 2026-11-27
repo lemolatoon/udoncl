@@ -61,6 +61,7 @@ LIQUID_ORDER = np.float32(0.8)
 STATE_WORDS = 8  # x, y, z, 0, vx, vy, vz, 0
 FORCE_WORDS = 4  # fx, fy, fz, potential energy of the particle
 COUNT_WORDS = 4  # candidates per distance band
+ORDER_WORDS = 4  # q, order neighbors n, 0, 0
 
 HEADER_VALUES = {
     "WATER_PARTICLES": PARTICLES,
@@ -422,10 +423,12 @@ def tetrahedral_order(positions32, mutual):
     by float32 r^2 and then index. With n >= 2 of them,
     q = 1 - 9 / (4 P) sum_{pairs} (cos psi + 1/3)^2 over the P = n(n-1)/2
     pairs (the Errington-Debenedetti normalisation for n = 4); otherwise 0.
+    Returns q and n.
     """
     p32 = np.asarray(positions32, dtype=np.float32)
     count = len(p32)
     result = np.zeros(count, dtype=np.float64)
+    neighbors = np.zeros(count, dtype=np.int64)
     for i in range(count):
         entries = [int(j) for j in mutual[i] if j < count]
         candidates = []
@@ -436,6 +439,7 @@ def tetrahedral_order(positions32, mutual):
                 candidates.append((r2, j))
         candidates.sort()
         chosen = [j for _, j in candidates[:4]]
+        neighbors[i] = len(chosen)
         if len(chosen) < 2:
             continue
         vectors = [np.asarray(p32[j], dtype=np.float64) - np.asarray(p32[i], dtype=np.float64) for j in chosen]
@@ -447,7 +451,7 @@ def tetrahedral_order(positions32, mutual):
                 total += (cos + 1.0 / 3.0) ** 2
                 pairs += 1
         result[i] = 1.0 - 9.0 / (4.0 * pairs) * total
-    return result
+    return result, neighbors
 
 
 def liquid_fraction(positions32, order32):

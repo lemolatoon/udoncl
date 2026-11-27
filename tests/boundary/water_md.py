@@ -30,7 +30,9 @@ if sys.platform != "win32":
     icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
     assert icds, "install mesa-vulkan-drivers and libvulkan-dev"
     environment["VK_DRIVER_FILES"] = environment["VK_ICD_FILENAMES"] = str(icds[0])
-TEXEL_FORMAT = "rgba32_float" if sys.platform == "win32" else "rgba8_unorm"
+TEXEL_FORMAT = os.environ.get("WATER_MD_TEXEL_FORMAT") or (
+    "rgba32_float" if sys.platform == "win32" else "rgba8_unorm"
+)
 TEXEL_WORDS = 4 if TEXEL_FORMAT == "rgba32_float" else 1
 
 
@@ -63,7 +65,7 @@ def build(args):
     artifact = binary / "udoncl/water-md-kernels/artifact"
     manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["ready_for_unity"] is True
-    assert manifest["program"]["texel_format"] == TEXEL_FORMAT, manifest["program"]
+    assert manifest["program"].get("texel_format", "rgba8_unorm") == TEXEL_FORMAT, manifest["program"]
     kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
     for name, kernel in sorted(kernels.items()):
         assert kernel["profile"] == "gather-f32", (name, kernel["profile"])
@@ -382,6 +384,41 @@ def check_kick(device):
         print(f"langevin[{label}] samples={len(v)} variance_ratio={ratio:.4f} bound={5.0 * spread:.4f}")
 
 
+ORDER_TOLERANCE = 1e-5
+
+
+def check_order(device):
+    cases = {
+        "ice": ice_state(13),
+        "disordered": ice_state(14, noise=0.3),
+        "sparse": ice_state(15, noise=0.15, scale=1.12),
+    }
+    readbacks = {}
+    for name, state in cases.items():
+        device.load("state", state.view(np.float32))
+        rebuild(device)
+        device.dispatch("water_order", "order", ["state", "mutual"])
+        readbacks[name] = (device.save("mutual"), device.save("order"))
+    device.execute()
+    for name, state in cases.items():
+        mutual = readbacks[name][0](np.uint32).reshape(-1, ref.NEIGHBORS)
+        words = readbacks[name][1](np.float32).reshape(-1, ref.ORDER_WORDS).astype(np.float64)
+        actual = words[:, 0]
+        expected, neighbors = ref.tetrahedral_order(state[:, 0:3], mutual)
+        assert np.array_equal(words[:, 1], neighbors) and np.all(words[:, 2:] == 0.0), name
+        error = np.abs(actual - expected).max()
+        zero = int((expected == 0.0).sum())
+        print(
+            f"order[{name}] max_error={error:.2e} mean_q={actual.mean():.3f} "
+            f"liquid_like={(actual < ref.LIQUID_ORDER).mean():.3f} q_zero={zero}"
+        )
+        assert error < ORDER_TOLERANCE, (name, error)
+        if name == "ice":
+            assert actual.mean() > 0.9
+        if name == "sparse":
+            assert 0 < zero < len(state)
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
     "neighbor_build": check_neighbor_build,
@@ -389,6 +426,7 @@ CHECKS = {
     "force": check_force,
     "drift": check_drift,
     "kick": check_kick,
+    "order": check_order,
 }
 
 

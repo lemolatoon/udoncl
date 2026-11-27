@@ -351,3 +351,93 @@ __kernel void water_kick(__global const float *state,
   vz = c1 * vz + sigma * (r1 * cos(a1));
   out[word] = water_state_word(lane, x, y, z, vx, vy, vz);
 }
+
+/* (cos psi + 1/3)^2 of the angle between two bond vectors. */
+INLINE float water_bond_term(float ax, float ay, float az, float bx, float by,
+                             float bz) {
+  float c = (ax * bx + ay * by + az * bz) / (sqrt(ax * ax + ay * ay + az * az) *
+                                             sqrt(bx * bx + by * by + bz * bz));
+  float d = c + 1.0f / 3.0f;
+  return d * d;
+}
+
+/* Tetrahedral order q of each particle from its n <= 4 nearest mutual
+ * neighbors closer than sqrt(WATER_ORDER_R2), nearest first (ties by
+ * index): q = 1 - 9 / (4 P) sum (cos psi + 1/3)^2 over the P = n (n - 1) / 2
+ * bond pairs, the Errington-Debenedetti q for n = 4; q = 0 for n < 2.
+ * Four words per particle: q, n, 0, 0. With rgba32_float texels the four
+ * words of a texel then share one particle and every branch is uniform: a
+ * one-word-per-particle layout puts four particles in a texel, and D3D
+ * FXC miscompiles the per-lane branch merges the word-texel emitter
+ * generates for the rounds below (lanes with fewer neighbors lose their
+ * sum). NDRange 8192 x 2. */
+__kernel void water_order(__global const float *state,
+                          __global const uint *mutual, __global float *order) {
+  uint word = water_word(), i = (word >> 2) & WATER_PARTICLE_MASK,
+       lane = word & 3u;
+  uint base = i * 8u, row = i * WATER_NEIGHBORS;
+  float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  float n0x = 0.0f, n0y = 0.0f, n0z = 0.0f, n1x = 0.0f, n1y = 0.0f, n1z = 0.0f;
+  float n2x = 0.0f, n2y = 0.0f, n2z = 0.0f, n3x = 0.0f, n3y = 0.0f, n3z = 0.0f;
+  uint found = 0u, last_j = 0u;
+  float last_r2 = -1.0f;
+  /* Selection by rounds: round m takes the nearest neighbor after the one
+   * round m - 1 took in (r^2, index) order. */
+  for (uint m = 0; m < 4u; ++m) {
+    float best_r2 = WATER_ORDER_R2, bx = 0.0f, by = 0.0f, bz = 0.0f;
+    uint best_j = WATER_NO_NEIGHBOR;
+    for (uint a = 0; a < WATER_NEIGHBORS; ++a) {
+      uint j = mutual[row + a];
+      if (j < WATER_PARTICLES) {
+        uint jbase = (j & WATER_PARTICLE_MASK) * 8u;
+        float dx = state[jbase] - x, dy = state[jbase + 1u] - y,
+              dz = state[jbase + 2u] - z;
+        float r2 = dx * dx + dy * dy + dz * dz;
+        bool after = r2 > last_r2 || (r2 == last_r2 && j > last_j);
+        bool before = r2 < best_r2 || (r2 == best_r2 && j < best_j);
+        if (r2 < WATER_ORDER_R2 && after && before) {
+          best_r2 = r2;
+          best_j = j;
+          bx = dx;
+          by = dy;
+          bz = dz;
+        }
+      }
+    }
+    if (best_j != WATER_NO_NEIGHBOR) {
+      if (m == 0u) {
+        n0x = bx;
+        n0y = by;
+        n0z = bz;
+      } else if (m == 1u) {
+        n1x = bx;
+        n1y = by;
+        n1z = bz;
+      } else if (m == 2u) {
+        n2x = bx;
+        n2y = by;
+        n2z = bz;
+      } else {
+        n3x = bx;
+        n3y = by;
+        n3z = bz;
+      }
+      found = m + 1u;
+      last_r2 = best_r2;
+      last_j = best_j;
+    }
+  }
+  float sum = 0.0f;
+  if (found >= 2u)
+    sum += water_bond_term(n0x, n0y, n0z, n1x, n1y, n1z);
+  if (found >= 3u)
+    sum += water_bond_term(n0x, n0y, n0z, n2x, n2y, n2z) +
+           water_bond_term(n1x, n1y, n1z, n2x, n2y, n2z);
+  if (found >= 4u)
+    sum += water_bond_term(n0x, n0y, n0z, n3x, n3y, n3z) +
+           water_bond_term(n1x, n1y, n1z, n3x, n3y, n3z) +
+           water_bond_term(n2x, n2y, n2z, n3x, n3y, n3z);
+  float pairs = (float)(found * (found - 1u) / 2u);
+  float q = found >= 2u ? 1.0f - 9.0f / (4.0f * pairs) * sum : 0.0f;
+  order[word] = lane == 0u ? q : lane == 1u ? (float)found : 0.0f;
+}
