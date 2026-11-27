@@ -327,12 +327,68 @@ def check_drift(device):
     print(f"drift max_position_error={position_error:.2e} max_velocity_error={velocity_error:.2e} reflected={reflected}")
 
 
+def temperature_grid(kelvin):
+    """A temperature grid buffer (0.1 K units) from per-cell kelvin."""
+    return np.round(np.broadcast_to(np.asarray(kelvin, dtype=np.float64), (ref.CELLS,)) * 10.0).astype(np.uint32)
+
+
+def check_kick(device):
+    state, force = integrator_inputs(11)
+    state = ref.drift(state, force, DT, 0.0).astype(np.float32)
+    rng = np.random.default_rng(12)
+    grid = temperature_grid(rng.uniform(0.0, 600.0, size=ref.CELLS))
+    cases = {
+        "langevin": (grid, 1e-4, 0.01, 37, 12345),
+        "nve": (grid, 0.0, 0.0, 38, 12345),
+    }
+    device.load("state_b", state.view(np.float32))
+    device.load("force", force)
+    readbacks = {}
+    for name, (temperature, gravity, friction, step, seed) in cases.items():
+        device.load("temperature", temperature)
+        device.dispatch(
+            "water_kick", "state_a", ["state_b", "force", "temperature"], [DT, gravity, friction, step, seed]
+        )
+        readbacks[name] = device.save("state_a")
+    # Statistics of the Langevin step alone: at rest without forces and with
+    # a strong friction, each velocity component is drawn from N(0, kT/m) of
+    # its cell's temperature. Half the cells are at 450 K, half at 150 K.
+    rest = state.copy()
+    rest[:, 4:7] = 0.0
+    hot = (np.arange(ref.CELLS) % 2).astype(bool)
+    grid = temperature_grid(np.where(hot, 450.0, 150.0))
+    device.load("rest", rest)
+    device.load("zero_force", np.zeros_like(force))
+    device.load("split", grid)
+    device.dispatch("water_kick", "thermal", ["rest", "zero_force", "split"], [DT, 0.0, 2.0, 5, 99])
+    thermal = device.save("thermal")
+    device.execute()
+    for name, (temperature, gravity, friction, step, seed) in cases.items():
+        actual = readbacks[name](np.float32).reshape(-1, ref.STATE_WORDS).astype(np.float64)
+        expected = ref.kick(state, force, temperature, DT, gravity, friction, step, seed)
+        position_error, velocity_error = compare_state(name, actual, expected)
+        assert np.array_equal(actual[:, 0:3], state[:, 0:3]), "the kick keeps positions"
+        print(f"kick[{name}] max_position_error={position_error:.2e} max_velocity_error={velocity_error:.2e}")
+    actual = thermal(np.float32).reshape(-1, ref.STATE_WORDS).astype(np.float64)
+    in_hot = hot[ref.cells(rest[:, 0:3])]
+    for label, members, kelvin in [("450K", in_hot, 450.0), ("150K", ~in_hot, 150.0)]:
+        v = actual[members, 4:7].ravel()
+        variance = ref.KB * kelvin * ref.KCAL / ref.MASS
+        ratio = np.mean(v * v) / variance
+        # The variance estimator of n samples has relative spread sqrt(2/n).
+        spread = np.sqrt(2.0 / len(v))
+        assert abs(ratio - 1.0) < 5.0 * spread, (label, ratio, spread)
+        assert abs(v.mean()) < 5.0 * np.sqrt(variance / len(v)), (label, v.mean())
+        print(f"langevin[{label}] samples={len(v)} variance_ratio={ratio:.4f} bound={5.0 * spread:.4f}")
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
     "neighbor_build": check_neighbor_build,
     "neighbor_mutual": check_neighbor_mutual,
     "force": check_force,
     "drift": check_drift,
+    "kick": check_kick,
 }
 
 

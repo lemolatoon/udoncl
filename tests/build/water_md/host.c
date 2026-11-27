@@ -15,6 +15,7 @@ static cl_mem counts;
 static cl_mem list;
 static cl_mem mutual;
 static cl_mem force;
+static cl_mem temperature;
 
 /* Each launch site states its constant NDRange: 8192 columns by `rows`, or
  * one row of `words`. */
@@ -44,7 +45,9 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   cl_kernel filter;
   cl_kernel forces;
   cl_kernel drift;
-  float dt = 10.0f, gravity = 0.0f;
+  cl_kernel kick;
+  float dt = 10.0f, gravity = 0.0f, friction = 0.001f;
+  unsigned step = 0u, seed = 1u;
   const char *source = kernel_source;
 
   (void)clGetPlatformIDs(1, &platform, 0);
@@ -63,6 +66,8 @@ UDONCL_EXPORT int water_md_test_launch(void) {
                           WATER_PARTICLES * WATER_NEIGHBORS * 4u, 0, 0);
   force = clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_PARTICLES * 4u * 4u,
                          0, 0);
+  temperature =
+      clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_CELLS * 4u, 0, 0);
   program = clCreateProgramWithSource(context, 1, &source, 0, 0);
   (void)clBuildProgram(program, 0, 0, 0, 0, 0);
 
@@ -95,6 +100,18 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   (void)clSetKernelArg(drift, 3, sizeof(dt), &dt);
   (void)clSetKernelArg(drift, 4, sizeof(gravity), &gravity);
   LAUNCH_ROWS(drift, 4);
+  /* State B -> A. */
+  kick = clCreateKernel(program, "water_kick", 0);
+  (void)clSetKernelArg(kick, 0, sizeof(state_b), &state_b);
+  (void)clSetKernelArg(kick, 1, sizeof(force), &force);
+  (void)clSetKernelArg(kick, 2, sizeof(temperature), &temperature);
+  (void)clSetKernelArg(kick, 3, sizeof(state_a), &state_a);
+  (void)clSetKernelArg(kick, 4, sizeof(dt), &dt);
+  (void)clSetKernelArg(kick, 5, sizeof(gravity), &gravity);
+  (void)clSetKernelArg(kick, 6, sizeof(friction), &friction);
+  (void)clSetKernelArg(kick, 7, sizeof(step), &step);
+  (void)clSetKernelArg(kick, 8, sizeof(seed), &seed);
+  LAUNCH_ROWS(kick, 4);
 
   (void)clFinish(queue);
   return 0;

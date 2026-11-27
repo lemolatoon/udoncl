@@ -282,3 +282,72 @@ __kernel void water_drift(__global const float *state,
   float z = water_wall(state[base + 2u] + dt * vz, WATER_BOX_Z, &vz);
   out[word] = water_state_word(lane, x, y, z, vx, vy, vz);
 }
+
+/* The grid cell of a position: ix + 8 iy + 64 iz, clamped to the grid. */
+INLINE uint water_axis_cell(float x, float scale) {
+  float c = floor(x * scale);
+  uint cell = 0u;
+  if (c >= (float)(WATER_GRID - 1u))
+    cell = WATER_GRID - 1u;
+  else if (c > 0.0f)
+    cell = (uint)c;
+  return cell;
+}
+
+INLINE uint water_cell(float x, float y, float z) {
+  uint cell = water_axis_cell(x, WATER_CELL_SCALE_X) +
+              WATER_GRID * water_axis_cell(y, WATER_CELL_SCALE_Y) +
+              WATER_GRID * WATER_GRID * water_axis_cell(z, WATER_CELL_SCALE_Z);
+  return cell & (WATER_CELLS - 1u);
+}
+
+/* PCG-RXS-M-XS 32-bit hash (Jarzynski and Olano, JCGT 2020). */
+INLINE uint water_pcg(uint value) {
+  uint state = value * 747796405u + 2891336453u;
+  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+
+/* The top 24 bits of a hash as a uniform number in (0, 1]. */
+INLINE float water_uniform(uint bits) {
+  return (float)((bits >> 8u) + 1u) * (1.0f / 16777216.0f);
+}
+
+#define WATER_TWO_PI 6.28318530717958647692f
+
+/* Velocity Verlet, second half, then the Langevin thermostat: a half kick
+ * with the forces of the drifted positions and gravity, then
+ * v <- c1 v + sqrt((1 - c1^2) kB T / m) xi with c1 = exp(-friction dt), T
+ * the target of the particle's cell (temperature: 0.1 K units per cell)
+ * and xi three standard normal numbers hashed from step, seed and the
+ * particle index. friction = 0 leaves plain velocity Verlet. Reads state B,
+ * writes state A. NDRange 8192 x 4. */
+__kernel void water_kick(__global const float *state,
+                         __global const float *force,
+                         __global const uint *temperature, __global float *out,
+                         float dt, float gravity, float friction, uint step,
+                         uint seed) {
+  uint word = water_word(), i = (word >> 3) & WATER_PARTICLE_MASK,
+       lane = word & 7u;
+  uint base = i * 8u, fbase = i * 4u;
+  float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  float kick = 0.5f * dt * (WATER_KCAL / WATER_MASS);
+  float vx = state[base + 4u] + kick * force[fbase];
+  float vy = state[base + 5u] + kick * force[fbase + 1u] - 0.5f * dt * gravity;
+  float vz = state[base + 6u] + kick * force[fbase + 2u];
+  float kelvin = (float)temperature[water_cell(x, y, z)] * 0.1f;
+  float c1 = exp(-friction * dt);
+  float sigma =
+      sqrt((1.0f - c1 * c1) * WATER_KB * kelvin * (WATER_KCAL / WATER_MASS));
+  uint key = water_pcg(seed ^ water_pcg(step)) + i * 4u;
+  float u0 = water_uniform(water_pcg(key)),
+        u1 = water_uniform(water_pcg(key + 1u)),
+        u2 = water_uniform(water_pcg(key + 2u)),
+        u3 = water_uniform(water_pcg(key + 3u));
+  float r0 = sqrt(-2.0f * log(u0)), r1 = sqrt(-2.0f * log(u2));
+  float a0 = WATER_TWO_PI * u1, a1 = WATER_TWO_PI * u3;
+  vx = c1 * vx + sigma * (r0 * cos(a0));
+  vy = c1 * vy + sigma * (r0 * sin(a0));
+  vz = c1 * vz + sigma * (r1 * cos(a1));
+  out[word] = water_state_word(lane, x, y, z, vx, vy, vz);
+}
