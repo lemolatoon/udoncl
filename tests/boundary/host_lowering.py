@@ -186,8 +186,29 @@ def check_two_buffers(args):
     print(f"two_buffers dispatch_sites={len(sites)} materials={len(materials)} results=64/64")
 
 
+def check_constant_table(args):
+    """A constant float table read at a constant byte offset plus an index."""
+    artifact, manifest = build(args, "constant_table")
+    assert not manifest.get("device", {}).get("kernels"), manifest.get("device")
+    sites = [0.0, 1.5, 2.5, 3.5, 10.0, 11.5, 12.5, 13.5]
+    columns = [0, 1, 2, 3, 6, -1]
+    commands = ["initialize"]
+    for column in columns:
+        commands += [f"run {column}", "result 2"]
+    host = Host(args, artifact, manifest)
+    lines = host.execute(commands + ["dispose"])
+    assert status(lines[0]) == ("initialize", CL_SUCCESS, 0), lines[0]
+    for index, column in enumerate(columns):
+        assert status(lines[1 + 2 * index]) == ("run", CL_SUCCESS, 0), lines[1 + 2 * index]
+        expected = [f32_bits(sites[column & 3]), f32_bits(sites[4 + (column & 3)])]
+        assert words(lines[2 + 2 * index]) == expected, (column, lines[2 + 2 * index])
+    assert status(lines[-1]) == ("dispose", CL_SUCCESS, 0), lines[-1]
+    print(f"constant_table columns={len(columns)}")
+
+
 CASES = {
     "two_buffers": check_two_buffers,
+    "constant_table": check_constant_table,
 }
 
 
