@@ -2,28 +2,15 @@
 //
 // Host C of the UdonHostUtils link library. It computes in int32_t: the
 // Host lowers 32-bit integer arithmetic and shifts, and no value needs more.
-// Three Host compiler limits shape the code:
+// Two Host compiler limits shape the code:
 // - Comparison results are int, not bool: the Host does not lower
 //   `trunc i32 to i1`.
 // - No expression has the form `x < 0 ? -x : x`, which Clang folds into
 //   `llvm.abs`. The decoders below therefore return the positive length they
 //   consumed and mark an invalid sequence with a negative code point.
-// - Bytes and UTF-16 units are loaded by byte_at and unit_at, which are not
-//   inlined (-fno-inline): Clang narrows the range checks of a zero-extended
-//   load (`unit >= 0xd800 && unit <= 0xdfff`) into unsigned comparisons of
-//   the i8 or i16 value, and the Host lowers unsigned comparisons of i32 and
-//   i64 only ("unsigned Udon comparison supports only i32/i64").
 #include <udonhost/utf.h>
 
 #include "utf_private.h"
-
-// The byte s[index], 0 to 255.
-static int32_t byte_at(const char *s, int32_t index) {
-  return (uint8_t)s[index];
-}
-
-// The UTF-16 unit s[index], 0 to 0xffff.
-static int32_t unit_at(const uint16_t *s, int32_t index) { return s[index]; }
 
 // Returns whether code_point is a Unicode scalar value.
 static int32_t is_scalar_value(int32_t code_point) {
@@ -36,7 +23,7 @@ static int32_t is_scalar_value(int32_t code_point) {
 // maximal subpart was consumed.
 int32_t __udonhost_decode_utf8(const char *s, int32_t length,
                                int32_t *code_point) {
-  int32_t lead = byte_at(s, 0);
+  int32_t lead = (uint8_t)s[0];
   if (lead < 0x80) {
     *code_point = lead;
     return 1;
@@ -72,7 +59,7 @@ int32_t __udonhost_decode_utf8(const char *s, int32_t length,
     // subpart.
     if (index >= length)
       return index;
-    int32_t byte = byte_at(s, index);
+    int32_t byte = (uint8_t)s[index];
     if (byte < low || byte > high)
       return index;
     value = (value << 6) | (byte & 0x3f);
@@ -87,13 +74,13 @@ int32_t __udonhost_decode_utf8(const char *s, int32_t length,
 // decode_utf8.
 static int32_t decode_utf16(const uint16_t *s, int32_t length,
                             int32_t *code_point) {
-  int32_t unit = unit_at(s, 0);
+  int32_t unit = s[0];
   if (unit < 0xd800 || unit > 0xdfff) {
     *code_point = unit;
     return 1;
   }
   if (unit <= 0xdbff && length >= 2) {
-    int32_t next = unit_at(s, 1);
+    int32_t next = s[1];
     if (next >= 0xdc00 && next <= 0xdfff) {
       *code_point = 0x10000 + ((unit - 0xd800) << 10) + (next - 0xdc00);
       return 2;

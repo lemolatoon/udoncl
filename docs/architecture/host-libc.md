@@ -378,13 +378,13 @@ operation.
     `capacity - 1` units, then a 0 unit when `capacity > 0`, and return the
     units of the whole conversion; the result is complete when it is less
     than `capacity`. A negative source length reads up to the first 0 unit.
-  - The code avoids three Host compiler limits: comparison results are
-    `int`, not `bool` (`trunc i32 to i1`); no `x < 0 ? -x : x`, which Clang
-    folds into `llvm.abs`; and bytes and units are loaded by functions that
-    are not inlined, because Clang narrows the range checks of a
-    zero-extended `i8` or `i16` load into unsigned `i8`/`i16` comparisons,
-    and `LowerScalar` lowers unsigned comparisons of `i32` and `i64` only
-    ("unsigned Udon comparison supports only i32/i64").
+  - The code avoids two Host compiler limits: comparison results are
+    `int`, not `bool` (`trunc i32 to i1`); and no `x < 0 ? -x : x`, which
+    Clang folds into `llvm.abs`. Clang narrows the range checks of a
+    zero-extended `i8` or `i16` load into `i8`/`i16` comparisons, which
+    `LowerHostToUdonHL` widens to `i32` (the operands masked to their low
+    bits, and sign-extended for a signed predicate), so bytes and units are
+    loaded directly.
 - `<udonhost/array.h>` bridges C buffers and the Udon objects of
   `<udoncl/array.h>` and `<udoncl/string.h>`:
   - `udonInt32ArrayWrite` and `udonInt32ArrayRead` copy `int32_t` elements
