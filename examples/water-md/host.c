@@ -218,19 +218,20 @@ static void build_ice_block(float *state) {
 
 /* The neighbor list of state A into `list` (the list of the steps or of a
  * measurement): band counts, candidates, then the mutual list. */
-#define BUILD_NEIGHBORS(list)                                                  \
-  do {                                                                         \
-    SET_ARG(count_kernel, 0, particles);                                       \
-    SET_ARG(count_kernel, 1, counts);                                          \
-    LAUNCH_ROWS(count_kernel, 2);                                              \
-    SET_ARG(build_kernel, 0, particles);                                       \
-    SET_ARG(build_kernel, 1, counts);                                          \
-    SET_ARG(build_kernel, 2, candidates);                                      \
-    LAUNCH_ROWS(build_kernel, 8);                                              \
-    SET_ARG(mutual_kernel, 0, candidates);                                     \
-    SET_ARG(mutual_kernel, 1, list);                                           \
-    LAUNCH_ROWS(mutual_kernel, 8);                                             \
-  } while (0)
+static cl_int build_neighbors(cl_mem list) {
+  cl_int status;
+  SET_ARG(count_kernel, 0, particles);
+  SET_ARG(count_kernel, 1, counts);
+  LAUNCH_ROWS(count_kernel, 2);
+  SET_ARG(build_kernel, 0, particles);
+  SET_ARG(build_kernel, 1, counts);
+  SET_ARG(build_kernel, 2, candidates);
+  LAUNCH_ROWS(build_kernel, 8);
+  SET_ARG(mutual_kernel, 0, candidates);
+  SET_ARG(mutual_kernel, 1, list);
+  LAUNCH_ROWS(mutual_kernel, 8);
+  return CL_SUCCESS;
+}
 
 /* The forces of `state` (state A or B) from the neighbor list. */
 static cl_int compute_forces(cl_mem state) {
@@ -250,8 +251,11 @@ static cl_int advance(int steps) {
   int done;
   float dt = WATER_DT;
   for (done = 0; done < steps; ++done) {
-    if (step_index != 0u && step_index % WATER_REBUILD_INTERVAL == 0u)
-      BUILD_NEIGHBORS(neighbors);
+    if (step_index != 0u && step_index % WATER_REBUILD_INTERVAL == 0u) {
+      status = build_neighbors(neighbors);
+      if (status != CL_SUCCESS)
+        return status;
+    }
     /* Half kick and drift, state A -> B. */
     SET_ARG(drift_kernel, 0, particles);
     SET_ARG(drift_kernel, 1, forces);
@@ -291,7 +295,9 @@ static cl_int start_from_ice(void) {
     return status;
   step_index = 0u;
   measured = 0;
-  BUILD_NEIGHBORS(neighbors);
+  status = build_neighbors(neighbors);
+  if (status != CL_SUCCESS)
+    return status;
   return compute_forces(particles);
 }
 
@@ -301,7 +307,9 @@ static cl_int start_from_ice(void) {
 static cl_int measure_state(void) {
   cl_int status;
   unsigned cell;
-  BUILD_NEIGHBORS(measured_neighbors);
+  status = build_neighbors(measured_neighbors);
+  if (status != CL_SUCCESS)
+    return status;
   SET_ARG(order_kernel, 0, particles);
   SET_ARG(order_kernel, 1, measured_neighbors);
   SET_ARG(order_kernel, 2, order);
