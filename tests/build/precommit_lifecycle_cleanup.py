@@ -1,10 +1,11 @@
-"""The Unity gate restores lifecycle-managed assets after the Editor exits.
+"""The Unity gate's cleanup and failure reporting, run against a fake Editor.
 
 The Editor and the processes it starts can keep files under
 Assets/udoncl-generated open for a moment after the gate stops it. The gate
 must stop the whole process tree, retry the removal, and report a removal that
 never succeeds as a cleanup failure that names the locked path, without losing
-the passing test result.
+the passing test result. A test job that never starts is reported as a harness
+failure, not as failing tests.
 """
 
 import contextlib
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import types
 
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -25,6 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.dont_write_bytecode = True
 
 import precommit  # noqa: E402
+import tinyllama_gates  # noqa: E402
 
 
 PASSED = {
@@ -159,14 +162,27 @@ def wait_for_file(path: Path, timeout=60):
         time.sleep(0.1)
 
 
-def run_gate(unity: Path, project: Path, output: Path, ready: Path | None = None):
+def run_gate(
+    unity: Path,
+    project: Path,
+    output: Path,
+    ready: Path | None = None,
+    test_jobs=None,
+):
     def wait_for_status(_status_dir, _process, timeout=600):
         if ready is not None:
             wait_for_file(ready)
         return {"unity_port": 1}
 
+    jobs = list(test_jobs or [PASSED])
+    retries = {}
+    if test_jobs is not None:
+        retries = {
+            "wait_for_instance_reconnect": lambda *_args, **_kwargs: None,
+            "time": types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda _s: None),
+        }
     stdout = io.StringIO()
-    with patched(
+    with patched(precommit, **retries), patched(
         precommit,
         require_unity_mcp=lambda _project: None,
         require_resolved_unity_mcp=lambda _project: None,
@@ -175,7 +191,7 @@ def run_gate(unity: Path, project: Path, output: Path, ready: Path | None = None
         wait_for_editor=lambda *_args, **_kwargs: None,
         execute_menu_after_reload=lambda *_args, **_kwargs: None,
         start_unity_tests=lambda *_args, **_kwargs: {"data": {"job_id": "job"}},
-        wait_for_test_job=lambda *_args, **_kwargs: PASSED,
+        wait_for_test_job=lambda *_args, **_kwargs: jobs.pop(0) if len(jobs) > 1 else jobs[0],
     ), patched(shutil, which=lambda name: name), contextlib.redirect_stdout(stdout):
         try:
             precommit.run_unity_mcp_gate(
@@ -358,5 +374,43 @@ if os.name == "nt":
     finally:
         kill_fakes(state)
         remove_temporary(directory)
+
+# A test job that never starts in any in-session attempt is a harness failure:
+# it is reported as such, and the gate script retries the session, instead of
+# reporting failing tests.
+NOT_STARTED = {
+    "data": {
+        "status": "failed",
+        "result": None,
+        "progress": {"completed": 0, "total": None},
+        "error": "Test job failed to initialize (tests did not start within timeout)",
+    }
+}
+directory, state = scenario("not-started")
+try:
+    os.environ["UDONCL_FAKE_UNITY_HOLD"] = "0"
+    project = make_project(directory)
+    try:
+        run_gate(
+            fake_unity(directory / "unity"),
+            project,
+            directory / "out",
+            test_jobs=[NOT_STARTED] * 4,
+        )
+    except RuntimeError as error:
+        message = f"{type(error).__name__}: {error}"
+        stdout = error.gate_stdout
+    else:
+        raise AssertionError("a test job that never started passed the gate")
+    assert stdout.count("unity_mcp_tests=retry reason=transient_test_start_timeout") == 3, stdout
+    assert "never started" in message and "4 attempts" in message, message
+    assert "tests did not start within timeout" in message, message
+    assert tinyllama_gates.is_transient_failure(
+        f"Traceback (most recent call last):\n{message}\n"
+    ), message
+    assert (directory / "out/unity-mcp-results-attempt-4.json").is_file()
+finally:
+    kill_fakes(state)
+    remove_temporary(directory)
 
 print("precommit_lifecycle_cleanup=passed")

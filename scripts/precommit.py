@@ -1272,6 +1272,12 @@ def run_unity_mcp_gate(
         (output / "unity-mcp-results.json").write_text(
             json.dumps(finished, indent=2) + "\n", encoding="utf-8"
         )
+        if start_failure:
+            # The harness never ran a test; this says nothing about the code.
+            raise RuntimeError(
+                f"Unity test job never started in {attempt + 1} attempts: "
+                f"{(finished.get('data') or finished).get('error')}"
+            )
         wait_for_editor(client)
         console = client.tool(
             "read_console",
