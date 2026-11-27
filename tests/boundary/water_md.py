@@ -82,12 +82,13 @@ def build(args):
 
 class Device:
     """The runner session over the artifact's kernels; commands queue up and
-    run in one runner process."""
+    run in one runner process. `artifact` defaults to the water-md-kernels
+    library `build` writes under `output`."""
 
-    def __init__(self, output, runner):
+    def __init__(self, output, runner, artifact=None):
         self.output = output.resolve()
         self.runner = runner
-        artifact = self.output / "build/udoncl/water-md-kernels/artifact"
+        artifact = Path(artifact) if artifact else self.output / "build/udoncl/water-md-kernels/artifact"
         manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
         self.kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
         self.work = self.output / "work"

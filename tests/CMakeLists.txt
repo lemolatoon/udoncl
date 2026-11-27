@@ -1254,6 +1254,38 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md")
   set_tests_properties(water-md-dynamics PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-artifact)
+  # The water MD example itself: its Unity library through the package to
+  # Udon Assembly, then its Host C linked natively over an OpenCL API that
+  # draws the artifact's kernel shaders on the native renderer.
+  add_executable(water-md-host-runner boundary/water_md_host_runner.cpp
+    "${PROJECT_SOURCE_DIR}/examples/water-md/host.c")
+  target_compile_features(water-md-host-runner PRIVATE cxx_std_20)
+  set_target_properties(water-md-host-runner PROPERTIES
+    CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+  target_include_directories(water-md-host-runner PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
+    "${PROJECT_SOURCE_DIR}/include")
+  target_link_libraries(water-md-host-runner PRIVATE VRCNativeOpenCLRuntime)
+  add_test(NAME water-md-example-unity-library
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" build
+      --cmake "${CMAKE_COMMAND}"
+      --generator "${CMAKE_GENERATOR}"
+      --make-program "${CMAKE_MAKE_PROGRAM}"
+      --compiler $<TARGET_FILE:vrccl>
+      --clang "${VRC_TEST_CLANG}"
+      --llvm-link "${VRC_TEST_LLVM_LINK}"
+      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
+  set_tests_properties(water-md-example-unity-library PROPERTIES TIMEOUT 1800
+    FIXTURES_SETUP water-md-example-artifact)
+  add_test(NAME water-md-host
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
+      --runner $<TARGET_FILE:water-md-host-runner>
+      --kernel-runner $<TARGET_FILE:water-md-runner>
+      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
+  set_tests_properties(water-md-host PROPERTIES TIMEOUT 1800
+    FIXTURES_REQUIRED water-md-example-artifact)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)

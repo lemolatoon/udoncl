@@ -1,0 +1,461 @@
+"""Build the water MD example (examples/water-md) and run its Host natively.
+
+`build` compiles the example as a Unity library through the source-tree UdonCL
+package (udoncl_add_unity_library) to Udon Assembly with its rgba32_float
+texel format, and checks the artifact: ready for Unity, the Host exports and
+the public state buffer of the generated binding, and the Udon heap budget
+of the dispatch sites and their materials. On Linux, whose native renderer
+(Lavapipe) has RGBA8 word texels only, it builds a second artifact with
+rgba8_unorm texels for `host`.
+
+`host` links examples/water-md/host.c into tests/boundary/water_md_host_runner
+.cpp, which implements the OpenCL API the Host calls over the native fragment
+renderer with the artifact's kernel shaders, and drives the exports as U#
+would. It checks the ice lattice and the forces against the NumPy reference
+(tests/boundary/water_md_reference.py), the steps bit for bit against the
+kernel-level dynamics of tests/boundary/water_md.py (the same shaders
+dispatched by water-md-runner in the Host's order), and the dispatch trace:
+explicit A -> B and B -> A sites, every step ending in the public state A.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import water_md as kernel_test  # noqa: E402
+import water_md_reference as ref  # noqa: E402
+
+root = Path(__file__).resolve().parents[2]
+NATIVE_TEXEL_FORMAT = kernel_test.TEXEL_FORMAT
+UNITY_TEXEL_FORMAT = "rgba32_float"
+TARGET = "water-md-unity-library"
+
+CL_SUCCESS = 0
+CL_INVALID_VALUE = -30
+CL_INVALID_OPERATION = -59
+
+# The Host's fixed time step and the defaults of its parameters (host.c).
+DT = 10.0
+GRAVITY = 1e-7
+FRICTION = 0.01
+DEFAULT_KELVIN = 250.0
+REBUILD_INTERVAL = 10
+
+
+def f32_bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def run(command, **options):
+    return kernel_test.run(command, **options)
+
+
+# ------------------------------------------------------------------ build
+
+
+def build_artifact(args, binary, texel_format):
+    if binary.exists():
+        shutil.rmtree(binary)
+    binary.mkdir(parents=True)
+    run(
+        [
+            args.cmake, "-S", root / "examples/water-md", "-B", binary, "-G", args.generator,
+            f"-DCMAKE_MAKE_PROGRAM={args.make_program}", f"-DUdonCL_DIR={root / 'cmake'}",
+            f"-DUDONCLC_EXECUTABLE={Path(args.compiler).resolve()}",
+            f"-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}",
+            f"-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}",
+            f"-DWATER_MD_TEXEL_FORMAT={texel_format}",
+        ],
+        timeout=600,
+    )
+    run([args.cmake, "--build", binary, "--target", TARGET], timeout=1800)
+    return binary / "udoncl" / TARGET / "artifact"
+
+
+# Export -> (asynchronous, parameter names and kinds). An export that
+# launches Device work is an asynchronous Start* method of the binding.
+EXPORTS = {
+    "Initialize": (True, [("seed", "i32")]),
+    "Step": (True, [("steps", "i32")]),
+    "Dispose": (False, []),
+}
+# Kernel -> its constant NDRange (8192 columns by rows, or one row).
+KERNELS = {
+    "water_neighbor_count": [8192, 2],
+    "water_neighbor_build": [8192, 8],
+    "water_neighbor_mutual": [8192, 8],
+    "water_force": [8192, 2],
+    "water_drift": [8192, 4],
+    "water_kick": [8192, 4],
+}
+# Udon heap material slots a program may declare.
+MATERIAL_SLOT_LIMIT = 512
+
+
+def check_unity_artifact(artifact):
+    manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ready_for_unity"] is True
+    program = manifest["program"]
+    assert program["name"] == "water_md" and program["texel_format"] == UNITY_TEXEL_FORMAT, program
+    assert program["binding_class"] == "UdonclWaterMdBinding", program
+    assert (artifact / "host.uasm").is_file()
+
+    exports = {export["public_name"]: export for export in manifest["exports"]}
+    assert set(exports) == set(EXPORTS), sorted(exports)
+    for name, (asynchronous, parameters) in EXPORTS.items():
+        export = exports[name]
+        assert export["async"] is asynchronous, (name, export["async"])
+        assert [(p["name"], p["kind"]) for p in export["parameters"]] == parameters, (name, export["parameters"])
+        assert export["result"]["kind"] == "i32", (name, export["result"])
+
+    # The one public buffer is state A, which the display reads: 8 float
+    # words per particle, written and read by the Device and by U#.
+    buffers = manifest["device"]["buffers"]
+    public = [buffer for buffer in buffers if "public_access" in buffer]
+    assert [buffer["name"] for buffer in public] == ["particles"], public
+    particles = public[0]
+    assert particles["public_access"] == "inout", particles
+    assert particles["element_type"] == "float32", particles
+    assert particles["logical_bytes"] == ref.PARTICLES * ref.STATE_WORDS * 4, particles
+    assert particles["format"] == UNITY_TEXEL_FORMAT, particles
+    assert particles["source"] == {"kind": "host_variable", "symbol": "particles"}, particles
+
+    kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
+    assert set(kernels) == set(KERNELS), sorted(kernels)
+    for name, kernel in kernels.items():
+        assert kernel["profile"] == "gather-f32", (name, kernel["profile"])
+        assert kernel["global_size"][:2] == KERNELS[name], (name, kernel["global_size"])
+        assert len(kernel["args"]) <= 16, name
+        assert len([arg for arg in kernel["args"] if arg.get("access") == "write"]) == 1, name
+
+    # Every dispatch site has its own material slot in the Udon heap; the
+    # Host loops over steps instead of unrolling them, so the sites stay one
+    # per kernel.
+    sites = manifest["dispatch_sites"]
+    materials = manifest["dispatch_materials"]
+    ids = {kernel["id"] for kernel in kernels.values()}
+    assert len(materials) == len(sites) == len(kernels), (len(materials), len(sites), len(kernels))
+    assert {material["kernel_id"] for material in materials} == ids, materials
+    assert len(materials) <= MATERIAL_SLOT_LIMIT
+
+    binding = (artifact / "binding.cs").read_text(encoding="utf-8")
+    for method in [
+        "public int StartInitialize(int seed, UdonSharpBehaviour receiver, string completionEvent)",
+        "public int StartStep(int steps, UdonSharpBehaviour receiver, string completionEvent)",
+        "public int TryDispose(out int result)",
+        "public int TryWriteParticles(float[] source)",
+        "public int StartReadParticles(float[] destination, UdonSharpBehaviour receiver, string completionEvent)",
+    ]:
+        assert method in binding, method
+    print(
+        f"unity_library={TARGET} program=water_md texel_format={UNITY_TEXEL_FORMAT} "
+        f"exports={len(exports)} kernels={len(kernels)} dispatch_sites={len(sites)} "
+        f"materials={len(materials)}/{MATERIAL_SLOT_LIMIT} raw_heap_words={program['raw_heap_words']} "
+        f"public=particles({particles['public_access']})"
+    )
+
+
+def build(args):
+    output = args.output.resolve()
+    unity = build_artifact(args, output / "unity", UNITY_TEXEL_FORMAT)
+    check_unity_artifact(unity)
+    if NATIVE_TEXEL_FORMAT != UNITY_TEXEL_FORMAT:
+        build_artifact(args, output / "native", NATIVE_TEXEL_FORMAT)
+
+
+def native_artifact(output):
+    folder = "unity" if NATIVE_TEXEL_FORMAT == UNITY_TEXEL_FORMAT else "native"
+    return output / folder / "udoncl" / TARGET / "artifact"
+
+
+# ------------------------------------------------------------------- host
+
+
+class Host:
+    """A water-md-host-runner session: the commands queue up and run in one
+    process; `execute` returns the status lines of the exports."""
+
+    def __init__(self, device, runner, artifact, work):
+        self.runner = runner
+        self.device = device
+        self.work = work
+        manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+        self.declarations = []
+        for kernel in sorted(manifest["device"]["kernels"], key=lambda kernel: kernel["name"]):
+            fragment = device.shader(artifact / f"kernels/kernel_{kernel['id']}.hlsl", "frag")
+            kinds = "".join(
+                ("w" if arg["access"] == "write" else "r") if arg["kind"] == "buffer" else "s"
+                for arg in kernel["args"]
+            )
+            reads = [arg for arg in kernel["args"] if arg["kind"] == "buffer" and arg["access"] == "read"]
+            rows = max(1, *(-(-arg["required_bytes"] // (4 * 8192)) for arg in reads))
+            width, height = kernel["global_size"][:2]
+            self.declarations.append(
+                f"kernel {kernel['name']} {kernel['id']} {fragment} {width * height} {width} {height} "
+                f"{rows} {kernel_test.TEXEL_WORDS} {kinds}"
+            )
+        self.commands = []
+        self.files = 0
+
+    def path(self, name):
+        self.files += 1
+        return self.work / f"host_{self.files}_{name}"
+
+    def call(self, command):
+        """Queue an export call; `execute` returns its status line."""
+        self.commands.append(command)
+
+    def save(self, *what, dtype=np.float32):
+        path = self.path("_".join(what) + ".bin")
+        self.commands.append(f"save {' '.join(what)} {path}")
+        return lambda: np.fromfile(path, dtype=dtype)
+
+    def load(self, array):
+        path = self.path("load.bin")
+        np.ascontiguousarray(array).tofile(path)
+        self.commands.append(f"load particles {path}")
+
+    def trace(self):
+        path = self.path("trace.txt")
+        self.commands.append(f"trace {path}")
+        return lambda: read_trace(path)
+
+    def execute(self, timeout=3600):
+        script = "\n".join(self.declarations + ["session"] + self.commands) + "\n"
+        result = run([self.runner, self.device.vertex], input=script, timeout=timeout)
+        self.commands = []
+        lines = result.stdout.strip().splitlines()
+        assert lines and lines[-1].startswith("ok "), lines[-4:]
+        print(f"host_runner: {lines[-1]}")
+        calls = []
+        for line in lines[:-1]:
+            if line.startswith("live "):
+                calls.append(("live", int(line.split("=")[1]), 0))
+                continue
+            name, status, dispatches = line.split()
+            calls.append((name, int(status.split("=")[1]), int(dispatches.split("=")[1])))
+        return calls
+
+
+def read_trace(path):
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    particles = int(lines[0].split()[1])
+    launches = []
+    for line in lines[1:]:
+        kernel, output, inputs, scalars = line.split()
+        launches.append(
+            (
+                kernel,
+                int(output),
+                [int(value) for value in inputs.split(",")],
+                [] if scalars == "-" else [int(value, 16) for value in scalars.split(",")],
+            )
+        )
+    return particles, launches
+
+
+def expect(calls, expected):
+    """Compare (export, status, dispatches) lines; None skips a field."""
+    assert len(calls) == len(expected), (calls, expected)
+    for actual, wanted in zip(calls, expected):
+        for got, want in zip(actual, wanted):
+            assert want is None or got == want, (actual, wanted)
+
+
+def states(words):
+    return words.reshape(-1, ref.STATE_WORDS)
+
+
+# Positions of the Host's float32 lattice against the float64 reference
+# rounded to float32 (A): a few float32 ulps at 50 A (3.8e-6 A).
+LATTICE_TOLERANCE = 2e-5
+
+
+def check_lattice(state):
+    expected, _ = ref.ice_ih_block()
+    expected = expected.astype(np.float32)
+    error = np.abs(state[:, 0:3].astype(np.float64) - expected).max()
+    assert error < LATTICE_TOLERANCE, error
+    assert np.all(state[:, 3:8] == 0.0), "the block starts at rest"
+    # The order and the neighbors of every site agree with the reference.
+    assert np.array_equal(ref.neighbor_list(state[:, 0:3]), ref.neighbor_list(expected))
+    print(f"lattice sites={len(state)} max_error={error:.2e}A bound={LATTICE_TOLERANCE:.0e}A")
+
+
+def check_initial_forces(state, mutual, force):
+    assert np.array_equal(mutual, ref.mutual_list(ref.neighbor_list(state[:, 0:3])))
+    expected, energy = ref.forces(state[:, 0:3].astype(np.float64), mutual)
+    actual = force.astype(np.float64)
+    force_error = np.abs(actual[:, 0:3] - expected).max()
+    energy_error = np.abs(actual[:, 3] - energy).max()
+    print(
+        f"initial_forces max_force_error={force_error:.2e} max_energy_error={energy_error:.2e} "
+        f"energy={actual[:, 3].sum():.3f}/{energy.sum():.3f}kcal/mol"
+    )
+    assert force_error < kernel_test.FORCE_TOLERANCE, force_error
+    assert energy_error < kernel_test.ENERGY_TOLERANCE, energy_error
+
+
+def check_step_launches(particles, launches, first_step, steps, seed):
+    """The launches of `steps` steps from `first_step`: a rebuild from state A
+    before every REBUILD_INTERVAL-th step, then drift A -> B, the forces of
+    B and the kick B -> A, each through the same fixed buffers."""
+    position = 0
+    drifted = forces = neighbors = None
+    for index in range(first_step, first_step + steps):
+        if index and index % REBUILD_INTERVAL == 0:
+            names = [launch[0] for launch in launches[position:position + 3]]
+            assert names == ["water_neighbor_count", "water_neighbor_build", "water_neighbor_mutual"], names
+            count, build_list, mutual = launches[position:position + 3]
+            assert count[2] == [particles] and build_list[2] == [particles, count[1]], (count, build_list)
+            assert mutual[2] == [build_list[1]], mutual
+            assert neighbors in (None, mutual[1])
+            neighbors = mutual[1]
+            position += 3
+        drift, force, kick = launches[position:position + 3]
+        position += 3
+        assert [drift[0], force[0], kick[0]] == ["water_drift", "water_force", "water_kick"]
+        # Drift: state A and its forces -> state B.
+        assert drift[2][0] == particles and drift[1] != particles, drift
+        assert drift[3] == [f32_bits(DT), f32_bits(GRAVITY)], drift
+        drifted = drifted or drift[1]
+        forces = forces or drift[2][1]
+        assert drift[1] == drifted and drift[2] == [particles, forces], drift
+        # Forces of state B.
+        assert force[2][0] == drifted and force[1] == forces, force
+        assert neighbors in (None, force[2][1])
+        neighbors = force[2][1]
+        # Kick: state B -> state A, the public buffer.
+        assert kick[2][:2] == [drifted, forces] and kick[1] == particles, kick
+        assert kick[3] == [f32_bits(DT), f32_bits(GRAVITY), f32_bits(FRICTION), index, seed], kick
+    assert position == len(launches), (position, len(launches))
+    return drifted, forces, neighbors
+
+
+def check_initialize_launches(particles, launches):
+    names = [launch[0] for launch in launches]
+    assert names == ["water_neighbor_count", "water_neighbor_build", "water_neighbor_mutual", "water_force"], names
+    count, build_list, mutual, force = launches
+    assert count[2] == [particles] and build_list[2] == [particles, count[1]]
+    assert mutual[2] == [build_list[1]]
+    # The forces of the initial state read state B, which holds it too.
+    assert force[2][1] == mutual[1] and force[2][0] != particles, force
+
+
+def simulate(device, state, steps, seed, temperature=DEFAULT_KELVIN):
+    """The kernel-level dynamics of water_md.py from `state`."""
+    simulation = kernel_test.Simulation(
+        device, state.copy(), temperature, gravity=GRAVITY, friction=FRICTION, seed=seed
+    )
+    simulation.advance(steps)
+    return simulation
+
+
+def check_lifecycle(host, device):
+    """initialize builds the lattice and its forces; step advances it bit
+    for bit as the kernel-level dynamics; dispose releases every object."""
+    host.call("initialize 1")
+    initial = host.save("particles")
+    mutual = host.save("output", "water_neighbor_mutual", dtype=np.uint32)
+    force = host.save("output", "water_force")
+    initialize_trace = host.trace()
+    host.call("initialize 1")
+    host.call("step 3")
+    host.call("step 0")
+    host.call("step -1")
+    host.call("step 9")
+    step_trace = host.trace()
+    stepped = host.save("particles")
+    host.call("dispose")
+    host.call("live")
+    host.call("step 1")
+    host.call("dispose")
+    host.call("initialize 2")
+    host.call("dispose")
+    host.call("live")
+    expect(
+        host.execute(),
+        [
+            ("initialize", CL_SUCCESS, 4),
+            ("initialize", CL_INVALID_OPERATION, 0),
+            ("step", CL_SUCCESS, 9),
+            ("step", CL_SUCCESS, 0),
+            ("step", CL_INVALID_VALUE, 0),
+            ("step", CL_SUCCESS, 30),
+            ("dispose", CL_SUCCESS, 0),
+            ("live", 0, 0),
+            ("step", CL_INVALID_OPERATION, 0),
+            ("dispose", CL_INVALID_OPERATION, 0),
+            ("initialize", CL_SUCCESS, 4),
+            ("dispose", CL_SUCCESS, 0),
+            ("live", 0, 0),
+        ],
+    )
+    state = states(initial())
+    check_lattice(state)
+    check_initial_forces(state, mutual().reshape(-1, ref.NEIGHBORS), force().reshape(-1, ref.FORCE_WORDS))
+    particles, launches = initialize_trace()
+    check_initialize_launches(particles, launches)
+    particles, launches = step_trace()
+    check_step_launches(particles, launches, 0, 12, 1)
+
+    simulation = simulate(device, state, 12, 1)
+    expected = simulation.sample()
+    device.execute()
+    expected_state, _ = expected()
+    actual = states(stepped())
+    assert np.array_equal(actual.view(np.uint32), expected_state.astype(np.float32).view(np.uint32)), (
+        np.abs(actual - expected_state).max()
+    )
+    print(
+        f"lifecycle steps=3+0+9 bitexact_state={actual.size}/{actual.size} display=particles(A) "
+        f"T={ref.kinetic_temperature(actual):.1f}K"
+    )
+    return state
+
+
+CHECKS = ["lifecycle"]
+
+
+def host_checks(args):
+    output = args.output.resolve()
+    artifact = native_artifact(output)
+    work = output / "host-work"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    device = kernel_test.Device(work, Path(args.kernel_runner).resolve(), artifact)
+    host = Host(device, Path(args.runner).resolve(), artifact, work)
+    selected = args.check or CHECKS
+    if "lifecycle" in selected:
+        check_lifecycle(host, device)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    build_parser = commands.add_parser("build")
+    for option in ["cmake", "generator", "make-program", "compiler", "clang", "llvm-link"]:
+        build_parser.add_argument(f"--{option}", required=True)
+    build_parser.add_argument("--output", required=True, type=Path)
+    host_parser = commands.add_parser("host")
+    host_parser.add_argument("--runner", required=True)
+    host_parser.add_argument("--kernel-runner", required=True)
+    host_parser.add_argument("--output", required=True, type=Path)
+    host_parser.add_argument("--check", action="append", choices=CHECKS)
+    args = parser.parse_args()
+    if args.command == "build":
+        build(args)
+    else:
+        host_checks(args)
+
+
+if __name__ == "__main__":
+    main()
