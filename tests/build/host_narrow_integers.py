@@ -81,6 +81,11 @@ unsigned short divide_half(unsigned short a, unsigned short b) {
 unsigned short remainder_half(unsigned short a, unsigned short b) {
   return (unsigned short)(a % b);
 }
+/* llvm.smax.i8 and llvm.smin.i16. */
+signed char maximum_signed_byte(signed char a, signed char b) {
+  return a > b ? a : b;
+}
+short minimum_signed_half(short a, short b) { return a < b ? a : b; }
 
 UDONCL_EXPORT int add_byte_word(int c) { return add_byte((unsigned char)c); }
 UDONCL_EXPORT int add_signed_byte_word(int c) {
@@ -140,6 +145,12 @@ UDONCL_EXPORT int divide_half_word(int a, int b) {
 UDONCL_EXPORT int remainder_half_word(int a, int b) {
   return remainder_half((unsigned short)a, (unsigned short)b);
 }
+UDONCL_EXPORT int maximum_signed_byte_word(int a, int b) {
+  return maximum_signed_byte((signed char)a, (signed char)b);
+}
+UDONCL_EXPORT int minimum_signed_half_word(int a, int b) {
+  return minimum_signed_half((short)a, (short)b);
+}
 '''
 
 
@@ -177,6 +188,9 @@ EXPECTED = {
     'shift_half_word': lambda c: (c & 0xFFFF) >> 5,
     'divide_half_word': lambda a, b: (a & 0xFFFF) // (b & 0xFFFF),
     'remainder_half_word': lambda a, b: (a & 0xFFFF) % (b & 0xFFFF),
+    'maximum_signed_byte_word': lambda a, b: max(signed(a, 8), signed(b, 8)),
+    'minimum_signed_half_word':
+        lambda a, b: min(signed(a, 16), signed(b, 16)),
 }
 
 ARGUMENTS = [0, 1, 27, 100, 127, 128, 155, 156, 200, 255, 300, -1, -100,

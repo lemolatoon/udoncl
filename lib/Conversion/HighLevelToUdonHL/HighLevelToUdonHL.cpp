@@ -113,17 +113,26 @@ struct LowerHostToUdonHLPass
       poison.replaceAllUsesWith(zero.getResult());
       poison.erase();
     }
-    SmallVector<Operation *> unsignedExtrema;
+    // Udon has the signed extrema of i32 values only. The unsigned extrema
+    // and the signed extrema of i8 and i16 values become a comparison, which
+    // legalizeHostArith widens when it is narrow, and a select.
+    SmallVector<Operation *> extrema;
     module.walk([&](Operation *op) {
-      if (isa<arith::MaxUIOp, arith::MinUIOp>(op))
-        unsignedExtrema.push_back(op);
+      if (isa<arith::MaxUIOp, arith::MinUIOp>(op) ||
+          (isa<arith::MaxSIOp, arith::MinSIOp>(op) &&
+           (op->getResult(0).getType().isInteger(8) ||
+            op->getResult(0).getType().isInteger(16))))
+        extrema.push_back(op);
     });
-    for (Operation *op : unsignedExtrema) {
+    for (Operation *op : extrema) {
       OpBuilder builder(op);
       Value lhs = op->getOperand(0);
       Value rhs = op->getOperand(1);
-      auto predicate = isa<arith::MaxUIOp>(op) ? arith::CmpIPredicate::ugt
-                                               : arith::CmpIPredicate::ult;
+      arith::CmpIPredicate predicate =
+          isa<arith::MaxUIOp>(op)   ? arith::CmpIPredicate::ugt
+          : isa<arith::MinUIOp>(op) ? arith::CmpIPredicate::ult
+          : isa<arith::MaxSIOp>(op) ? arith::CmpIPredicate::sgt
+                                    : arith::CmpIPredicate::slt;
       auto comparison =
           arith::CmpIOp::create(builder, op->getLoc(), predicate, lhs, rhs);
       auto selected =
