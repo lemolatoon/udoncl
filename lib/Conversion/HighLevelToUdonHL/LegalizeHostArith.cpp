@@ -1,9 +1,13 @@
 #include "LegalizeHostArith.h"
+#include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace mlir;
 
@@ -30,15 +34,203 @@ Value signExtendHalf(OpBuilder &builder, Location location, Value half) {
   return arith::SubIOp::create(builder, location, flipped, sign);
 }
 
+bool byteOrHalf(Type type) { return type.isInteger(8) || type.isInteger(16); }
+
+/// The i8 and i16 values that the Udon heap holds as their zero-extended
+/// value: a SystemInt32 from 0 to 255 (65535). A raw load assembles its
+/// bytes and a truncation masks its low bits, as does every cast between i8
+/// and i16 once legalized. A constant is its signed value, so a
+/// non-negative one is. An AND with such a value, an OR, XOR or select of
+/// two, and a block argument that only such values reach are too. An add,
+/// sub or mul does not wrap, and a function argument or call result is
+/// unknown, so those are not.
+class ZeroExtendedNarrowValues {
+public:
+  bool contains(Value value) { return holds(value, 0); }
+
+private:
+  static constexpr unsigned maxDepth = 8;
+
+  bool holds(Value value, unsigned depth) {
+    if (!byteOrHalf(value.getType()))
+      return false;
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      Region *region = argument.getOwner()->getParent();
+      if (!region)
+        return false;
+      if (!solved.contains(region))
+        solve(*region);
+      return arguments.lookup(argument);
+    }
+    llvm::APInt constantValue;
+    if (matchPattern(value, m_ConstantInt(&constantValue)))
+      return constantValue.isNonNegative();
+    Operation *definition = value.getDefiningOp();
+    if (isa<udonhl::LoadOp, arith::TruncIOp>(definition))
+      return true;
+    if (isa<arith::ExtUIOp, arith::ExtSIOp>(definition))
+      return byteOrHalf(definition->getOperand(0).getType());
+    if (depth == maxDepth)
+      return false;
+    if (auto bitAnd = dyn_cast<arith::AndIOp>(definition))
+      return holds(bitAnd.getLhs(), depth + 1) ||
+             holds(bitAnd.getRhs(), depth + 1);
+    if (isa<arith::OrIOp, arith::XOrIOp>(definition))
+      return holds(definition->getOperand(0), depth + 1) &&
+             holds(definition->getOperand(1), depth + 1);
+    if (auto select = dyn_cast<arith::SelectOp>(definition))
+      return holds(select.getTrueValue(), depth + 1) &&
+             holds(select.getFalseValue(), depth + 1);
+    return false;
+  }
+
+  /// Whether every value that a branch passes to `argument` is held
+  /// zero-extended, under the current assumption about the arguments.
+  bool reachedByZeroExtended(BlockArgument argument) {
+    Block *block = argument.getOwner();
+    for (auto predecessor = block->pred_begin();
+         predecessor != block->pred_end(); ++predecessor) {
+      auto branch =
+          dyn_cast<BranchOpInterface>((*predecessor)->getTerminator());
+      if (!branch)
+        return false;
+      SuccessorOperands operands =
+          branch.getSuccessorOperands(predecessor.getSuccessorIndex());
+      Value incoming = operands[argument.getArgNumber()];
+      if (!incoming || !holds(incoming, 0))
+        return false;
+    }
+    return true;
+  }
+
+  /// The greatest fixpoint over the narrow block arguments of `region`:
+  /// each one other than an entry argument starts zero-extended and stops
+  /// being so once a value that is not reaches it.
+  void solve(Region &region) {
+    solved.insert(&region);
+    SmallVector<BlockArgument> candidates;
+    for (Block &block : region)
+      for (BlockArgument argument : block.getArguments()) {
+        if (!byteOrHalf(argument.getType()))
+          continue;
+        bool entry = block.isEntryBlock();
+        arguments[argument] = !entry;
+        if (!entry)
+          candidates.push_back(argument);
+      }
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (BlockArgument argument : candidates)
+        if (arguments[argument] && !reachedByZeroExtended(argument)) {
+          arguments[argument] = false;
+          changed = true;
+        }
+    }
+  }
+
+  llvm::SmallPtrSet<Region *, 4> solved;
+  llvm::DenseMap<Value, bool> arguments;
+};
+
+/// The zero-extended i32 value of an i8 or i16. The Udon heap holds a narrow
+/// value as a SystemInt32 whose low bits are the value: a load gives the
+/// zero-extended value, but a constant is its signed value and an add, sub
+/// or mul does not wrap. Masking the low bits gives the zero-extended value
+/// of every one of them; a value held zero-extended needs no mask.
+Value zeroExtendNarrow(OpBuilder &builder, Location location, Value value,
+                       ZeroExtendedNarrowValues &zeroExtended) {
+  unsigned width = value.getType().getIntOrFloatBitWidth();
+  Type word = builder.getI32Type();
+  llvm::APInt constantValue;
+  if (matchPattern(value, m_ConstantInt(&constantValue)))
+    return constant(builder, location, word,
+                    static_cast<int64_t>(constantValue.getZExtValue()));
+  if (zeroExtended.contains(value))
+    return arith::ExtUIOp::create(builder, location, word, value);
+  Value mask = constant(builder, location, word, (int64_t{1} << width) - 1);
+  Value extended = arith::ExtUIOp::create(builder, location, word, value);
+  return arith::AndIOp::create(builder, location, extended, mask);
+}
+
+/// The sign-extended i32 value of an i8 or i16: the zero-extended value with
+/// its sign bit flipped, minus the sign bit.
+Value signExtendNarrow(OpBuilder &builder, Location location, Value value,
+                       ZeroExtendedNarrowValues &zeroExtended) {
+  unsigned width = value.getType().getIntOrFloatBitWidth();
+  Type word = builder.getI32Type();
+  llvm::APInt constantValue;
+  if (matchPattern(value, m_ConstantInt(&constantValue)))
+    return constant(builder, location, word, constantValue.getSExtValue());
+  Value low = zeroExtendNarrow(builder, location, value, zeroExtended);
+  Value sign = constant(builder, location, word, int64_t{1} << (width - 1));
+  Value flipped = arith::XOrIOp::create(builder, location, low, sign);
+  return arith::SubIOp::create(builder, location, flipped, sign);
+}
+
+bool isSignedPredicate(arith::CmpIPredicate predicate) {
+  switch (predicate) {
+  case arith::CmpIPredicate::slt:
+  case arith::CmpIPredicate::sle:
+  case arith::CmpIPredicate::sgt:
+  case arith::CmpIPredicate::sge:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Comparisons of i8 and i16 compare the operands extended to i32: the Udon
+/// lowering compares the SystemInt32 values it holds, which need not be the
+/// narrow values (and lowers unsigned predicates of i32 and i64 only). An
+/// equality of two values held zero-extended stays.
+LogicalResult legalizeNarrowCompare(RewriterBase &rewriter,
+                                    arith::CmpIOp compare,
+                                    ZeroExtendedNarrowValues &zeroExtended) {
+  Location location = compare.getLoc();
+  arith::CmpIPredicate predicate = compare.getPredicate();
+  if ((predicate == arith::CmpIPredicate::eq ||
+       predicate == arith::CmpIPredicate::ne) &&
+      zeroExtended.contains(compare.getLhs()) &&
+      zeroExtended.contains(compare.getRhs()))
+    return success();
+  bool isSigned = isSignedPredicate(predicate);
+  auto extend = [&](Value value) {
+    return isSigned ? signExtendNarrow(rewriter, location, value, zeroExtended)
+                    : zeroExtendNarrow(rewriter, location, value, zeroExtended);
+  };
+  Value lhs = extend(compare.getLhs());
+  Value rhs = extend(compare.getRhs());
+  rewriter.replaceOpWithNewOp<arith::CmpIOp>(compare, compare.getPredicate(),
+                                             lhs, rhs);
+  return success();
+}
+
 /// Integer casts. The Udon lowering converts between i32 and i64 and between
 /// i32 and i1, i8 and i16 (other than an i16 sign extension), which the Udon
 /// heap holds as SystemInt32 values. The other casts go through i32.
-LogicalResult legalizeCast(RewriterBase &rewriter, Operation *op) {
+LogicalResult legalizeCast(RewriterBase &rewriter, Operation *op,
+                           ZeroExtendedNarrowValues &zeroExtended) {
   Location location = op->getLoc();
   Type word = rewriter.getI32Type();
   Value input = op->getOperand(0);
   Type source = input.getType();
   Type target = op->getResult(0).getType();
+  if (byteOrHalf(source) && byteOrHalf(target)) {
+    // Between i8 and i16 through i32; the truncation to the target masks
+    // its low bits.
+    Value value;
+    if (isa<arith::ExtUIOp>(op))
+      value = zeroExtendNarrow(rewriter, location, input, zeroExtended);
+    else if (isa<arith::ExtSIOp>(op))
+      value = signExtendNarrow(rewriter, location, input, zeroExtended);
+    else if (isa<arith::TruncIOp>(op))
+      value = arith::ExtUIOp::create(rewriter, location, word, input);
+    else
+      return failure();
+    rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, target, value);
+    return success();
+  }
   if (isa<arith::ExtUIOp, arith::ExtSIOp>(op)) {
     bool isSigned = isa<arith::ExtSIOp>(op);
     if (isSigned && source.isInteger(16)) {
@@ -270,6 +462,12 @@ bool needsLegalization(Operation *op) {
     return op->getResult(0).getType().isInteger(64);
   if (auto shift = dyn_cast<arith::ShRUIOp>(op))
     return shift.getType().isInteger(64);
+  if (auto compare = dyn_cast<arith::CmpIOp>(op))
+    return byteOrHalf(compare.getLhs().getType());
+  if (isa<arith::ExtUIOp, arith::ExtSIOp, arith::TruncIOp>(op) &&
+      byteOrHalf(op->getOperand(0).getType()) &&
+      byteOrHalf(op->getResult(0).getType()))
+    return true;
   if (isa<arith::ExtUIOp, arith::ExtSIOp>(op)) {
     Type source = op->getOperand(0).getType();
     Type target = op->getResult(0).getType();
@@ -292,16 +490,19 @@ void legalizeHostArith(ModuleOp module) {
       candidates.push_back(op);
   });
   IRRewriter rewriter(module.getContext());
+  ZeroExtendedNarrowValues zeroExtended;
   for (Operation *op : candidates) {
     rewriter.setInsertionPoint(op);
     if (auto shift = dyn_cast<arith::ShRUIOp>(op))
       (void)legalizeShift(rewriter, shift);
     else if (auto compare = dyn_cast<arith::CmpFOp>(op))
       (void)legalizeFloatCompare(rewriter, compare);
+    else if (auto compare = dyn_cast<arith::CmpIOp>(op))
+      (void)legalizeNarrowCompare(rewriter, compare, zeroExtended);
     else if (isa<arith::DivUIOp, arith::RemUIOp>(op))
       (void)legalizeDivision(rewriter, op);
     else
-      (void)legalizeCast(rewriter, op);
+      (void)legalizeCast(rewriter, op, zeroExtended);
   }
 }
 } // namespace vrc
