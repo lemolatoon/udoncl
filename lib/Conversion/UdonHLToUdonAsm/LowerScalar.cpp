@@ -5373,8 +5373,13 @@ private:
         if (lhs == valueSlots.end() || rhs == valueSlots.end())
           return operation.emitError("operand has no allocated Udon heap slot");
         std::string result = valueSlots.lookup(operation.getResult(0));
+        std::string rhsSlot = rhs->second;
+        if (isa<arith::ShLIOp, arith::ShRSIOp>(operation) &&
+            operation.getOperand(1).getType().isInteger(64))
+          rhsSlot = i64ShiftAmount(operation.getLoc(), operation.getOperand(1),
+                                   rhsSlot);
         emitPush(operation.getLoc(), lhs->second);
-        emitPush(operation.getLoc(), rhs->second);
+        emitPush(operation.getLoc(), rhsSlot);
         emitPush(operation.getLoc(), result);
         emitExtern(operation.getLoc(), signature);
       }
@@ -5849,6 +5854,24 @@ private:
     emitPush(location, result);
     emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
                          "SystemInt32");
+  }
+
+  /// Returns a SystemInt32 slot holding the i64 shift `amount`, whose slot is
+  /// `amountSlot`. The SystemInt64 shift externs take a SystemInt32 amount.
+  /// An amount of 64 or more makes the shift poison, so converting with the
+  /// range-checked SystemConvert.ToInt32 is exact on every defined execution.
+  std::string i64ShiftAmount(Location location, Value amount,
+                             StringRef amountSlot) {
+    llvm::APInt constant;
+    if (matchPattern(amount, m_ConstantInt(&constant)) && constant.ult(64))
+      return immutableSlot("SystemInt32",
+                           std::to_string(constant.getZExtValue()));
+    constexpr StringLiteral narrow = "__vrc_i64_shift_amount";
+    addSlot(narrow, "SystemInt32", "0", false);
+    emitPush(location, amountSlot);
+    emitPush(location, narrow);
+    emitExtern(location, "SystemConvert.__ToInt32__SystemInt64__SystemInt32");
+    return narrow.str();
   }
 
   LogicalResult emitUnsignedDivRem(Location location, StringRef lhs,
