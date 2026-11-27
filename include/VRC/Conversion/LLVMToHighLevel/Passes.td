@@ -22,6 +22,24 @@ def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
                "Host library modules (.mlir or .mlirbc) to resolve undefined symbols from">
   ];
 }
+def RewriteMathIntrinsicsToLibcallsPass
+    : Pass<"vrc-rewrite-math-intrinsics-to-libcalls", "mlir::ModuleOp"> {
+  let summary = "Rewrite scalar f32 LLVM math intrinsics to C library calls";
+  let description = [{
+    Clang emits the C math functions that cannot set errno (floorf, fmaxf,
+    ...) as LLVM intrinsics. This pass turns every scalar f32 math intrinsic
+    of the LLVM dialect back into an `llvm.call` of its C library function
+    (llvm.intr.floor to @floorf, maxnum to @fmaxf, ...) and declares the
+    function with the C calling convention when the module has no symbol of
+    that name, so that a Host link library resolves it like any other C
+    call. roundeven and rint both become @rintf: without a floating-point
+    environment the rounding mode is always to nearest, ties to even.
+    Fast-math flags are dropped. llvm.intr.fabs (expanded natively), the
+    memory intrinsics and the f64 and vector forms are left alone. A name
+    taken by a symbol of another type, or an intrinsic inside the function
+    it would call, is an error.
+  }];
+}
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
   let summary = "Raise proven scalar LLVM functions and CFG to func/arith/cf";
   let description = [{

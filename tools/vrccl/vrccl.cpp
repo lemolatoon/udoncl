@@ -1731,6 +1731,16 @@ LogicalResult rejectUnlinkedOpenCLHostCalls(const llvm::Module &module) {
   return success();
 }
 
+/// Turns the f32 math intrinsics Clang emits for C math functions (floorf,
+/// fmaxf, ...) of the imported C Host back into C calls, so that the Host
+/// link libraries resolve them like any other C call.
+LogicalResult rewriteUnityHostMathIntrinsics(ModuleOp host,
+                                             MLIRContext &context) {
+  PassManager manager(&context);
+  manager.addPass(::vrc::createRewriteMathIntrinsicsToLibcallsPass());
+  return manager.run(host);
+}
+
 /// Links the --host-link-library modules into the imported C Host
 /// (vrc::linkHostLibraries): only the library definitions it transitively
 /// references are pulled in, and they are raised together with the Host.
@@ -1805,7 +1815,9 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
   if (!library || failed(verify(*library)))
     return failure();
   // The Host link libraries resolve the C Host, not the OpenCL AOT runtime.
-  if (!linkedRuntime && failed(linkUnityHostLinkLibraries(*library, context)))
+  if (!linkedRuntime &&
+      (failed(rewriteUnityHostMathIntrinsics(*library, context)) ||
+       failed(linkUnityHostLinkLibraries(*library, context))))
     return failure();
   for (const std::string &symbol : annotations->exports) {
     auto function = library->lookupSymbol<LLVM::LLVMFuncOp>(symbol);
@@ -2812,6 +2824,7 @@ int main(int argc, char **argv) {
         return 1;
       module = ::vrc::importLLVM(std::move(inputModule), context);
       if (!module || failed(verify(*module)) ||
+          failed(rewriteUnityHostMathIntrinsics(*module, context)) ||
           failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;
       PassManager cleanup(&context);

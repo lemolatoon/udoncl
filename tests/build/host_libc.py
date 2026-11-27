@@ -64,7 +64,24 @@ UDONCL_EXPORT float hypot_floor(float x, float y) {
 }
 '''
 
+# Clang emits floorf and fmaxf as llvm.floor.f32 and llvm.maxnum.f32; udonclc
+# turns them back into C calls that the link libraries resolve.
+FLOORF_HOST = '''#include <udoncl/export.h>
+
+UDONCL_PROGRAM("host_libc_floorf");
+
+float floorf(float);
+float fmaxf(float, float);
+
+UDONCL_EXPORT float floor_at_least(float value, float low) {
+  return fmaxf(floorf(value), low);
+}
+'''
+
 SQRT_EXTERN = 'EXTERN, "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle"'
+FLOOR_EXTERN = 'EXTERN, "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"'
+MAX_EXTERN = ('EXTERN, '
+              '"UnityEngineMathf.__Max__SystemSingle_SystemSingle__SystemSingle"')
 
 LIBM_STUBS = '''\
 module {
@@ -74,6 +91,10 @@ module {
   }
   llvm.func @floorf(%x: f32) -> f32 {
     %r = udonhl.extern_call "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"(%x) : (f32) -> f32
+    llvm.return %r : f32
+  }
+  llvm.func @fmaxf(%x: f32, %y: f32) -> f32 {
+    %r = udonhl.extern_call "UnityEngineMathf.__Max__SystemSingle_SystemSingle__SystemSingle"(%x, %y) : (f32, f32) -> f32
     llvm.return %r : f32
   }
 }
@@ -115,6 +136,17 @@ class Harness:
             '-o', str(module),
         ], check=True)
         return module
+
+    def llvm_text(self, name, source):
+        path = self.output / f'{name}-text.c'
+        path.write_text(source, encoding='utf-8')
+        text = self.output / f'{name}.ll'
+        flags = [flag for flag in HOST_FLAGS if flag != '-c']
+        subprocess.run([
+            str(self.clang), *flags, '-S', str(path), f'-I{self.include}',
+            '-o', str(text),
+        ], check=True)
+        return text.read_text(encoding='utf-8')
 
     def compile(self, name, *arguments):
         artifact = self.output / f'{name}-artifact'
@@ -177,6 +209,20 @@ def main():
     assert SQRT_EXTERN in uasm, uasm
     assert ('EXTERN, "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"'
             in uasm), uasm
+    # The f32 math functions Clang emits as LLVM intrinsics resolve from the
+    # link libraries like ordinary calls.
+    floorf_host = harness.host('floorf', FLOORF_HOST)
+    floorf_ir = harness.llvm_text('floorf', FLOORF_HOST)
+    assert 'llvm.floor.f32' in floorf_ir, floorf_ir
+    assert 'llvm.maxnum.f32' in floorf_ir, floorf_ir
+    uasm = harness.uasm('floorf', '--host-llvm', floorf_host,
+                        '--host-link-library', stubs)
+    assert FLOOR_EXTERN in uasm, uasm
+    assert MAX_EXTERN in uasm, uasm
+    assert SQRT_EXTERN not in uasm, uasm
+    harness.rejected('floorf-unlinked',
+                     'Unity library helper requires a definition: f',
+                     '--host-llvm', floorf_host)
     # A missing library file is an error.
     harness.rejected('missing-library', 'cannot load host library',
                      '--host-llvm', sqrtf_host, '--host-link-library',
