@@ -476,6 +476,8 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
   Value next;
   Value explicitBound;
   int64_t explicitAdjustment = 0;
+  // The backedge is taken while the compared index differs from the bound.
+  bool equalityBound = false;
   unsigned edges = 0;
   Block *backedge = nullptr;
   for (Block &block : *header->getParent()) {
@@ -521,6 +523,7 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
                 branch.getCondition().getDefiningOp<LLVM::ICmpOp>()) {
           bool trueEdge = index == 0;
           Value compared, candidateBound;
+          bool equality = false;
           if ((trueEdge &&
                compare.getPredicate() == LLVM::ICmpPredicate::ult) ||
               (!trueEdge &&
@@ -533,10 +536,20 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
                       compare.getPredicate() == LLVM::ICmpPredicate::ule)) {
             compared = compare.getRhs();
             candidateBound = compare.getLhs();
+          } else if ((trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::ne) ||
+                     (!trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::eq)) {
+            // clang's latch of `while (++i != n)`: exit on i + 1 == n.
+            equality = true;
+            bool left = compare.getLhs() == incoming || compare.getLhs() == iv;
+            compared = left ? compare.getLhs() : compare.getRhs();
+            candidateBound = left ? compare.getRhs() : compare.getLhs();
           }
           if (compared == incoming || compared == iv) {
             explicitBound = candidateBound;
             explicitAdjustment = compared == incoming ? -1 : 0;
+            equalityBound = equality;
           }
         }
       }
@@ -551,6 +564,15 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
     return std::nullopt;
   int64_t maximum = upper->max + explicitAdjustment;
   if (maximum < *start)
+    return std::nullopt;
+  // An equality exit bounds the index only when the index, stepping by one
+  // from its start, must meet the bound: the bound is loop invariant and the
+  // start does not pass its smallest value. Otherwise the index would run
+  // past the bound until the nuw increment wraps.
+  if (equalityBound &&
+      ((!constant(explicitBound) &&
+        !dominance.properlyDominates(explicitBound.getParentBlock(), header)) ||
+       *start > upper->min + explicitAdjustment))
     return std::nullopt;
   return Interval{*start, maximum};
 }

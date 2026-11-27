@@ -1,5 +1,4 @@
 // RUN: %vrc-opt --vrc-raise-llvm-memory %s | %FileCheck %s
-// XFAIL: *
 
 // A loop from a constant start whose increment exits on `icmp eq` with a
 // bound (clang's latch of `while (++i != n)` and of a rotated

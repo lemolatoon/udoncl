@@ -159,6 +159,12 @@ an `iv + 1` backedge, a constant `iv < bound` signed/unsigned header comparison,
 and a true-edge body dominating the use and backedge. The true destination
 must have a unique predecessor. Unit steps cannot wrap in the supported range.
 No annotation or nearby comparison is accepted without those CFG checks.
+A rotated loop whose `nuw` increment takes the backedge is bounded by its latch
+comparison: an unsigned ordering comparison, or clang's latch of
+`while (++i != n)` that exits on `i + 1 == n` (or continues on `i != n`). An
+equality exit bounds the index only when the bound is loop invariant and the
+constant start does not pass its smallest value, so the index, stepping by
+one, must meet it.
 Other induction forms and arbitrary runtime bounds remain unsupported.
 
 Every loaded element must be definitely initialized by either a dominating store
