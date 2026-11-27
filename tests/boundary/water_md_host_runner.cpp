@@ -29,6 +29,8 @@
 //   measure                     measure_liquid_fraction
 //   fraction <length> <file>    read_liquid_fraction into a U# int[] of
 //                               <length>, then writes it to <file>
+//   premelt <file>              initialize_from_liquid_fraction with the
+//                               int32 words of <file> as the U# int[]
 //   load particles <file>       writes raw little-endian words into the
 //                               public buffer, as U# TryWriteParticles does
 //   save particles <file>       writes the public buffer to <file>
@@ -71,6 +73,7 @@ int set_temperature_grid(udon_int32_array_t grid);
 int set_parameters(float gravity, float friction);
 int measure_liquid_fraction(void);
 int read_liquid_fraction(udon_int32_array_t fraction);
+int initialize_from_liquid_fraction(udon_int32_array_t fraction);
 int dispose(void);
 }
 
@@ -603,6 +606,9 @@ int main(int argc, char **argv) {
         report(verb, read_liquid_fraction(&fraction.array), before);
         writeWords(command[2], std::vector<uint32_t>(fraction.values.begin(),
                                                      fraction.values.end()));
+      } else if (verb == "premelt" && command.size() == 2 && session) {
+        IntArray fraction(readWords(command[1]));
+        report(verb, initialize_from_liquid_fraction(&fraction.array), before);
       } else if (verb == "dispose" && command.size() == 1) {
         report(verb, dispose(), before);
       } else if (verb == "load" && command.size() == 3 &&

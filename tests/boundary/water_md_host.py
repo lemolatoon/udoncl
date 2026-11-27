@@ -47,6 +47,10 @@ GRAVITY = 1e-7
 FRICTION = 0.01
 DEFAULT_KELVIN = 250.0
 REBUILD_INTERVAL = 10
+# The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)
+# with the liquid cells at 450 K.
+PREMELT_STEPS = 500
+PREMELT_TEMPERATURE = 4500
 
 
 def f32_bits(value):
@@ -88,6 +92,7 @@ EXPORTS = {
     "SetParameters": (False, [("gravity", "f32"), ("friction", "f32")]),
     "MeasureLiquidFraction": (True, []),
     "ReadLiquidFraction": (False, [("fraction", "i32_array")]),
+    "InitializeFromLiquidFraction": (True, [("fraction", "i32_array")]),
     "Dispose": (False, []),
 }
 # Kernel -> its constant NDRange (8192 columns by rows, or one row).
@@ -160,6 +165,8 @@ def check_unity_artifact(artifact):
         "public int TrySetParameters(float gravity, float friction, out int result)",
         "public int StartMeasureLiquidFraction(UdonSharpBehaviour receiver, string completionEvent)",
         "public int TryReadLiquidFraction(int[] fraction, out int result)",
+        "public int StartInitializeFromLiquidFraction(int[] fraction, UdonSharpBehaviour receiver, "
+        "string completionEvent)",
         "public int TryWriteParticles(float[] source)",
         "public int StartReadParticles(float[] destination, UdonSharpBehaviour receiver, string completionEvent)",
     ]:
@@ -633,7 +640,95 @@ def check_liquid_fraction(host, device):
     )
 
 
-CHECKS = ["lifecycle", "temperature", "liquid_fraction"]
+def rebuilds(first_step, steps):
+    return sum(1 for index in range(first_step, first_step + steps) if index and index % REBUILD_INTERVAL == 0)
+
+
+def check_premelt(host, device):
+    """initialize_from_liquid_fraction, for a late joiner: the ice block at
+    rest, then PREMELT_STEPS steps with the cells whose fraction exceeds 500
+    at 450 K and the others at the grid U# set, which it then restores. With
+    the cells ix < 4 marked liquid, those melt by liquid fraction while the
+    others stay ice."""
+    del device
+    cells = np.arange(ref.CELLS)
+    cell_x = cells % ref.GRID
+    marked = np.where(cell_x < 4, 1000, 0)
+    # 250.0 to 250.2 K: physically the default, but a grid U# set.
+    grid = 2500 + cells % 3
+    host.call(f"premelt {int_file(host, marked)}")
+    host.call("initialize 9")
+    for values in [marked[:-1], np.append(marked, 0), [], np.where(cells == 3, -1, marked),
+                   np.where(cells == 300, 1001, marked)]:
+        host.call(f"premelt {int_file(host, values)}")
+    host.call(f"grid {int_file(host, grid)}")
+    host.call("step 2")
+    host.call("measure")
+    host.trace()
+    host.call(f"premelt {int_file(host, marked)}")
+    premelt_trace = host.trace()
+    stale = host.path("stale.bin")
+    host.call(f"fraction {ref.CELLS} {stale}")
+    host.call("step 1")
+    restored = host.save("input", "water_kick", "2", dtype=np.uint32)
+    after_trace = host.trace()
+    host.call("measure")
+    order = host.save("output", "water_order")
+    state = host.save("particles")
+    melted = host.path("melted.bin")
+    host.call(f"fraction {ref.CELLS} {melted}")
+    host.call("dispose")
+    phase = 4 + 3 * PREMELT_STEPS + 3 * rebuilds(0, PREMELT_STEPS)
+    expect(
+        host.execute(),
+        [("premelt", CL_INVALID_OPERATION, 0), ("initialize", CL_SUCCESS, 4)]
+        + [("premelt", CL_INVALID_VALUE, 0)] * 5
+        + [
+            ("grid", CL_SUCCESS, 0),
+            ("step", CL_SUCCESS, 6),
+            ("measure", CL_SUCCESS, 5),
+            ("premelt", CL_SUCCESS, phase),
+            ("fraction", CL_INVALID_OPERATION, 0),
+            ("step", CL_SUCCESS, 3 + 3 * rebuilds(PREMELT_STEPS, 1)),
+            ("measure", CL_SUCCESS, 5),
+            ("fraction", CL_SUCCESS, 0),
+            ("dispose", CL_SUCCESS, 0),
+        ],
+    )
+    # The phase restarts from the block: its first launches are those of
+    # initialize, then PREMELT_STEPS steps from step 0; the next step goes
+    # on from there, with the grid U# set restored.
+    particles, launches = premelt_trace()
+    check_initialize_launches(particles, launches[:4])
+    check_step_launches(particles, launches[4:], 0, PREMELT_STEPS, 9)
+    particles, launches = after_trace()
+    check_step_launches(particles, launches, PREMELT_STEPS, 1, 9)
+    assert np.array_equal(restored(), grid), "the grid U# set is restored after the phase"
+
+    final = states(state())
+    fraction = np.fromfile(melted, dtype=np.int32)
+    q = order().reshape(-1, ref.ORDER_WORDS)[:, 0]
+    per_mille, population, liquid = ref.liquid_fraction(final[:, 0:3], q)
+    assert np.array_equal(fraction, per_mille.astype(np.int32))
+    occupied = population >= 10
+    hot = occupied & (cell_x < 4)
+    cold = occupied & (cell_x >= 5)
+    hot_liquid = liquid[hot].sum() / population[hot].sum()
+    cold_liquid = liquid[cold].sum() / population[cold].sum()
+    cold_q = q[final[:, 0] >= 5 * ref.BOX[0] / ref.GRID].mean()
+    print(
+        f"premelt steps={PREMELT_STEPS} kelvin={PREMELT_TEMPERATURE / 10:g} hot_cells={int(hot.sum())} "
+        f"liquid_hot={hot_liquid:.3f} median_hot_cell={np.median(fraction[hot]):.0f} "
+        f"hot_cells_above_300={(fraction[hot] > 300).mean():.2f} liquid_cold={cold_liquid:.3f} q_cold={cold_q:.3f}"
+    )
+    # The marked cells melt ...
+    assert hot_liquid > 0.5 and np.median(fraction[hot]) > 500, (hot_liquid, np.median(fraction[hot]))
+    assert (fraction[hot] > 300).mean() > 0.95
+    # ... while the cells one cell beyond them stay ice.
+    assert cold_liquid < 0.2 and cold_q > 0.85, (cold_liquid, cold_q)
+
+
+CHECKS = ["lifecycle", "temperature", "liquid_fraction", "premelt"]
 
 
 def host_checks(args):
@@ -652,6 +747,8 @@ def host_checks(args):
         check_temperature(host, device)
     if "liquid_fraction" in selected:
         check_liquid_fraction(host, device)
+    if "premelt" in selected:
+        check_premelt(host, device)
 
 
 def main():

@@ -41,6 +41,14 @@ UDONCL_PROGRAM("water_md");
  * most 1000 K. */
 #define WATER_DEFAULT_TEMPERATURE 2500
 #define WATER_MAX_TEMPERATURE 10000
+/* The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)
+ * with the cells whose liquid fraction exceeds 500 per mille at 450 K. From
+ * the block at rest it melts them to their plateau fraction (about 650 per
+ * mille) while a 250 K cell one cell away stays below 100. */
+#define WATER_PREMELT_STEPS 500
+#define WATER_PREMELT_TEMPERATURE 4500
+#define WATER_PREMELT_LIQUID 500
+#define WATER_MAX_FRACTION 1000
 
 /* Words per particle (or cell) of the state, force, order and fraction
  * buffers. */
@@ -86,8 +94,10 @@ static uint32_t step_index;
 static uint32_t bath_seed;
 static float host_gravity;
 static float host_friction;
-/* The target temperature of every cell (0.1 K). */
+/* The target temperature of every cell (0.1 K), and the targets of a
+ * pre-melt phase. */
 static uint32_t temperature_grid[WATER_CELLS];
+static uint32_t premelt_grid[WATER_CELLS];
 /* The last measured fraction: the words the Device wrote, and the per-mille
  * liquid fraction of every cell. */
 static uint32_t fraction_words[WATER_CELLS * WATER_FRACTION_WORDS];
@@ -328,6 +338,12 @@ static cl_int upload_temperature_grid(void) {
   return clEnqueueWriteBuffer(queue, temperature, CL_FALSE, 0,
                               sizeof(temperature_grid), temperature_grid, 0, 0,
                               0);
+}
+
+/* Uploads the targets of a pre-melt phase. */
+static cl_int upload_premelt_grid(void) {
+  return clEnqueueWriteBuffer(queue, temperature, CL_FALSE, 0,
+                              sizeof(premelt_grid), premelt_grid, 0, 0, 0);
 }
 
 /* ---------------------------------------------------------------- objects */
@@ -579,6 +595,46 @@ UDONCL_EXPORT int read_liquid_fraction(udon_int32_array_t fraction) {
   for (cell = 0; cell < (int32_t)WATER_CELLS; ++cell)
     udonInt32ArraySet(fraction, cell, liquid_per_mille[cell]);
   return CL_SUCCESS;
+}
+
+/* Restarts the dynamics from the liquid fraction another Host measured, for
+ * a player who joins late: `fraction` holds WATER_CELLS (512) per-mille
+ * values as ReadLiquidFraction returns them, each within [0, 1000]. It
+ * builds the ice block at rest, then pre-melts it: WATER_PREMELT_STEPS (500)
+ * steps of 10 fs with the cells whose fraction exceeds 500 at 450 K and the
+ * others at the grid U# set last, which it then restores. This
+ * approximates the melted cells; the shape the liquid flowed into on the
+ * other Host is not reproduced. Set the grid of the other Host first. An
+ * invalid fraction changes nothing. */
+UDONCL_EXPORT int initialize_from_liquid_fraction(udon_int32_array_t fraction) {
+  cl_int status;
+  int32_t cell;
+  if (!initialized)
+    return CL_INVALID_OPERATION;
+  if (udonInt32ArrayLength(fraction) != (int32_t)WATER_CELLS)
+    return CL_INVALID_VALUE;
+  for (cell = 0; cell < (int32_t)WATER_CELLS; ++cell) {
+    int32_t value = udonInt32ArrayGet(fraction, cell);
+    if (value < 0 || value > WATER_MAX_FRACTION)
+      return CL_INVALID_VALUE;
+  }
+  /* `fraction` is read before the first launch, which may suspend the
+   * export until a later frame. */
+  for (cell = 0; cell < (int32_t)WATER_CELLS; ++cell)
+    premelt_grid[cell] =
+        udonInt32ArrayGet(fraction, cell) > WATER_PREMELT_LIQUID
+            ? (uint32_t)WATER_PREMELT_TEMPERATURE
+            : temperature_grid[cell];
+  status = start_from_ice();
+  if (status != CL_SUCCESS)
+    return status;
+  status = upload_premelt_grid();
+  if (status != CL_SUCCESS)
+    return status;
+  status = advance(WATER_PREMELT_STEPS);
+  if (status != CL_SUCCESS)
+    return status;
+  return upload_temperature_grid();
 }
 
 /* Releases everything initialize created; initialize may run again. */
