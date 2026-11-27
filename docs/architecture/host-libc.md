@@ -1,0 +1,89 @@
+# Host C library (UdonLibC)
+
+Status: design agreed 2026-11-27; implementation in progress.
+
+Host C is compiled with `-nostdlibinc` and today sees only Clang's
+freestanding headers. UdonLibC adds a C standard library for Host code. It is
+based on Picolibc and uses Udon externs wherever Udon already provides the
+operation.
+
+## Packages
+
+- `libraries/udonlibc` (`UdonLibCConfig.cmake`, target `UdonLibC::libc`): the
+  C standard library. It is active only for targets that link it.
+- A separate Udon-specific helper package holds non-standard helpers: bridges
+  between C buffers and `udon_int32_array_t`, UTF-16 helpers, and typed sorts
+  backed by `System.Array.Sort` (`udonSortInt32`, `udonSortFloat`). Standard
+  names stay in UdonLibC; UdonCL-only helpers use the `udon` camelCase prefix.
+
+## Source and build
+
+- Picolibc is pinned to one stable release. Only the files that are used are
+  vendored unmodified under `third_party/picolibc`, with per-file digests in
+  `SOURCE.json` and licenses in `docs/dependencies.md`. Udon-specific
+  configuration and overrides live in `libraries/udonlibc`.
+- The library is compiled once at build time to MLIR bytecode and passed to
+  udonclc with `--host-link-library <file>`. `udoncl_add_unity_library` adds
+  the flag when a target links `UdonLibC::libc`.
+
+## Linking at the MLIR level
+
+`LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:
+
+- Roots are functions marked `udoncl.export`, `udoncl.static_constructor` or
+  `udoncl.static_destructor`.
+- References are found with `SymbolTable::getSymbolUses`, which covers
+  `llvm.call`, `llvm.mlir.addressof`, `func.call`, `udonhl.addressof` and
+  symbol references nested in attributes.
+- Only library definitions that are transitively referenced are pulled in, and
+  every pulled symbol becomes private. Unused library code is never raised.
+- A program definition wins over a library definition. Two libraries that
+  define the same symbol are an error.
+- Name-recognized intrinsic declarations (`__vrc_opencl_*`, `vrc.intrinsic`)
+  may stay unresolved.
+- Definition and linkage queries go through small per-dialect hooks
+  (`llvm.func` linkage; `func.func` external/visibility).
+
+The pass runs right after `importLLVM` (LLVM dialect) for Picolibc and the
+Udon extern stubs. It is designed to also replace `linkUnityHostLibrary` after
+recovery (func dialect) for ONNX-derived modules and operator libraries; that
+switch is a separate task because it touches the real-model gates.
+
+## Udon externs
+
+`udonhl.extern_call "<signature>"(args)` calls an arbitrary static Udon extern.
+Extern stubs are written in MLIR as `llvm.func` bodies, for example:
+
+```mlir
+llvm.func @sqrtf(%x: f32) -> f32 {
+  %r = udonhl.extern_call "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle"(%x) : (f32) -> f32
+  llvm.return %r : f32
+}
+```
+
+Stage 1 uses externs for `float` math (`UnityEngineMathf`), `System.Array.Sort`,
+`System.String` construction and `UnityEngine.Debug.Log`. `spir_func` calls that
+Clang emits for libc names are normalized to the C calling convention.
+
+## Stages
+
+1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number
+   conversion and `rand`, `errno`, the `float` subset of `math.h`, and
+   `putchar`/`puts`/`fputs`/`fwrite`/`fgetc`/`fgets`. stdio goes through link-time
+   hooks `udonlibc_write`/`udonlibc_read`. The bundled backends are a
+   `Debug.Log` backend and a buffer backend that U# drains and fills; a user
+   may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
+   nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB).
+   Exhaustion returns `NULL` with `errno = ENOMEM`.
+2. Varargs in the compiler, then the `printf` family.
+3. Indirect calls lowered to a switch over function ids, then `qsort`,
+   `bsearch` and Picolibc `FILE` streams.
+
+`double` is not supported: Host has no f64 storage, so only `float` math
+functions are declared.
+
+## Tests
+
+Every pass and function gets a failing test first: lit/FileCheck for passes,
+native tests plus an Udon compile check through the CMake package path for
+library functions.
