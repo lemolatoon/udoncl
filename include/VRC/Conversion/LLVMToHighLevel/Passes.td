@@ -60,6 +60,10 @@ def ExpandScalarIntrinsicsPass
     overflowed when the multiplier is not zero and the product divided by
     it is not the multiplicand. The signed i64 product and other forms are
     left alone, and the scalar recovery then rejects them.
+
+    `llvm.intr.abs` on i32 and i64 (abs, labs, llabs) becomes a select of
+    the value and its negation; the negation of the minimum wraps to itself,
+    which refines the poison that `is_int_min_poison` allows.
   }];
 }
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {

@@ -160,3 +160,29 @@ llvm.func @escaping_structure(%lhs: i32, %rhs: i32) -> !llvm.struct<(i32, i1)> {
   %pair = "llvm.intr.umul.with.overflow"(%lhs, %rhs) : (i32, i32) -> !llvm.struct<(i32, i1)>
   llvm.return %pair : !llvm.struct<(i32, i1)>
 }
+
+// -----
+
+// Clang emits llvm.abs for abs, labs and llabs and for `x < 0 ? -x : x`. The
+// negation of the minimum wraps to itself, which refines the poison result
+// that is_int_min_poison allows.
+
+// CHECK-LABEL: llvm.func @absolute(
+// CHECK-SAME: %[[WORD:[^:]+]]: i32, %[[WIDE:[^:]+]]: i64)
+// CHECK-NOT: llvm.intr.abs
+// CHECK: %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: %[[NEGATIVE:.+]] = llvm.icmp "slt" %[[WORD]], %[[ZERO]] : i32
+// CHECK-NEXT: %[[NEGATED:.+]] = llvm.sub %[[ZERO]], %[[WORD]] : i32
+// CHECK-NEXT: %[[MAGNITUDE:.+]] = llvm.select %[[NEGATIVE]], %[[NEGATED]], %[[WORD]] : i1, i32
+// CHECK: %[[WIDE_ZERO:.+]] = llvm.mlir.constant(0 : i64) : i64
+// CHECK-NEXT: %[[WIDE_NEGATIVE:.+]] = llvm.icmp "slt" %[[WIDE]], %[[WIDE_ZERO]] : i64
+// CHECK-NEXT: %[[WIDE_NEGATED:.+]] = llvm.sub %[[WIDE_ZERO]], %[[WIDE]] : i64
+// CHECK-NEXT: %[[WIDE_MAGNITUDE:.+]] = llvm.select %[[WIDE_NEGATIVE]], %[[WIDE_NEGATED]], %[[WIDE]] : i1, i64
+// CHECK-NEXT: llvm.trunc %[[WIDE_MAGNITUDE]] : i64 to i32
+llvm.func @absolute(%word: i32, %wide: i64) -> i32 {
+  %magnitude = "llvm.intr.abs"(%word) <{is_int_min_poison = true}> : (i32) -> i32
+  %wide_magnitude = "llvm.intr.abs"(%wide) <{is_int_min_poison = false}> : (i64) -> i64
+  %narrow = llvm.trunc %wide_magnitude : i64 to i32
+  %sum = llvm.add %magnitude, %narrow : i32
+  llvm.return %sum : i32
+}

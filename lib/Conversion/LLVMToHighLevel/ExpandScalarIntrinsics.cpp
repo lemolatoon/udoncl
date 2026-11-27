@@ -143,17 +143,43 @@ FailureOr<std::pair<Value, Value>> expandOverflow(OpBuilder &builder,
   return failure();
 }
 
+/// The magnitude of an i32 or i64. The negation of the minimum wraps to
+/// itself, which refines the poison result that is_int_min_poison allows.
+void expandAbsolute(OpBuilder &builder, LLVM::AbsOp op) {
+  Location location = op.getLoc();
+  Value value = op.getIn();
+  Value zero = integerConstant(builder, location, value.getType(), 0);
+  Value negative = LLVM::ICmpOp::create(builder, location,
+                                        LLVM::ICmpPredicate::slt, value, zero);
+  Value negated = LLVM::SubOp::create(builder, location, zero, value);
+  Value magnitude =
+      LLVM::SelectOp::create(builder, location, negative, negated, value);
+  op.getResult().replaceAllUsesWith(magnitude);
+  op.erase();
+}
+
 struct ExpandScalarIntrinsicsPass
     : impl::ExpandScalarIntrinsicsPassBase<ExpandScalarIntrinsicsPass> {
   void runOnOperation() override {
     SmallVector<Operation *> overflows;
+    SmallVector<LLVM::AbsOp> absolutes;
     getOperation().walk([&](Operation *op) {
+      if (auto absolute = dyn_cast<LLVM::AbsOp>(op)) {
+        Type type = absolute.getType();
+        if (type.isInteger(32) || type.isInteger(64))
+          absolutes.push_back(absolute);
+        return;
+      }
       if (isa<LLVM::UAddWithOverflowOp, LLVM::USubWithOverflowOp,
               LLVM::UMulWithOverflowOp, LLVM::SAddWithOverflowOp,
               LLVM::SSubWithOverflowOp, LLVM::SMulWithOverflowOp>(op))
         overflows.push_back(op);
     });
     OpBuilder builder(&getContext());
+    for (LLVM::AbsOp op : absolutes) {
+      builder.setInsertionPoint(op);
+      expandAbsolute(builder, op);
+    }
     for (Operation *op : overflows) {
       // Another user of the structure, or a form without an expansion (the
       // signed i64 product), keeps the intrinsic, which the scalar recovery
