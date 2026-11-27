@@ -813,6 +813,7 @@ ENSURE_VALIDATION_SCENE_MENU = "Tools/udoncl/Internal/Ensure Validation Scene Sa
 PACKAGED_EXAMPLE_BINDINGS = (
     "Assets/udoncl-generated/saxpy_demo/Bindings/UdonclSaxpyDemoBinding.cs",
     "Assets/udoncl-generated/generic_onnx_mnist/Bindings/UdonclGenericOnnxMnistBinding.cs",
+    "Assets/udoncl-generated/water_md/Bindings/UdonclWaterMdBinding.cs",
 )
 
 

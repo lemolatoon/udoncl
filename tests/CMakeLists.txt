@@ -1305,7 +1305,9 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-host PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-example-artifact)
-  # The package bundles the current examples/water-md artifact.
+  # The Water MD Package Sample: the package bundles the current
+  # examples/water-md artifact, and the sample calls only what its
+  # generated binding declares.
   add_test(NAME water-md-sample
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_water_md_sample.py"

@@ -49,6 +49,11 @@ All notable changes to this package are recorded here.
   Host program** button, without the binding's serialized arrays.
 - A one-click import of the packaged `examples/water-md` artifact
   (**Tools → udoncl → Examples → Import Water MD**).
+- A Water MD Package Sample (`WaterMd`) on that artifact. Players melt an
+  ice block of 4096 mW water molecules with their hands; a shader draws the molecules from
+  `GetParticlesTexture()` and colours them by `GetOrderTexture()`, and the
+  temperature grid and the measured liquid fraction are synced, so a late
+  joiner pre-melts the cells that melted before.
 
 ### Changed
 

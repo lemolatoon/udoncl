@@ -1,12 +1,17 @@
-"""Check the packaged examples/water-md artifact.
+"""Check the Water MD Package Sample against the examples/water-md artifact.
 
-The package bundles the artifact of examples/water-md as Editor/Examples/
+The Package Sample (Samples~/Water MD) drives the generated binding of
+examples/water-md, which the package bundles as Editor/Examples/
 water-md.zip.bytes. Without Unity this test checks that:
 
 - the bundled archive is the current artifact (the stale check of
-  scripts/package_example_artifacts.py), with the binding of water_md;
-- the package imports the archive from a menu, and the Editor gate checks
-  that it is current.
+  scripts/package_example_artifacts.py), and its binding is the one the
+  sample names;
+- every binding member the sample calls exists in the generated binding;
+- the shader declares every property the sample sets, and the material
+  uses that shader;
+- the package declares the sample, imports the archive from a menu, imports
+  it for the Editor gate and compiles the sample there.
 
 Usage: validate_water_md_sample.py <repository root> <water-md artifact>
 """
@@ -44,17 +49,72 @@ def check_archive():
     return binding
 
 
+def check_sample_calls(binding):
+    script = (SAMPLE / "WaterMd.cs").read_text(encoding="utf-8")
+    assert "public class WaterMd : UdonSharpBehaviour" in script
+    assert "private UdonclWaterMdBinding binding;" in script
+    assert "using Lemolatoon.Udoncl.Generated;" in script
+    members = set(re.findall(r"public (?:const int|[\w\[\]]+) (\w+)\b", binding))
+    called = set(re.findall(r"\bbinding\.(\w+)\(", script))
+    constants = set(re.findall(r"\bUdonclWaterMdBinding\.(\w+)\b", script))
+    missing = sorted((called | constants) - members)
+    assert not missing, missing
+    # The protocol of examples/water-md/README.md.
+    for member in [
+        "StartInitialize", "StartStep", "StartSetTemperatureGrid",
+        "StartMeasureLiquidFraction", "TryReadLiquidFraction",
+        "StartInitializeFromLiquidFraction", "TryDispose", "GetParticlesTexture",
+        "GetOrderTexture", "EnsureDeviceBuffersCreated",
+    ]:
+        assert member in called, member
+    assert "StatusBusy" in constants
+    # The grid and the fraction reach every player.
+    synced = re.findall(r"\[UdonSynced\]\s+private (\S+) (\w+)", script)
+    assert ("int[]", "syncedGrid") in synced and ("int[]", "syncedFraction") in synced, synced
+    assert "[UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]" in script
+    return script
+
+
+def check_display(script):
+    shader = (SAMPLE / "WaterMdParticles.shader").read_text(encoding="utf-8")
+    name = re.search(r'^Shader "([^"]+)"', shader, re.MULTILINE).group(1)
+    assert name in script, name
+    declared = set(re.findall(r"^\s*(?:\[\w+\]\s*)?(_\w+) \(", shader, re.MULTILINE))
+    used = set(re.findall(r'material\.Set\w+\("(_\w+)"', script))
+    assert used and used <= declared, sorted(used - declared)
+    shader_meta = (SAMPLE / "WaterMdParticles.shader.meta").read_text(encoding="utf-8")
+    guid = re.search(r"^guid: (\w+)$", shader_meta, re.MULTILINE).group(1)
+    material = (SAMPLE / "WaterMdParticles.mat").read_text(encoding="utf-8")
+    assert f"m_Shader: {{fileID: 4800000, guid: {guid}, type: 3}}" in material
+
+
 def check_package():
+    assert (PACKAGE / "Samples~/Water MD.meta").is_file()
+    for path in SAMPLE.iterdir():
+        if path.suffix != ".meta":
+            assert (SAMPLE / (path.name + ".meta")).is_file(), path.name
+    assert (SAMPLE / "README.md").is_file()
+    manifest = json.loads((PACKAGE / "package.json").read_text(encoding="utf-8"))
+    assert "Samples~/Water MD" in [sample["path"] for sample in manifest["samples"]]
+    assert any(sample[0] == "Water MD" for sample in validate_vpm_package.SAMPLES)
     validate_vpm_package.validate(PACKAGE)
     importer = (PACKAGE / "Editor/UdonclPackagedExampleImporter.cs").read_text(encoding="utf-8")
     assert '[MenuItem("Tools/udoncl/Examples/Import Water MD")]' in importer
     assert '"water-md.zip.bytes"' in importer
+    compilation = (PACKAGE / "Tests/Editor/PackageSampleCompilationTests.cs").read_text(
+        encoding="utf-8"
+    )
+    assert '[TestCase("WaterMd")]' in compilation
+    assert '"UdonclWaterMdBinding"' in compilation
     precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
+    assert "Assets/udoncl-generated/water_md/Bindings/UdonclWaterMdBinding.cs" in precommit
     assert '"--water-md"' in precommit
 
 
 def main():
-    check_archive()
+    binding = check_archive()
+    script = check_sample_calls(binding)
+    check_display(script)
     check_package()
     print(f"water_md_sample=valid archive_bytes={ARCHIVE.stat().st_size}")
 

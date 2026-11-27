@@ -227,7 +227,15 @@ The CTest tests that need the native renderer
   - the pre-melt of half the cells;
   - the dispatch trace: every step ends in `particles`.
 
-## Not yet done
+## Unity Package Sample
 
-- The Unity Package Sample: a U# component, the display shader that reads
-  `particles`, and the network sync.
+The **Water MD** Package Sample of the UdonCL package
+([`Samples~/Water MD`](../../unity/Packages/com.lemolatoon.udoncl/Samples~/Water%20MD))
+follows the protocol above. It heats the cells near the players' hands, draws
+the molecules from `GetParticlesTexture()` coloured by `GetOrderTexture()`,
+and syncs the grid and the measured fraction. The package bundles this
+example's artifact, which **Tools → udoncl → Examples → Import Water MD**
+imports; the `water-md-sample` CTest checks that the bundled archive is the
+current artifact. After a change that alters the artifact, rebuild it and
+run `python scripts/package_example_artifacts.py --water-md <artifact>` (with
+the SAXPY and MNIST artifacts, or their default paths).

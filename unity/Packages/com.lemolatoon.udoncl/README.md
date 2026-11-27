@@ -34,7 +34,9 @@ imports these artifacts through **Tools → udoncl → Import Artifacts...**.
 The **ONNX MNIST** Package Sample classifies a hand-drawn digit with the
 MNIST binding; the **TinyLlama Chat** and **LFM2 Chat** Package Samples chat
 through the bindings of the user-built chat examples (`examples/tinyllama-chat`
-and `examples/lfm2-chat`).
+and `examples/lfm2-chat`). The **Water MD** Package Sample melts an ice block
+of 4096 water molecules simulated by `examples/water-md` with the players'
+hands, drawing the molecules straight from the binding's Device buffers.
 
 ## Import
 
@@ -47,11 +49,11 @@ Editor extracts an archive to a temporary directory, applies the same manifest
 validation and transaction-safe importer, and removes the temporary files
 after import. The imports generate their typed U# binding and finish the
 binding prefab after Unity's script reload. The SAXPY and MNIST imports also
-generate a small U# controller, attach it to the prefab, and bind
-the controller to the typed wrapper; Water MD installs no controller. Interact with the placed prefab to run the
-complete upload, asynchronous run and readback without writing raw
-event/slot code. Public buffer semantics generate
-named typed methods such as `TryWriteX` and `StartReadResult`, named after the
+generate a small U# controller, attach it to the prefab, and bind the
+controller to the typed wrapper; Water MD is driven by its Package Sample.
+Interact with the placed SAXPY or MNIST prefab to run the complete upload,
+asynchronous run and readback without writing raw event/slot code. Public
+buffer semantics generate named typed methods such as `TryWriteX` and `StartReadResult`, named after the
 `UDONCL_PUBLIC` C variable (or ONNX tensor) they transfer and documented with
 an XML comment that gives that source, the element type and count, and the
 direction; a `CL_MEM_READ_WRITE` buffer gets both methods. These named
