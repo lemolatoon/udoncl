@@ -4,6 +4,7 @@
 #include "VRC/Conversion/BoundaryFrontend/Frontend.h"
 #include "VRC/Conversion/HostStoragePipeline.h"
 #include "VRC/Conversion/LLVMToHighLevel/Import.h"
+#include "VRC/Conversion/LLVMToHighLevel/LinkHostLibraries.h"
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
@@ -359,6 +360,11 @@ cl::opt<std::string>
 cl::opt<std::string> hostLibraryLLVM(
     "host-library-llvm",
     cl::desc("OpenCL AOT runtime LLVM IR linked after Host analysis"));
+cl::list<std::string> hostLinkLibraries(
+    "host-link-library",
+    cl::desc("Host library MLIR (.mlir or .mlirbc) whose definitions "
+             "resolve the undefined references of the C Host, like an "
+             "archive; may be repeated"));
 cl::opt<std::string>
     hostBufferPlan("host-buffer-plan",
                    cl::desc("Final linked Host mutable-buffer plan JSON"));
@@ -1725,6 +1731,26 @@ LogicalResult rejectUnlinkedOpenCLHostCalls(const llvm::Module &module) {
   return success();
 }
 
+/// Links the --host-link-library modules into the imported C Host
+/// (vrc::linkHostLibraries): only the library definitions it transitively
+/// references are pulled in, and they are raised together with the Host.
+LogicalResult linkUnityHostLinkLibraries(ModuleOp host, MLIRContext &context) {
+  if (hostLinkLibraries.empty())
+    return success();
+  SmallVector<OwningOpRef<ModuleOp>> modules;
+  SmallVector<::vrc::HostLibrary> libraries;
+  for (const std::string &path : hostLinkLibraries) {
+    OwningOpRef<ModuleOp> module = ::vrc::loadHostLibrary(path, &context);
+    if (!module)
+      return failure();
+    libraries.push_back({path, *module});
+    modules.push_back(std::move(module));
+  }
+  if (failed(::vrc::linkHostLibraries(host, libraries)))
+    return failure();
+  return verify(host);
+}
+
 FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
                                                       MLIRContext &context,
                                                       bool linkedRuntime) {
@@ -1777,6 +1803,9 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
   }
   auto library = ::vrc::importLLVM(std::move(inputModule), context);
   if (!library || failed(verify(*library)))
+    return failure();
+  // The Host link libraries resolve the C Host, not the OpenCL AOT runtime.
+  if (!linkedRuntime && failed(linkUnityHostLinkLibraries(*library, context)))
     return failure();
   for (const std::string &symbol : annotations->exports) {
     auto function = library->lookupSymbol<LLVM::LLVMFuncOp>(symbol);
@@ -2652,6 +2681,12 @@ int main(int argc, char **argv) {
                 "linked OpenCL AOT runtime\n";
       return 1;
     }
+    // The link libraries resolve the C Host only, not the Host MLIR.
+    if (!hostLinkLibraries.empty() && hostLLVM.empty()) {
+      errs() << "--host-link-library requires --host-llvm: the Host link "
+                "libraries resolve the C Host\n";
+      return 1;
+    }
     // The Host source and the command-line settings describe the library;
     // the Unity library config file is removed.
     if (!inputFilename.empty()) {
@@ -2776,7 +2811,8 @@ int main(int argc, char **argv) {
           failed(rejectUnlinkedOpenCLHostCalls(*inputModule)))
         return 1;
       module = ::vrc::importLLVM(std::move(inputModule), context);
-      if (!module || failed(verify(*module)))
+      if (!module || failed(verify(*module)) ||
+          failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;
       PassManager cleanup(&context);
       cleanup.addPass(createSROA());

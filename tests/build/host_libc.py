@@ -39,6 +39,65 @@ UDONCL_EXPORT int measure(int first) {
 }
 '''
 
+SQRTF_HOST = '''\
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("host_libc_sqrtf");
+
+float sqrtf(float);
+
+UDONCL_EXPORT float root(float value) { return sqrtf(value); }
+'''
+
+# Clang emits a call to floorf as llvm.floor.f32; an explicit floor_down
+# stands for a C library name that stays a call.
+HYPOT_HOST = '''\
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("host_libc_hypot");
+
+float sqrtf(float);
+float floor_down(float);
+
+UDONCL_EXPORT float hypot_floor(float x, float y) {
+  return floor_down(sqrtf(x * x + y * y));
+}
+'''
+
+SQRT_EXTERN = 'EXTERN, "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle"'
+
+LIBM_STUBS = '''\
+module {
+  llvm.func @sqrtf(%x: f32) -> f32 {
+    %r = udonhl.extern_call "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle"(%x) : (f32) -> f32
+    llvm.return %r : f32
+  }
+  llvm.func @floorf(%x: f32) -> f32 {
+    %r = udonhl.extern_call "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"(%x) : (f32) -> f32
+    llvm.return %r : f32
+  }
+}
+'''
+
+LIBM_FLOOR_STUBS = '''\
+module {
+  llvm.func @floor_down(%x: f32) -> f32 {
+    %r = udonhl.extern_call "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"(%x) : (f32) -> f32
+    llvm.return %r : f32
+  }
+}
+'''
+
+# A Host MLIR export next to the C Host.
+HOST_MLIR = '''\
+module attributes {udoncl.program = "host_libc_with_mlir"} {
+  func.func @answer() -> i32 attributes {udoncl.export} {
+    %value = arith.constant 42 : i32
+    return %value : i32
+  }
+}
+'''
+
 
 class Harness:
     def __init__(self, args):
@@ -70,6 +129,11 @@ class Harness:
         assert result.returncode == 0, (name, result.stdout, result.stderr)
         return (artifact / 'host.uasm').read_text(encoding='utf-8')
 
+    def rejected(self, name, diagnostic, *arguments):
+        _, result = self.compile(name, *arguments)
+        assert result.returncode != 0, (name, result.stdout, result.stderr)
+        assert diagnostic in result.stderr, (name, diagnostic, result.stderr)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -87,6 +151,48 @@ def main():
     strlen_host = harness.host('strlen', STRLEN_HOST)
     uasm = harness.uasm('strlen', '--host-llvm', strlen_host)
     assert re.search(r'^\s*\.export __\d+_Measure$', uasm, re.M), uasm
+
+    # A Host that only declares sqrtf links its definition from a Host
+    # library given with --host-link-library: an extern stub that calls the
+    # Udon extern. Only the library definitions the Host uses are linked.
+    sqrtf_host = harness.host('sqrtf', SQRTF_HOST)
+    stubs = harness.output / 'libm-stubs.mlir'
+    stubs.write_text(LIBM_STUBS, encoding='utf-8')
+    uasm = harness.uasm('sqrtf', '--host-llvm', sqrtf_host,
+                        '--host-link-library', stubs)
+    assert SQRT_EXTERN in uasm, uasm
+    assert 'UnityEngineMathf.__Floor__' not in uasm, uasm
+    # Without the library the declaration has no definition.
+    harness.rejected('sqrtf-unlinked',
+                     'Unity library helper requires a definition: sqrtf',
+                     '--host-llvm', sqrtf_host)
+    # The flag may be repeated; a symbol is resolved from whichever library
+    # defines it.
+    floor_stubs = harness.output / 'libm-floor.mlir'
+    floor_stubs.write_text(LIBM_FLOOR_STUBS, encoding='utf-8')
+    hypot_host = harness.host('hypot', HYPOT_HOST)
+    uasm = harness.uasm('hypot', '--host-llvm', hypot_host,
+                        '--host-link-library', floor_stubs,
+                        '--host-link-library', stubs)
+    assert SQRT_EXTERN in uasm, uasm
+    assert ('EXTERN, "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"'
+            in uasm), uasm
+    # A missing library file is an error.
+    harness.rejected('missing-library', 'cannot load host library',
+                     '--host-llvm', sqrtf_host, '--host-link-library',
+                     harness.output / 'missing.mlir')
+    # The libraries resolve the C Host also when the Host MLIR is given.
+    host_mlir = harness.output / 'with-host-mlir.mlir'
+    host_mlir.write_text(HOST_MLIR, encoding='utf-8')
+    uasm = harness.uasm('with-host-mlir', '--host-mlir', host_mlir,
+                        '--host-llvm', sqrtf_host,
+                        '--host-link-library', stubs)
+    assert SQRT_EXTERN in uasm, uasm
+    assert re.search(r'^\s*\.export Answer$', uasm, re.M), uasm
+    # They do not apply to the Host MLIR alone.
+    harness.rejected('host-mlir-only',
+                     '--host-link-library requires --host-llvm',
+                     '--host-mlir', host_mlir, '--host-link-library', stubs)
 
 
 if __name__ == '__main__':

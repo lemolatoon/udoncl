@@ -48,7 +48,15 @@ operation.
   (`llvm.func` linkage; `func.func` external/visibility).
 
 The pass runs right after `importLLVM` (LLVM dialect) for Picolibc and the
-Udon extern stubs. It is designed to also replace `linkUnityHostLibrary` after
+Udon extern stubs. udonclc links every `--host-link-library` module (the flag
+may be repeated) into the C Host (`--host-llvm`) after calling-convention
+normalization and import, before the SROA/Mem2Reg cleanup and the raise
+passes, so pulled definitions are recovered together with the Host. This
+also holds when the C Host is combined with `--host-mlir` or
+`--host-library-llvm`, and for `--plan-host-buffer-capacity`. The OpenCL AOT
+runtime (`--host-library-llvm`) and the Host MLIR (`--host-mlir`, ONNX) are
+not resolved against the link libraries for now; `--host-link-library`
+without `--host-llvm` is an error. It is designed to also replace `linkUnityHostLibrary` after
 recovery (func dialect) for ONNX-derived modules and operator libraries; that
 switch is a separate task because it touches the real-model gates.
 
