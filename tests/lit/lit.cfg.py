@@ -6,6 +6,8 @@ import lit.formats
 config.name = "UdonCL"
 config.test_format = lit.formats.ShTest(execute_external=False)
 config.suffixes = [".mlir"]
+# Inputs directories hold modules that tests load, not tests.
+config.excludes = ["Inputs"]
 config.test_source_root = os.path.dirname(__file__)
 config.test_exec_root = os.path.join(config.udoncl_obj_root, "tests", "lit")
 

@@ -1,6 +1,7 @@
 add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   Import.cpp
   FrontendMetadata.cpp
+  LinkHostLibraries.cpp
   RaiseLLVMToScalar.cpp
   RaiseLLVMMemory.cpp
   RaiseLLVMRawMemory.cpp
@@ -18,6 +19,7 @@ add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
     MLIRMathDialect
     MLIRGPUDialect
     MLIRMemRefDialect
+    MLIRParser
     MLIRPass
     MLIRSCFDialect
     MLIRTargetLLVMIRImport

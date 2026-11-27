@@ -30,8 +30,11 @@ operation.
 
 `LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:
 
-- Roots are functions marked `udoncl.export`, `udoncl.static_constructor` or
-  `udoncl.static_destructor`.
+- Every program symbol is kept. Only the undefined references of the
+  program (symbols it references but does not have or only declares) are
+  resolved from the public library definitions, transitively: the references
+  of a pulled definition are resolved from the program first, then from the
+  libraries.
 - References are found with `SymbolTable::getSymbolUses`, which covers
   `llvm.call`, `llvm.mlir.addressof`, `func.call`, `udonhl.addressof` and
   symbol references nested in attributes.

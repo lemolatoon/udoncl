@@ -2,6 +2,26 @@
 #define VRC_LLVM_TO_HIGH_LEVEL_PASSES
 include "mlir/Pass/PassBase.td"
 
+def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
+  let summary = "Resolve undefined Host symbols from library modules with archive semantics";
+  let description = [{
+    Dialect-agnostic archive linking of Host library modules into a program.
+    Every program symbol is kept. Symbols the program references but only
+    declares (or does not have) are resolved from the public definitions of
+    the libraries, transitively: the references of a pulled definition are
+    resolved from the program first, then from the libraries. A program
+    definition wins over a library definition; two libraries that define a
+    needed symbol are an error. Library statics pulled along are renamed
+    when their name is taken, so they never bind to program symbols. Every
+    pulled symbol becomes internal (LLVM linkage) or private (visibility).
+    Unresolved references stay as declarations, and unused library
+    definitions and library module attributes are never copied.
+  }];
+  let options = [
+    ListOption<"libraries", "libraries", "std::string",
+               "Host library modules (.mlir or .mlirbc) to resolve undefined symbols from">
+  ];
+}
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
   let summary = "Raise proven scalar LLVM functions and CFG to func/arith/cf";
   let description = [{
