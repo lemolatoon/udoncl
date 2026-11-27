@@ -84,6 +84,13 @@ set(UDONLIBC_SOURCES
   src/stdio/stream.c
   src/stdio/write.c)
 
+# The stdio buffer backend (UdonLibC::stdio_buffer), relative to
+# libraries/udonlibc. It is Host C with UdonCL exports, so it is not built
+# into a link library: it is installed as source and joins the Host unit of
+# each Unity library that links it.
+set(UDONLIBC_STDIO_BUFFER_SOURCES
+  backends/stdio_buffer.c)
+
 # Udon extern stubs written in MLIR, relative to libraries/udonlibc. Each is
 # built into its own Host link library, udonlibc-<name>.mlirbc.
 set(UDONLIBC_EXTERN_STUBS

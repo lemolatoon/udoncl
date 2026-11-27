@@ -127,6 +127,13 @@ install(FILES "${_picolibc}/COPYING.picolibc"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/UdonCL"
   RENAME Picolibc.COPYING
   COMPONENT UdonCLCompiler)
+# The Host C sources of the stdio buffer backend, which consumers compile.
+foreach(_source IN LISTS UDONLIBC_STDIO_BUFFER_SOURCES)
+  get_filename_component(_directory "${_source}" DIRECTORY)
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_source}"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc/${_directory}"
+    COMPONENT UdonCLCompiler)
+endforeach()
 # The configuration consumers are compiled with (UdonLibCConfig.cmake).
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/UdonLibCSources.cmake"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc"

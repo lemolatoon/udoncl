@@ -10,6 +10,7 @@ int udonlibc_ctype_tests(udonlibc_test_failure *failure);
 int udonlibc_stdlib_tests(udonlibc_test_failure *failure);
 int udonlibc_math_tests(udonlibc_test_failure *failure);
 int udonlibc_stdio_tests(udonlibc_test_failure *failure);
+int udonlibc_stdio_buffer_tests(udonlibc_test_failure *failure);
 
 static void report(const char *file, int line, const char *expression) {
   fprintf(stderr, "%s:%d: CHECK failed: %s\n", file, line, expression);
@@ -19,9 +20,15 @@ static const struct {
   const char *name;
   int (*run)(udonlibc_test_failure *failure);
 } modules[] = {
+#ifdef UDONLIBC_STDIO_BUFFER_MAIN
+    // A separate executable: the stdio buffer backend defines udonlibc_write
+    // and udonlibc_read, which udonlibc_stdio.c also defines.
+    {"stdio_buffer", udonlibc_stdio_buffer_tests},
+#else
     {"string", udonlibc_string_tests}, {"ctype", udonlibc_ctype_tests},
     {"stdlib", udonlibc_stdlib_tests}, {"math", udonlibc_math_tests},
     {"stdio", udonlibc_stdio_tests},
+#endif
 };
 
 int main(void) {

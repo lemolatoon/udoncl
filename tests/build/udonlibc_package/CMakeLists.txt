@@ -42,3 +42,21 @@ udoncl_add_host_library(stdio_missing_host
                         "${CMAKE_CURRENT_SOURCE_DIR}/stdio_missing.c")
 target_link_libraries(stdio_missing_host INTERFACE UdonLibC::libc)
 udoncl_add_unity_library(stdio_missing_unity HOST_LIBRARIES stdio_missing_host)
+
+# <stdio.h> with the bundled buffer backend, whose exports U# calls to drain
+# stdout and stderr and to feed stdin. Its sources join the Host unit, so
+# the Host's definitions set its capacity.
+udoncl_add_host_library(stdio_buffer_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_host.c")
+target_link_libraries(stdio_buffer_host INTERFACE UdonLibC::stdio_buffer)
+target_compile_definitions(stdio_buffer_host INTERFACE
+                           UDONLIBC_STDIO_BUFFER_BYTES=1024)
+udoncl_add_unity_library(stdio_buffer_unity HOST_LIBRARIES stdio_buffer_host)
+
+# A Host that defines the hooks and links the buffer backend has two
+# definitions.
+udoncl_add_host_library(stdio_both_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_host.c"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_hook.c")
+target_link_libraries(stdio_both_host INTERFACE UdonLibC::stdio_buffer)
+udoncl_add_unity_library(stdio_both_unity HOST_LIBRARIES stdio_both_host)

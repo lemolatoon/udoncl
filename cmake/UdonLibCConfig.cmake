@@ -16,16 +16,28 @@ find_dependency(UdonCL 0.1 CONFIG)
 # An aggregate Host library may also name it next to its sources
 # (UDONCL_HOST_LIBRARIES app_sources UdonLibC::libc).
 # udonclc links only the library functions the Host uses.
+#
+# UdonLibC::stdio_buffer is the stdio buffer backend: Host C sources that
+# define the stdio hooks udonlibc_write and udonlibc_read over ring buffers
+# and export udonlibc_stdio_drain, udonlibc_stdio_pending and
+# udonlibc_stdio_feed to U#. It links UdonLibC::libc, and its sources join
+# the unit of the linking Host library, whose definitions apply to them
+# (UDONLIBC_STDIO_BUFFER_BYTES, default 4096 bytes per stream):
+#
+#   target_link_libraries(app INTERFACE UdonLibC::stdio_buffer)
+#   target_compile_definitions(app INTERFACE UDONLIBC_STDIO_BUFFER_BYTES=1024)
 get_filename_component(_UDONLIBC_CONFIG_DIR "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
 get_filename_component(_UDONLIBC_INSTALL_PREFIX "${_UDONLIBC_CONFIG_DIR}/../../.." ABSOLUTE)
 get_filename_component(_UDONLIBC_SOURCE_HINT "${_UDONLIBC_CONFIG_DIR}/.." ABSOLUTE)
 
 if(EXISTS "${_UDONLIBC_INSTALL_PREFIX}/share/udonlibc/include/picolibc.h")
   set(_UDONLIBC_ROOT "${_UDONLIBC_INSTALL_PREFIX}/share/udonlibc")
+  set(_UDONLIBC_SOURCE_ROOT "${_UDONLIBC_ROOT}")
   set(_UDONLIBC_INCLUDE_DIRS "${_UDONLIBC_ROOT}/include")
   set(_UDONLIBC_DEFAULT_LINK_LIBRARY "${_UDONLIBC_ROOT}/udonlibc.mlirbc")
   set(_UDONLIBC_SOURCES_FILE "${_UDONLIBC_ROOT}/UdonLibCSources.cmake")
 else()
+  set(_UDONLIBC_SOURCE_ROOT "${_UDONLIBC_SOURCE_HINT}/libraries/udonlibc")
   set(_UDONLIBC_INCLUDE_DIRS
       "${_UDONLIBC_SOURCE_HINT}/libraries/udonlibc/include"
       "${_UDONLIBC_SOURCE_HINT}/third_party/picolibc/libc/include")
@@ -46,7 +58,8 @@ if(NOT EXISTS "${UDONLIBC_LINK_LIBRARY}")
     "UdonLibC link library does not exist: ${UDONLIBC_LINK_LIBRARY}. Build "
     "the udonlibc target of UdonCL or set UDONLIBC_LINK_LIBRARY.")
 endif()
-# UDONLIBC_COMPILE_DEFINITIONS, UDONLIBC_EXTERN_STUBS
+# UDONLIBC_COMPILE_DEFINITIONS, UDONLIBC_EXTERN_STUBS,
+# UDONLIBC_STDIO_BUFFER_SOURCES
 include("${_UDONLIBC_SOURCES_FILE}")
 # The Udon extern stub libraries (udonlibc-mathf.mlirbc, ...) are built and
 # installed next to udonlibc.mlirbc.
@@ -73,6 +86,21 @@ if(NOT TARGET udonlibc_libc)
 endif()
 if(NOT TARGET UdonLibC::libc)
   add_library(UdonLibC::libc ALIAS udonlibc_libc)
+endif()
+
+# The stdio buffer backend is compiled as Host sources of its consumers.
+if(NOT TARGET udonlibc_stdio_buffer)
+  set(_UDONLIBC_STDIO_BUFFER_SOURCES)
+  foreach(_source IN LISTS UDONLIBC_STDIO_BUFFER_SOURCES)
+    list(APPEND _UDONLIBC_STDIO_BUFFER_SOURCES
+         "${_UDONLIBC_SOURCE_ROOT}/${_source}")
+  endforeach()
+  udoncl_add_host_library(udonlibc_stdio_buffer
+                          ${_UDONLIBC_STDIO_BUFFER_SOURCES})
+  target_link_libraries(udonlibc_stdio_buffer INTERFACE UdonLibC::libc)
+endif()
+if(NOT TARGET UdonLibC::stdio_buffer)
+  add_library(UdonLibC::stdio_buffer ALIAS udonlibc_stdio_buffer)
 endif()
 
 set(UdonLibC_VERSION 0.1.0)

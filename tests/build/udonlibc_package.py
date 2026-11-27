@@ -55,6 +55,9 @@ STDIO_LINKED = ['puts', 'fputs', 'fputc', 'fwrite', 'fgets', 'clearerr',
                 'udonlibc_write', 'udonlibc_read', 'strlen', 'strncpy']
 STDIO_UNUSED = ['fread', 'fgetc', 'putc', 'putchar', 'getc', 'getchar',
                 'fflush', 'feof', 'ferror']
+# The exports of the stdio buffer backend (UdonLibC::stdio_buffer).
+STDIO_BUFFER_EXPORTS = ['UdonlibcStdioDrain', 'UdonlibcStdioPending',
+                        'UdonlibcStdioFeed']
 
 
 def run(command, **kwargs):
@@ -148,6 +151,32 @@ def main():
     check_exports((artifact / 'host.uasm').read_text(encoding='utf-8'),
                   STDIO_EXPORTS)
     check_linked(artifact, STDIO_LINKED, STDIO_UNUSED)
+
+    # <stdio.h> with the stdio buffer backend: its exports join the Host's,
+    # and the Host's definition sets the capacity of its buffers to 1024.
+    run([args.cmake, '--build', consumer, '--target', 'stdio_buffer_unity'],
+        check=True)
+    artifact = consumer / 'udoncl' / 'stdio_buffer_unity' / 'artifact'
+    uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
+    check_exports(uasm, ['Print', 'Echo', *STDIO_BUFFER_EXPORTS])
+    assert 'SinkByte' not in uasm, uasm
+    for name in ['SystemInt32Array.__Get__SystemInt32__SystemInt32',
+                 'SystemInt32Array.__Set__SystemInt32_SystemInt32__SystemVoid',
+                 'SystemInt32Array.__get_Length__SystemInt32']:
+        assert f'EXTERN, "{name}"' in uasm, (name, uasm)
+    check_linked(artifact, STDIO_LINKED, STDIO_UNUSED)
+    # The buffers are indexed by positions masked with the capacity - 1.
+    recovered = (artifact / 'frontend.recovered.mlir').read_text(
+        encoding='utf-8')
+    assert 'arith.constant 1023 : i32' in recovered, 'capacity'
+
+    # Hooks defined by the Host and by the buffer backend do not link.
+    both = run([args.cmake, '--build', consumer, '--target',
+                'stdio_both_unity'], text=True, capture_output=True)
+    assert both.returncode != 0, both.stdout
+    assert ("Linking globals named 'udonlibc_write': symbol multiply "
+            'defined' in both.stdout + both.stderr), (both.stdout,
+                                                      both.stderr)
 
     # <stdio.h> without a provider of udonlibc_write does not link.
     missing = run([args.cmake, '--build', consumer, '--target',

@@ -221,6 +221,49 @@ operation.
     returned 0, every read returns `EOF` without calling the hook until
     `clearerr`. A Host that waits for U# to supply more input calls
     `clearerr(stdin)` before it reads again.
+  - `UdonLibC::stdio_buffer` (`libraries/udonlibc/backends/stdio_buffer.c`)
+    is the bundled buffer backend. It is Host C, not a link library: its
+    exports must be part of the program and a link library must not use
+    UdonCL annotations. `UdonLibCConfig.cmake` defines it as a Host library
+    over the installed source (`share/udonlibc/backends`) that links
+    `UdonLibC::libc`, so a Host links it like any CMake library and its
+    source joins the Host unit, compiled with the Host's definitions:
+
+    ```cmake
+    target_link_libraries(app INTERFACE UdonLibC::stdio_buffer)
+    target_compile_definitions(app INTERFACE UDONLIBC_STDIO_BUFFER_BYTES=1024)
+    ```
+
+    It defines the hooks over three ring buffers in Host memory, one per
+    stream, of `UDONLIBC_STDIO_BUFFER_BYTES` bytes each (default 4096). The
+    capacity must be a power of two: a position masked with the capacity
+    minus one is an index the Host memory recovery proves in bounds. U#
+    calls three exports, which run also while another export is suspended
+    (`UDONCL_EXPORT_WHILE_BUSY`; the hooks never suspend, so no buffer is
+    in the middle of an update):
+    - `UdonlibcStdioDrain(int fd, int[] bytes)` moves up to
+      `bytes.Length` buffered bytes of stdout (1) or stderr (2), oldest
+      first, into `bytes` and returns how many it moved (-1 for another
+      fd). Each element is one byte, 0 to 255: the output is UTF-8 when the
+      Host writes UTF-8, and decoding it into a `string` is left to U# or to
+      the helper package.
+    - `UdonlibcStdioPending(int fd)` returns the bytes buffered for fd:
+      output not yet drained, or input not yet read (fd 0).
+    - `UdonlibcStdioFeed(int[] bytes, int count)` appends the low 8 bits of
+      the first `count` elements (at most `bytes.Length`) to stdin and
+      returns how many fit.
+
+    A full output buffer accepts no more bytes: `udonlibc_write` stores what
+    fits and returns that count, so the stdio function sees a short write,
+    returns its failure value (`fwrite` the complete elements written) and
+    sets the stream's error indicator. The buffered bytes are kept and the
+    newest are dropped, so U# never sees a stream with its beginning cut
+    off. A full stdin likewise takes only what fits. An empty stdin reads 0
+    bytes, which is the end of the file. A Host that links the backend and
+    also defines the hooks fails to link ("symbol multiply defined").
+  - TODO: a `Debug.Log` backend (`UnityEngine.Debug.Log` of each line of
+    stdout and stderr) needs an Udon operation that builds a
+    `System.String` from Host bytes, which the compiler does not have yet.
 
 ## Linking at the MLIR level
 
@@ -286,8 +329,9 @@ Clang emits for libc names are normalized to the C calling convention.
    the byte I/O of `stdio.h` (`putchar`, `puts`, `fputs`, `fwrite`, `fgetc`,
    `fgets`, `fread`, ...). stdio goes through link-time hooks
    `udonlibc_write`/`udonlibc_read`. The bundled backends are a buffer
-   backend that U# drains and fills and a `Debug.Log` backend; a user may
-   define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
+   backend that U# drains and fills (`UdonLibC::stdio_buffer`) and a
+   `Debug.Log` backend (not yet: it needs `System.String` construction); a
+   user may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
    nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB).
    Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler, then the `printf` family.
@@ -325,7 +369,9 @@ library functions.
   Picolibc's tinystdio `<stdio.h>`, whose `FILE` differs. The stdio test
   defines `udonlibc_write` and `udonlibc_read` itself: they record the
   output of each stream, can accept fewer bytes or fail, and read a
-  scripted input.
+  scripted input. The stdio buffer backend defines the hooks too, so its
+  test (with `UDONLIBC_STDIO_BUFFER_BYTES=8`) is a second executable,
+  `udonlibc-native-stdio-buffer`, that links the backend instead.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
@@ -334,4 +380,7 @@ library functions.
   without `UdonLibC::libc` does not find the UdonLibC headers. A Host that
   uses `stdio.h` with its own hooks links only the stdio functions it calls;
   one without a provider of the hooks fails with "requires a definition:
-  udonlibc_write".
+  udonlibc_write". A Host that links `UdonLibC::stdio_buffer` with a
+  capacity of 1024 has the backend's exports next to its own and calls the
+  `SystemInt32Array` externs; one that also defines the hooks fails to
+  link.

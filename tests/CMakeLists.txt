@@ -1176,6 +1176,9 @@ endforeach()
 foreach(definition IN LISTS UDONLIBC_COMPILE_DEFINITIONS)
   list(APPEND udonlibc_native_arguments --definition "${definition}")
 endforeach()
+foreach(source IN LISTS UDONLIBC_STDIO_BUFFER_SOURCES)
+  list(APPEND udonlibc_native_arguments --stdio-buffer-source "${source}")
+endforeach()
 add_test(NAME udonlibc-native
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_native.py"
