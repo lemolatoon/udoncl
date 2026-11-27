@@ -23,7 +23,11 @@ operation.
   `SOURCE.json` and licenses in `docs/dependencies.md`. Udon-specific
   configuration and overrides live in `libraries/udonlibc`.
 - The library is compiled once at build time to MLIR bytecode and passed to
-  udonclc with `--host-link-library <file>`. `udoncl_add_unity_library` adds
+  udonclc with `--host-link-library <file>`. `udonclc --emit-host-link-library
+  --host-llvm <lib.bc> -o <lib.mlirbc>` produces it from the linked LLVM IR
+  of the library: the calling-convention normalization, `importLLVM` and the
+  math intrinsic rewrite the C Host gets, then MLIR bytecode (text for a
+  `.mlir` output). A link library must not use UdonCL annotations. `udoncl_add_unity_library` adds
   the flag when a target links `UdonLibC::libc`: a Host library target names
   its link libraries (absolute `.mlir`/`.mlirbc` paths) in the target
   property `UDONCL_HOST_LINK_LIBRARIES`, collected transitively through
@@ -53,7 +57,11 @@ operation.
   (`llvm.func` linkage; `func.func` external/visibility).
 
 The pass runs right after `importLLVM` (LLVM dialect) for Picolibc and the
-Udon extern stubs. udonclc links every `--host-link-library` module (the flag
+Udon extern stubs. Before linking, `vrc-rewrite-math-intrinsics-to-libcalls`
+turns the scalar f32 math intrinsics Clang emits for C math functions that
+cannot set errno (`floorf` as `llvm.floor.f32`, `fmaxf` as `llvm.maxnum.f32`,
+...) back into C calls, so the libraries resolve them like any other call;
+`llvm.fabs` stays (it is expanded natively). udonclc links every `--host-link-library` module (the flag
 may be repeated) into the C Host (`--host-llvm`) after calling-convention
 normalization and import, before the SROA/Mem2Reg cleanup and the raise
 passes, so pulled definitions are recovered together with the Host. This

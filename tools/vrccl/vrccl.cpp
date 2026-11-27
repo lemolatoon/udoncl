@@ -17,6 +17,7 @@
 #include "HostAnnotations.h"
 #include "HostBufferPlan.h"
 #include "OpenCLUserKernels.h"
+#include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Conversion/ControlFlowToSCF/ControlFlowToSCF.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Async/IR/Async.h"
@@ -329,6 +330,11 @@ cl::opt<bool> emitOpenCLUserKernels(
     cl::desc("Write the OpenCL AOT runtime declarations of the user OpenCL C "
              "kernels the Host LLVM input creates (--device-llvm, -o "
              "directory)"));
+cl::opt<bool> emitHostLinkLibrary(
+    "emit-host-link-library",
+    cl::desc("Import the LLVM IR of a C library (--host-llvm) as a Host link "
+             "library for --host-link-library (-o file): MLIR bytecode, or "
+             "MLIR text when the file ends in .mlir"));
 cl::opt<bool> planHostBufferCapacity(
     "plan-host-buffer-capacity",
     cl::desc("Plan one OpenCL buffer handle per allocation context of the "
@@ -1761,6 +1767,55 @@ LogicalResult linkUnityHostLinkLibraries(ModuleOp host, MLIRContext &context) {
   return verify(host);
 }
 
+/// Imports the LLVM IR of a C library as a Host link library: the
+/// calling-convention normalization, import and math intrinsic rewrite that
+/// the C Host gets, so that the program that links the library only resolves
+/// and recovers it. The library has no UdonCL annotations.
+LogicalResult emitUnityHostLinkLibrary(StringRef input, StringRef output,
+                                       MLIRContext &context) {
+  LLVMContext llvmContext;
+  SMDiagnostic diagnostic;
+  auto inputModule = parseIRFile(input, diagnostic, llvmContext);
+  if (!inputModule) {
+    diagnostic.print("udonclc", errs());
+    return failure();
+  }
+  if (inputModule->getTargetTriple().str() != "spir-unknown-unknown" ||
+      !inputModule->getDataLayout().isLittleEndian() ||
+      inputModule->getDataLayout().getPointerSizeInBits() != 32) {
+    errs() << "Host link library requires 32-bit little-endian SPIR input\n";
+    return failure();
+  }
+  normalizeUnityHostCallingConventions(*inputModule);
+  auto annotations = udoncl::readHostAnnotations(*inputModule, errs());
+  if (failed(annotations))
+    return failure();
+  if (annotations->program || !annotations->exports.empty() ||
+      !annotations->publicGlobals.empty() ||
+      !annotations->constructors.empty() || !annotations->destructors.empty()) {
+    errs() << "a Host link library must not declare UDONCL_PROGRAM, "
+              "UDONCL_EXPORT, UDONCL_PUBLIC, constructors or destructors\n";
+    return failure();
+  }
+  udoncl::eraseHostAnnotations(*inputModule);
+  auto library = ::vrc::importLLVM(std::move(inputModule), context);
+  if (!library || failed(verify(*library)) ||
+      failed(rewriteUnityHostMathIntrinsics(*library, context)))
+    return failure();
+  std::error_code error;
+  ToolOutputFile file(output, error, sys::fs::OF_None);
+  if (error) {
+    errs() << "cannot write " << output << ": " << error.message() << "\n";
+    return failure();
+  }
+  if (output.ends_with(".mlir"))
+    library->print(file.os());
+  else if (failed(writeBytecodeToFile(*library, file.os())))
+    return failure();
+  file.keep();
+  return success();
+}
+
 FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
                                                       MLIRContext &context,
                                                       bool linkedRuntime) {
@@ -2520,7 +2575,8 @@ int main(int argc, char **argv) {
   };
   if (int(emitBundle) + int(emitLLVMBundle) + int(checkRequest) +
           int(emitNativeDevice) + int(emitUnityLibrary) +
-          int(planHostBufferCapacity) + int(emitOpenCLUserKernels) !=
+          int(planHostBufferCapacity) + int(emitOpenCLUserKernels) +
+          int(emitHostLinkLibrary) !=
       1) {
     errs() << "select exactly one boundary mode\n";
     return 1;
@@ -2599,6 +2655,15 @@ int main(int argc, char **argv) {
                   cf::ControlFlowDialect, func::FuncDialect, gpu::GPUDialect,
                   math::MathDialect, memref::MemRefDialect, scf::SCFDialect>();
   MLIRContext context(registry);
+  if (emitHostLinkLibrary) {
+    if (hostLLVM.empty()) {
+      errs() << "--emit-host-link-library requires --host-llvm\n";
+      return 1;
+    }
+    return failed(emitUnityHostLinkLibrary(hostLLVM, outputDirectory, context))
+               ? 1
+               : 0;
+  }
   if (planHostBufferCapacity) {
     if (capacityHeader.empty()) {
       errs() << "Host buffer planning requires -o plan.json and "

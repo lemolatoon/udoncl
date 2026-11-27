@@ -66,7 +66,8 @@ UDONCL_EXPORT float hypot_floor(float x, float y) {
 
 # Clang emits floorf and fmaxf as llvm.floor.f32 and llvm.maxnum.f32; udonclc
 # turns them back into C calls that the link libraries resolve.
-FLOORF_HOST = '''#include <udoncl/export.h>
+FLOORF_HOST = '''\
+#include <udoncl/export.h>
 
 UDONCL_PROGRAM("host_libc_floorf");
 
@@ -77,6 +78,54 @@ UDONCL_EXPORT float floor_at_least(float value, float low) {
   return fmaxf(floorf(value), low);
 }
 '''
+
+# A C library compiled like UdonLibC: Host flags plus -ffreestanding and
+# -fno-builtin. __builtin_floorf still becomes llvm.floor.f32.
+LIBRARY_C = '''\
+#include <stddef.h>
+
+size_t strlen(const char *text) {
+  const char *end = text;
+  while (*end)
+    ++end;
+  return (size_t)(end - text);
+}
+
+float floor_scaled(float value, float scale) {
+  return __builtin_floorf(value * scale);
+}
+
+int unused_library_function(int value) { return value * 3; }
+'''
+
+LIBRARY_HOST = '''\
+#include <stddef.h>
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("host_libc_emitted");
+
+size_t strlen(const char *);
+float floor_scaled(float, float);
+
+static char text[4];
+
+UDONCL_EXPORT int measure(int first) {
+  text[0] = (char)first;
+  text[1] = 'x';
+  text[2] = 0;
+  return (int)strlen(text);
+}
+
+UDONCL_EXPORT float scaled(float value) { return floor_scaled(value, 2.0f); }
+'''
+
+EXPORTING_LIBRARY_C = '''\
+#include <udoncl/export.h>
+
+UDONCL_EXPORT int exported(int value) { return value; }
+'''
+
+LIBRARY_FLAGS = ['-ffreestanding', '-fno-builtin']
 
 SQRT_EXTERN = 'EXTERN, "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle"'
 FLOOR_EXTERN = 'EXTERN, "UnityEngineMathf.__Floor__SystemSingle__SystemSingle"'
@@ -127,15 +176,21 @@ class Harness:
         self.include = Path(args.include).resolve()
         self.output = Path(args.output).resolve()
 
-    def host(self, name, source):
+    def host(self, name, source, flags=()):
         path = self.output / f'{name}.c'
         path.write_text(source, encoding='utf-8')
         module = self.output / f'{name}.bc'
         subprocess.run([
-            str(self.clang), *HOST_FLAGS, str(path), f'-I{self.include}',
-            '-o', str(module),
+            str(self.clang), *HOST_FLAGS, *flags, str(path),
+            f'-I{self.include}', '-o', str(module),
         ], check=True)
         return module
+
+    def emit_library(self, output, *arguments):
+        return subprocess.run([
+            str(self.compiler), '--emit-host-link-library',
+            *map(str, arguments), '-o', str(output),
+        ], text=True, capture_output=True)
 
     def llvm_text(self, name, source):
         path = self.output / f'{name}-text.c'
@@ -223,6 +278,39 @@ def main():
     harness.rejected('floorf-unlinked',
                      'Unity library helper requires a definition: f',
                      '--host-llvm', floorf_host)
+    # udonclc --emit-host-link-library turns the LLVM IR of a C library
+    # into a Host link library: the Host import normalization and the math
+    # intrinsic rewrite, then MLIR bytecode (or text for .mlir).
+    library_bc = harness.host('library', LIBRARY_C, LIBRARY_FLAGS)
+    library_text = harness.output / 'library.mlir'
+    result = harness.emit_library(library_text, '--host-llvm', library_bc)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    text = library_text.read_text(encoding='utf-8')
+    assert re.search(r'llvm\.func [a-z_ ]*@strlen\(', text), text
+    assert 'llvm.call @floorf(' in text, text
+    assert 'llvm.intr.floor' not in text, text
+    assert 'spir_funccc' not in text, text
+    library = harness.output / 'library.mlirbc'
+    result = harness.emit_library(library, '--host-llvm', library_bc)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert library.read_bytes().startswith(b'ML\xefR'), library
+    library_host = harness.host('library-host', LIBRARY_HOST)
+    uasm = harness.uasm('library-host', '--host-llvm', library_host,
+                        '--host-link-library', library,
+                        '--host-link-library', stubs)
+    assert re.search(r'^\s*\.export __\d+_Measure$', uasm, re.M), uasm
+    assert FLOOR_EXTERN in uasm, uasm
+    assert SQRT_EXTERN not in uasm, uasm
+    # A link library has no program, exports or public buffers.
+    exporting = harness.host('exporting', EXPORTING_LIBRARY_C, LIBRARY_FLAGS)
+    result = harness.emit_library(harness.output / 'exporting.mlirbc',
+                                  '--host-llvm', exporting)
+    assert result.returncode != 0, result.stdout
+    assert 'Host link library must not' in result.stderr, result.stderr
+    result = harness.emit_library(harness.output / 'no-input.mlirbc')
+    assert result.returncode != 0, result.stdout
+    assert '--emit-host-link-library requires --host-llvm' in result.stderr, (
+        result.stderr)
     # A missing library file is an error.
     harness.rejected('missing-library', 'cannot load host library',
                      '--host-llvm', sqrtf_host, '--host-link-library',
