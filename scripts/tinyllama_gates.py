@@ -1007,6 +1007,9 @@ TRANSIENT_FAILURES = (
     "MCP request timed out",
     "tests did not start within timeout",
     "Sharing violation on path",
+    # The project copy could not be restored after the Editor exited (even
+    # after passing tests); the retry runs on a rebuilt copy.
+    "Unity cleanup failed",
 )
 PERMANENT_FAILURES = (
     "Unity tests did not succeed",

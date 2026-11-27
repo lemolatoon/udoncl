@@ -419,6 +419,18 @@ assert gates.is_transient_failure(TRANSIENT)
 assert not gates.is_transient_failure(PERMANENT)
 assert not gates.is_transient_failure("tinyllama_gate=passed\n")
 assert gates.last_error("no traceback") is None
+# A project the gate could not restore after the Editor exited is an
+# infrastructure failure, even after passing tests: the session reruns on a
+# rebuilt project copy.
+CLEANUP = """\
+unity_mcp_tests=passed tests=1 cleanup=failed
+unity_mcp_cleanup=failed error=Unity cleanup failed: could not remove C:\\g\\Assets\\udoncl-generated
+Traceback (most recent call last):
+  File "precommit.py", line 1359, in run_unity_mcp_gate
+precommit.UnityCleanupError: Unity cleanup failed: could not remove C:\\g\\Assets\\udoncl-generated \
+after 9 attempts; C:\\g\\Assets\\udoncl-generated\\lfm2_chat\\a.bin is locked: [WinError 32] in use
+"""
+assert gates.is_transient_failure(CLEANUP)
 
 # Leftover Editors are matched by the exact project path only.
 project_path = Path(tempfile.gettempdir()) / "gates-project"
