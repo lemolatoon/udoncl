@@ -123,25 +123,30 @@ static const char kernel_source[] = "device.cl";
 #define ICE_FLOOR 1.0f
 /* Layers of cells the block needs: 7 x 616 sites hold WATER_PARTICLES. */
 #define ICE_LAYERS 7u
-/* The eight sites of a cell by level (four levels by height), the lower-z
- * row of each level first. */
-static const float ice_row0_x[4] = {0.0f, 0.0f, 2.2098906f, 2.2098906f};
-static const float ice_row1_x[4] = {2.2098906f, 2.2098906f, 0.0f, 0.0f};
+/* The eight sites of a cell by row (the lower-z row first) and level (four
+ * levels by height). */
+static const float ice_site_x[2][4] = {
+    {0.0f, 0.0f, 2.2098906f, 2.2098906f},
+    {2.2098906f, 2.2098906f, 0.0f, 0.0f},
+};
 static const float ice_level_y[4] = {0.0f, 2.70655203f, 3.60873628f,
                                      6.31528807f};
-static const float ice_row0_z[4] = {2.55176187f, 2.55176187f, 1.27588093f,
-                                    1.27588093f};
-static const float ice_row1_z[4] = {6.37940454f, 6.37940454f, 5.10352373f,
-                                    5.10352373f};
+static const float ice_site_z[2][4] = {
+    {2.55176187f, 2.55176187f, 1.27588093f, 1.27588093f},
+    {6.37940454f, 6.37940454f, 5.10352373f, 5.10352373f},
+};
 
-/* Places the sites of a row of a level along x, while sites remain. */
-#define PLACE_ROW(site_x, site_z)                                              \
+/* Places the sites of row `row` (0 or 1) of a level along x, while sites
+ * remain. The two rows are placed by two expansions rather than a loop: the
+ * Host lowering does not prove the bounds of a two-iteration loop, whose
+ * latch clang emits as `row == 0`. */
+#define PLACE_ROW(row)                                                         \
   for (column_x = 0; column_x < ICE_COLUMNS_X; ++column_x)                     \
     if (index < WATER_PARTICLES) {                                             \
       unsigned word = index * WATER_STATE_WORDS;                               \
-      float x = site_x[level] + ICE_WIDTH * (float)column_x;                   \
+      float x = ice_site_x[row][level] + ICE_WIDTH * (float)column_x;          \
       float y = ice_level_y[level] + ICE_HEIGHT * (float)layer;                \
-      float z = site_z[level] + ICE_DEPTH * (float)column_z;                   \
+      float z = ice_site_z[row][level] + ICE_DEPTH * (float)column_z;          \
       state[word] = x;                                                         \
       state[word + 1u] = y;                                                    \
       state[word + 2u] = z;                                                    \
@@ -171,8 +176,8 @@ static void build_ice_block(float *state) {
   for (layer = 0; layer < ICE_LAYERS; ++layer)
     for (level = 0; level < 4u; ++level)
       for (column_z = 0; column_z < ICE_COLUMNS_Z; ++column_z) {
-        PLACE_ROW(ice_row0_x, ice_row0_z)
-        PLACE_ROW(ice_row1_x, ice_row1_z)
+        PLACE_ROW(0)
+        PLACE_ROW(1)
       }
   offset_x = 0.5f * (WATER_BOX_X - (high_x - low_x)) - low_x;
   offset_y = ICE_FLOOR - low_y;
