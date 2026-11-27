@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -257,6 +258,88 @@ def check_clear_kernel(args):
     print("clear_kernel cycles=2")
 
 
+def global_bytes(module):
+    """The initial bytes of every udonhl.global of a module (MLIR text) that
+    has a byte array initial value, by symbol name."""
+    found = {}
+    for line in module.splitlines():
+        if '"udonhl.global"' not in line:
+            continue
+        name = re.search(r'sym_name = "([^"]+)"', line)
+        value = re.search(r"initial_value = array<i8: ([-0-9, ]+)>", line)
+        if name and value:
+            found[name.group(1)] = bytes(int(byte) & 0xFF for byte in value.group(1).split(","))
+    return found
+
+
+def kernel_name_table(module):
+    """{kernel name: id} that the OpenCL runtime's generated
+    udoncl_user_kernel_id returns in a linked Host module (MLIR text). For
+    every `udoncl_string_equal(name, literal)`, the literal is the bytes of
+    the global whose address the function takes, and the id is the value
+    the branch or the select on the comparison takes when it is not 0."""
+    lines = module.splitlines()
+    start = [index for index, line in enumerate(lines) if "func.func private @udoncl_user_kernel_id(" in line]
+    assert len(start) == 1, "the linked Host has no udoncl_user_kernel_id"
+    body = []
+    for line in lines[start[0] + 1 :]:
+        if line.startswith("  }"):
+            break
+        body.append(line.strip())
+    text = "\n".join(body)
+    constants = dict(re.findall(r"(%\S+) = arith\.constant (-?\d+) : i32", text))
+    addresses = {
+        value: quoted or plain
+        for value, quoted, plain in re.findall(r'(%\S+) = udonhl\.address_of @(?:"([^"]+)"|([\w$.]+))', text)
+    }
+    literals = global_bytes(module)
+    table = {}
+    for result, address in re.findall(r"(%\S+) = call @udoncl_string_equal\(%\S+, (%\S+)\)", text):
+        compared = re.search(rf"(%\S+) = arith\.cmpi eq, {re.escape(result)}, %\S+ : i32", text)
+        assert compared, (result, text)
+        different = re.escape(compared.group(1))
+        taken = re.search(rf"cf\.cond_br {different}, \^\w+, \^\w+\((%\S+) : i32\)", text) or re.search(
+            rf"arith\.select {different}, %\S+, (%\S+) : i32", text
+        )
+        assert taken, (compared.group(1), text)
+        name = literals[addresses[address]]
+        assert name.endswith(b"\0"), name
+        table[name[:-1].decode()] = int(constants[taken.group(1)])
+    return table
+
+
+def check_kernel_names(args):
+    """Three kernels created by name, where the OpenCL runtime's string
+    literals share their symbol names with the Host's."""
+    artifact, manifest = build(args, "kernel_names")
+    kernels = {kernel["name"]: kernel["id"] for kernel in manifest["device"]["kernels"]}
+    names = ["host_lowering_name_a", "host_lowering_name_b", "host_lowering_name_c"]
+    assert kernels == {name: 1024 + index for index, name in enumerate(names)}, kernels
+    # Linking the OpenCL runtime into the Host keeps both sets of literals,
+    # and the runtime's kernel name table compares with its own, so every
+    # kernel name finds its own id. Natively the Host links no runtime: only
+    # the linked Host can show this.
+    module = (artifact / "frontend.recovered.mlir").read_text(encoding="utf-8")
+    literals = list(global_bytes(module).values())
+    for name in names:
+        copies = literals.count(name.encode() + b"\0")
+        assert copies == 2, (name, copies)
+    table = kernel_name_table(module)
+    assert table == kernels, table
+
+    host = Host(args, artifact, manifest)
+    lines = host.execute(["initialize", "run 0", f"result {WORDS}", "trace", "dispose"])
+    assert status(lines[0]) == ("initialize", CL_SUCCESS, 0), lines[0]
+    assert status(lines[1]) == ("run", CL_SUCCESS, 3), lines[1]
+    assert words(lines[2]) == [f32_bits(float(2 * index + 5)) for index in range(WORDS)], lines[2]
+    # Buffer ids in creation order: input 1, middle 2, output 3.
+    assert lines[3] == (
+        "trace host_lowering_name_a:1->2,host_lowering_name_b:2->3,host_lowering_name_c:3->2"
+    ), lines[3]
+    assert status(lines[4]) == ("dispose", CL_SUCCESS, 0), lines[4]
+    print(f"kernel_names kernels={len(table)}")
+
+
 CASES = {
     "two_buffers": check_two_buffers,
     "constant_table": check_constant_table,
@@ -264,6 +347,7 @@ CASES = {
     "constant_rows": lambda args: check_constant_table(args, "constant_rows"),
     "equality_latch": check_equality_latch,
     "clear_kernel": check_clear_kernel,
+    "kernel_names": check_kernel_names,
 }
 
 
