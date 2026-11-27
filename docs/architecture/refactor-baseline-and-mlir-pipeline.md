@@ -1119,7 +1119,26 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   bindings are resolved, `vrc-specialize-static-dispatch-functions` clones
   the entry point for every further combination of buffers its callers
   pass, so each combination is its own dispatch site with its own material
-  (section 7b).
+  (section 7b). A launch inside a Host helper on a `cl_mem` the helper is
+  passed names one buffer per call site of the helper: the pass first
+  clones the helpers between such launches and the exports, callers first,
+  for every further combination of buffers their call sites give the
+  launches, and the resource provenance inside each copy keeps only the
+  call paths through the call sites that call it.
+- **Linking.** udonclc recovers the Host C and the linked runtime as
+  separate modules and links them with `vrc-link-host-libraries`: it nests
+  the recovered library in the Host, marked `udoncl.host_library`, and the
+  pass merges it (the runtime-free Host C into an ONNX Host the same way).
+  As in the LLVM linker, only symbols of external linkage resolve by name:
+  a private or internal symbol of either module named like a symbol of the
+  other is renamed, the library's first, so the string literals clang names
+  `@.str`, `@.str.1`, ... in every module stay apart and the runtime's
+  kernel name table compares with its own. A library function definition
+  replaces the Host's declaration of it, with the same type, a symbol
+  both modules define fails the build ("Host library redefines ..."), and
+  a library declaration of a symbol the Host defines is dropped. Weak and
+  linkonce symbols never reach the linking: the recovery rejects every
+  linkage other than external, internal and private.
 - **Entry.** The NDRange is the constant global work size every
   `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
   records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on

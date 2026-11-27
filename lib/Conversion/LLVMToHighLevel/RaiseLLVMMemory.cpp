@@ -478,6 +478,8 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
   int64_t explicitAdjustment = 0;
   // The backedge is taken while the compared index differs from the bound.
   bool equalityBound = false;
+  // The backedge is taken while the compared index equals the bound.
+  bool equalityContinue = false;
   unsigned edges = 0;
   Block *backedge = nullptr;
   for (Block &block : *header->getParent()) {
@@ -524,6 +526,7 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
           bool trueEdge = index == 0;
           Value compared, candidateBound;
           bool equality = false;
+          bool continues = false;
           if ((trueEdge &&
                compare.getPredicate() == LLVM::ICmpPredicate::ult) ||
               (!trueEdge &&
@@ -545,11 +548,27 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
             bool left = compare.getLhs() == incoming || compare.getLhs() == iv;
             compared = left ? compare.getLhs() : compare.getRhs();
             candidateBound = left ? compare.getRhs() : compare.getLhs();
+          } else if ((trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::eq) ||
+                     (!trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::ne)) {
+            // clang's latch of a two-iteration `for (i = 0; i < 2u; ++i)`:
+            // continue while i == 0.
+            continues = true;
+            bool left = compare.getLhs() == incoming || compare.getLhs() == iv;
+            compared = left ? compare.getLhs() : compare.getRhs();
+            candidateBound = left ? compare.getRhs() : compare.getLhs();
           }
           if (compared == incoming || compared == iv) {
             explicitBound = candidateBound;
-            explicitAdjustment = compared == incoming ? -1 : 0;
+            // A backedge taken while the index equals the bound enters the
+            // header with the bound plus one (the next index, the bound).
+            if (continues)
+              explicitAdjustment = compared == incoming ? 0 : 1;
+            else
+              explicitAdjustment = compared == incoming ? -1 : 0;
             equalityBound = equality;
+            equalityContinue = continues;
           }
         }
       }
@@ -562,6 +581,12 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
                      backedge->getTerminator(), depth + 1);
   if (!upper || upper->min < 0 || upper->max >= INT32_MAX)
     return std::nullopt;
+  // A backedge taken only while the index equals the bound enters the header
+  // with a value of the bound (adjusted), whatever the bound does from one
+  // iteration to the next: the index is its start or one of those.
+  if (equalityContinue)
+    return Interval{std::min(*start, upper->min + explicitAdjustment),
+                    std::max(*start, upper->max + explicitAdjustment)};
   int64_t maximum = upper->max + explicitAdjustment;
   if (maximum < *start)
     return std::nullopt;

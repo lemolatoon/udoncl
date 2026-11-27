@@ -35,6 +35,25 @@ def BindOpenCLUserKernelLaunchesPass : Pass<"vrc-bind-opencl-user-kernel-launche
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect"];
 }
+def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
+  let summary = "Link the recovered Host libraries nested in a recovered Host";
+  let description = [{
+    Merges every `builtin.module` marked `udoncl.host_library` that is
+    nested in the module, in order, into it and erases it: udonclc nests the
+    recovered runtime-free Host C into an ONNX Host and the recovered OpenCL
+    AOT runtime into the Host. Module attributes the Host does not have are
+    copied. As in the LLVM linker, only symbols of external linkage resolve
+    by name: a private or internal symbol of either module (a private
+    function definition, an internal `udonhl.global`, a `memref.global`)
+    named like a symbol of the other is renamed to a name neither module
+    has, the library's first, and the references of its own module follow.
+    A library function replaces a Host function declaration of the same
+    type (a different type fails, naming both), an external definition in
+    both modules fails, and any other library symbol of external linkage is
+    dropped for the Host's. Every other library operation is appended.
+  }];
+  let dependentDialects = ["mlir::func::FuncDialect"];
+}
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
   let summary = "Raise proven scalar LLVM functions and CFG to func/arith/cf";
   let description = [{

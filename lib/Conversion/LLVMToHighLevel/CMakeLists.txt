@@ -1,6 +1,7 @@
 add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   BindOpenCLUserKernelLaunches.cpp
   Import.cpp
+  LinkHostLibraries.cpp
   FrontendMetadata.cpp
   RaiseLLVMToScalar.cpp
   RaiseLLVMMemory.cpp
