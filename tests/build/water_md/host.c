@@ -13,6 +13,7 @@ static cl_mem state_a;
 static cl_mem counts;
 static cl_mem list;
 static cl_mem mutual;
+static cl_mem force;
 
 /* Each launch site states its constant NDRange: 8192 columns by `rows`, or
  * one row of `words`. */
@@ -40,6 +41,7 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   cl_kernel count;
   cl_kernel build;
   cl_kernel filter;
+  cl_kernel forces;
   const char *source = kernel_source;
 
   (void)clGetPlatformIDs(1, &platform, 0);
@@ -54,6 +56,8 @@ UDONCL_EXPORT int water_md_test_launch(void) {
                         WATER_PARTICLES * WATER_NEIGHBORS * 4u, 0, 0);
   mutual = clCreateBuffer(context, CL_MEM_READ_WRITE,
                           WATER_PARTICLES * WATER_NEIGHBORS * 4u, 0, 0);
+  force = clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_PARTICLES * 4u * 4u,
+                         0, 0);
   program = clCreateProgramWithSource(context, 1, &source, 0, 0);
   (void)clBuildProgram(program, 0, 0, 0, 0, 0);
 
@@ -71,6 +75,13 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   (void)clSetKernelArg(filter, 0, sizeof(list), &list);
   (void)clSetKernelArg(filter, 1, sizeof(mutual), &mutual);
   LAUNCH_ROWS(filter, 8);
+
+  /* One step. */
+  forces = clCreateKernel(program, "water_force", 0);
+  (void)clSetKernelArg(forces, 0, sizeof(state_a), &state_a);
+  (void)clSetKernelArg(forces, 1, sizeof(mutual), &mutual);
+  (void)clSetKernelArg(forces, 2, sizeof(force), &force);
+  LAUNCH_ROWS(forces, 2);
 
   (void)clFinish(queue);
   return 0;

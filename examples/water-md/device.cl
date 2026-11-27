@@ -117,3 +117,122 @@ __kernel void water_neighbor_mutual(__global const uint *list,
   }
   mutual[word] = kept;
 }
+
+/* The interaction cutoff a sigma, squared. */
+#define WATER_CUTOFF_R2 (WATER_CUTOFF * WATER_CUTOFF)
+
+/* The mW pair energy phi2(r) for r^2 < WATER_CUTOFF_R2; *slope is
+ * (d phi2 / dr) / r, so the force on i from j is *slope * (r_j - r_i). */
+INLINE float water_pair(float r2, float *slope) {
+  float r = sqrt(r2), gap = r - WATER_CUTOFF;
+  float h = exp(WATER_SIGMA / gap);
+  float s2 = WATER_SIGMA * WATER_SIGMA / r2, s4 = s2 * s2;
+  float poly = WATER_SW_A * WATER_EPSILON * (WATER_SW_B * s4 - 1.0f);
+  float dpoly = -4.0f * WATER_SW_A * WATER_EPSILON * WATER_SW_B * s4 / r;
+  float dh = -h * WATER_SIGMA / (gap * gap);
+  *slope = (dpoly * h + poly * dh) / r;
+  return poly * h;
+}
+
+/* exp(gamma sigma / (r - a sigma)) of a triplet leg, and its r derivative
+ * divided by r. */
+INLINE float water_leg(float r2, float *slope) {
+  float r = sqrt(r2), gap = r - WATER_CUTOFF;
+  float h = exp(WATER_SW_GAMMA * WATER_SIGMA / gap);
+  *slope = -h * WATER_SW_GAMMA * WATER_SIGMA / (gap * gap) / r;
+  return h;
+}
+
+/* The mW triplet energy phi3 of a centre with legs u and w (vectors from the
+ * centre, both shorter than the cutoff), and its gradient with respect to u
+ * (*gu*) and w (*gw*). */
+INLINE float water_triplet(float ux, float uy, float uz, float u2, float wx,
+                           float wy, float wz, float w2, float *gux, float *guy,
+                           float *guz, float *gwx, float *gwy, float *gwz) {
+  float du, dw;
+  float hu = water_leg(u2, &du), hw = water_leg(w2, &dw);
+  float inv = 1.0f / (sqrt(u2) * sqrt(w2));
+  float c = (ux * wx + uy * wy + uz * wz) * inv;
+  float delta = c - WATER_COS0;
+  float strength = WATER_LAMBDA * WATER_EPSILON;
+  float angular = strength * 2.0f * delta * hu * hw;
+  float radial_u = strength * delta * delta * du * hw;
+  float radial_w = strength * delta * delta * hu * dw;
+  float cu = c / u2, cw = c / w2;
+  *gux = angular * (wx * inv - cu * ux) + radial_u * ux;
+  *guy = angular * (wy * inv - cu * uy) + radial_u * uy;
+  *guz = angular * (wz * inv - cu * uz) + radial_u * uz;
+  *gwx = angular * (ux * inv - cw * wx) + radial_w * wx;
+  *gwy = angular * (uy * inv - cw * wy) + radial_w * wy;
+  *gwz = angular * (uz * inv - cw * wz) + radial_w * wz;
+  return strength * delta * delta * hu * hw;
+}
+
+/* Forces and per-particle energies from the mutual list:
+ * force[4 i .. 4 i + 2] = -dE/dr_i and force[4 i + 3] = E_i, where
+ * E_i = 1/2 sum_{j in M(i)} phi2(r_ij) + sum_{j<k in M(i)} phi3(i; j, k) and
+ * E = sum_i E_i. The force on i gathers its pairs, the triplets centred on
+ * i, and the triplets centred on each neighbor j in which i is a leg (M is
+ * symmetric, so those are the triplets (j; i, k) for k in M(j)).
+ * NDRange 8192 x 2. */
+__kernel void water_force(__global const float *state,
+                          __global const uint *mutual, __global float *force) {
+  uint word = water_word(), i = (word >> 2) & WATER_PARTICLE_MASK,
+       lane = word & 3u;
+  uint base = i * 8u, row = i * WATER_NEIGHBORS;
+  float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  float fx = 0.0f, fy = 0.0f, fz = 0.0f, energy = 0.0f;
+  for (uint a = 0; a < WATER_NEIGHBORS; ++a) {
+    uint j = mutual[row + a];
+    if (j < WATER_PARTICLES) {
+      uint jj = j & WATER_PARTICLE_MASK, jbase = jj * 8u;
+      float xj = state[jbase], yj = state[jbase + 1u], zj = state[jbase + 2u];
+      float ux = xj - x, uy = yj - y, uz = zj - z;
+      float u2 = ux * ux + uy * uy + uz * uz;
+      if (u2 < WATER_CUTOFF_R2) {
+        float slope;
+        energy += 0.5f * water_pair(u2, &slope);
+        fx += slope * ux;
+        fy += slope * uy;
+        fz += slope * uz;
+        float gux, guy, guz, gwx, gwy, gwz;
+        /* Triplets (i; j, k) for k after j in i's list. */
+        for (uint b = 0; b < WATER_NEIGHBORS; ++b) {
+          uint k = mutual[row + b];
+          if (b > a && k < WATER_PARTICLES) {
+            uint kbase = (k & WATER_PARTICLE_MASK) * 8u;
+            float wx = state[kbase] - x, wy = state[kbase + 1u] - y,
+                  wz = state[kbase + 2u] - z;
+            float w2 = wx * wx + wy * wy + wz * wz;
+            if (w2 < WATER_CUTOFF_R2) {
+              energy += water_triplet(ux, uy, uz, u2, wx, wy, wz, w2, &gux,
+                                      &guy, &guz, &gwx, &gwy, &gwz);
+              fx += gux + gwx;
+              fy += guy + gwy;
+              fz += guz + gwz;
+            }
+          }
+        }
+        /* Triplets (j; i, k) for the other neighbors k of j. */
+        uint jrow = jj * WATER_NEIGHBORS;
+        for (uint b = 0; b < WATER_NEIGHBORS; ++b) {
+          uint k = mutual[jrow + b];
+          if (k < WATER_PARTICLES && k != i) {
+            uint kbase = (k & WATER_PARTICLE_MASK) * 8u;
+            float wx = state[kbase] - xj, wy = state[kbase + 1u] - yj,
+                  wz = state[kbase + 2u] - zj;
+            float w2 = wx * wx + wy * wy + wz * wz;
+            if (w2 < WATER_CUTOFF_R2) {
+              water_triplet(-ux, -uy, -uz, u2, wx, wy, wz, w2, &gux, &guy, &guz,
+                            &gwx, &gwy, &gwz);
+              fx -= gux;
+              fy -= guy;
+              fz -= guz;
+            }
+          }
+        }
+      }
+    }
+  }
+  force[word] = lane == 0u ? fx : lane == 1u ? fy : lane == 2u ? fz : energy;
+}

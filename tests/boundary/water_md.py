@@ -242,10 +242,44 @@ def check_neighbor_mutual(device):
         print(f"neighbor_mutual[{name}] exact={len(actual) - mismatches}/{len(actual)} symmetric dropped={dropped}")
 
 
+# Float32 Device forces against the float64 reference: kcal/mol/A and kcal/mol.
+FORCE_TOLERANCE = 2e-3
+ENERGY_TOLERANCE = 2e-4
+
+
+def check_force(device):
+    cases = {"ice": ice_state(7), "disordered": ice_state(8, noise=0.3), "dense": ice_state(9, noise=0.25, scale=0.88)}
+    readbacks = {}
+    for name, state in cases.items():
+        device.load("state", state.view(np.float32))
+        rebuild(device)
+        device.dispatch("water_force", "force", ["state", "mutual"])
+        readbacks[name] = (device.save("mutual"), device.save("force"))
+    device.execute()
+    for name, state in cases.items():
+        mutual = readbacks[name][0](np.uint32).reshape(-1, ref.NEIGHBORS)
+        actual = readbacks[name][1](np.float32).reshape(-1, ref.FORCE_WORDS).astype(np.float64)
+        assert np.array_equal(mutual, ref.mutual_list(ref.neighbor_list(state[:, 0:3])))
+        force, energy = ref.forces(state[:, 0:3].astype(np.float64), mutual)
+        force_error = np.abs(actual[:, 0:3] - force).max()
+        energy_error = np.abs(actual[:, 3] - energy).max()
+        net = np.abs(actual[:, 0:3].sum(axis=0)).max()
+        print(
+            f"force[{name}] max_force_error={force_error:.2e} max_energy_error={energy_error:.2e} "
+            f"max_force={np.abs(force).max():.2f} energy={actual[:, 3].sum():.3f}/{energy.sum():.3f} "
+            f"net_force={net:.2e}"
+        )
+        assert force_error < FORCE_TOLERANCE, (name, force_error)
+        assert energy_error < ENERGY_TOLERANCE, (name, energy_error)
+        assert abs(actual[:, 3].sum() - energy.sum()) < ENERGY_TOLERANCE * len(state)
+        assert net < FORCE_TOLERANCE * 10
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
     "neighbor_build": check_neighbor_build,
     "neighbor_mutual": check_neighbor_mutual,
+    "force": check_force,
 }
 
 
