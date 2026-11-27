@@ -107,9 +107,9 @@ KERNELS = {
     "water_liquid_fraction": [2048, 1],
 }
 # Kernel -> its dispatch sites, one per static buffer combination: the
-# forces of state B in a step and of state A after a (re)start. Every other
-# kernel has one.
-DISPATCH_SITES = {"water_force": 2}
+# forces of state B in a step and of state A after a (re)start, and the
+# mutual list of the steps and of a measurement. Every other kernel has one.
+DISPATCH_SITES = {"water_force": 2, "water_neighbor_mutual": 2}
 # Udon heap material slots a program may declare.
 MATERIAL_SLOT_LIMIT = 512
 
@@ -550,11 +550,12 @@ def check_measured_fraction(state, mutual, order, fraction):
 
 
 def check_liquid_fraction(host, device):
-    """measure_liquid_fraction rebuilds the neighbor list of state A and runs
-    the order and fraction kernels; read_liquid_fraction then copies the
-    512 per-mille values. On a known state they equal the reference; on the
-    running dynamics the rebuild keeps the steps bit for bit equal to the
-    kernel-level dynamics with the same extra rebuild."""
+    """measure_liquid_fraction builds its own neighbor list of state A and
+    runs the order and fraction kernels; read_liquid_fraction then copies
+    the 512 per-mille values. On a known state they equal the reference; on
+    the running dynamics the measurement leaves the steps' list alone, so
+    the steps stay bit for bit equal to the kernel-level dynamics without
+    it."""
     # The known state of water_md.py: a noisy ice block whose x < 28 A half
     # is disordered.
     known = kernel_test.ice_state(16)
@@ -567,7 +568,7 @@ def check_liquid_fraction(host, device):
     host.call("initialize 7")
     host.call(f"fraction {ref.CELLS} {unmeasured}")
     host.load(known)
-    host.trace()
+    start_trace = host.trace()
     host.call("measure")
     measure_trace = host.trace()
     known_mutual = host.save("output", "water_neighbor_mutual", dtype=np.uint32)
@@ -618,6 +619,10 @@ def check_liquid_fraction(host, device):
     count, _, mutual, order, fraction = launches
     assert count[2] == [particles] and order[2] == [particles, mutual[1]], (count, order)
     assert fraction[2] == [particles, order[1]], fraction
+    # The measurement's list is not the list of the steps.
+    _, start = start_trace()
+    step_list = [launch[1] for launch in start if launch[0] == "water_neighbor_mutual"]
+    assert len(step_list) == 1 and mutual[1] != step_list[0], (mutual, step_list)
 
     values = np.fromfile(known_fraction, dtype=np.int32)
     error, population = check_measured_fraction(
@@ -636,9 +641,7 @@ def check_liquid_fraction(host, device):
     simulation = kernel_test.Simulation(
         device, states(initial()).copy(), DEFAULT_KELVIN, gravity=GRAVITY, friction=FRICTION, seed=7
     )
-    simulation.advance(4)
-    kernel_test.rebuild(device, "state_a")
-    simulation.advance(8)
+    simulation.advance(12)
     expected = simulation.sample()
     device.execute()
     actual = states(final())

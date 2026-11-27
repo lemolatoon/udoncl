@@ -92,7 +92,7 @@ readback is pending, every other method of the binding returns `StatusBusy`
 | `int step(int steps)` | `StartStep(int steps, receiver, event)` | Advances `steps` steps of 10 fs (0 does nothing, a negative count is `CL_INVALID_VALUE`). Every step ends in `particles`. |
 | `int set_temperature_grid(udon_int32_array_t grid)` | `StartSetTemperatureGrid(int[] grid, receiver, event)` | Sets the 512 targets (0.1 K units, each in [0, 10000]) and uploads the whole grid. A wrong length or value is `CL_INVALID_VALUE`. |
 | `int set_parameters(float gravity, float friction)` | `TrySetParameters(float gravity, float friction, out int result)` | Sets gravity and friction for the next steps. Both must be finite, and the friction must not be negative. |
-| `int measure_liquid_fraction(void)` | `StartMeasureLiquidFraction(receiver, event)` | Rebuilds the neighbor list of `particles`, runs the order and fraction kernels, and reads the fraction back, which takes at least one frame. |
+| `int measure_liquid_fraction(void)` | `StartMeasureLiquidFraction(receiver, event)` | Builds a neighbor list of `particles` of its own, runs the order and fraction kernels, and reads the fraction back, which takes at least one frame. The steps keep their list, so a measurement does not change the dynamics. |
 | `int read_liquid_fraction(udon_int32_array_t fraction)` | `TryReadLiquidFraction(int[] fraction, out int result)` | Copies the last measurement: 512 ints, the liquid molecules per thousand in each cell (0 for an empty cell). Returns `CL_INVALID_OPERATION` before a measurement since the last (re)start, and `CL_INVALID_VALUE` for a length other than 512. |
 | `int initialize_from_liquid_fraction(udon_int32_array_t fraction)` | `StartInitializeFromLiquidFraction(int[] fraction, receiver, event)` | For a late joiner: rebuilds the ice block at rest, then pre-melts it. See [Late joiners](#late-joiners). The values are the 512 per-mille values `ReadLiquidFraction` returns, each in [0, 1000]. |
 | `int dispose(void)` | `TryDispose(out int result)` | Releases everything. `initialize` may run again. |
@@ -162,17 +162,19 @@ The Host binds fixed buffers at every dispatch site and loops over steps
 instead of unrolling them. The state ping-pongs between `particles` (A) and a
 private state B. Each step runs drift A → B, the forces of B, and kick B → A;
 the forces of A after a kick are those of B. A (re)start computes the forces
-of A itself. Every static buffer combination of a kernel is one dispatch site
-with one Udon heap material slot: the force kernel has two (state A and state
-B) and every other kernel one, which makes 9 of the 512 slots for the whole
-program:
+of A itself. A measurement builds a neighbor list of its own, so it leaves
+the list of the steps alone. Every static buffer combination of a kernel is
+one dispatch site with one Udon heap material slot. The force kernel has two
+(state A and state B), the mutual-list kernel has two (the list of the steps
+and that of a measurement), and every other kernel has one, which makes 10 of
+the 512 slots for the whole program:
 
 | Work | Dispatches |
 | --- | --- |
 | A step | 3 (drift, forces, kick) |
-| A neighbor-list rebuild (every 10 steps, and in a measurement) | 3 (count, build, mutual) |
+| A neighbor-list build (every 10 steps, and the list of a measurement) | 3 (count, build, mutual) |
 | `initialize` | 4 (a rebuild and the forces) |
-| `measure_liquid_fraction` | 5 (a rebuild, order, fraction) and one readback |
+| `measure_liquid_fraction` | 5 (its own list, order, fraction) and one readback |
 | `initialize_from_liquid_fraction` | 1651 (4 + 500 steps with 49 rebuilds) |
 
 The Host uploads the state once per (re)start. It uploads the grid only from

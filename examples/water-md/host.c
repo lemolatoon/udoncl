@@ -75,10 +75,11 @@ static cl_kernel fraction_kernel;
 /* State B, between the drift and the kick of a step. */
 static cl_mem drifted;
 /* The neighbor list: band counts, candidates, and the mutual list the
- * forces use. */
+ * forces use; and the mutual list of the last measurement. */
 static cl_mem counts;
 static cl_mem candidates;
 static cl_mem neighbors;
+static cl_mem measured_neighbors;
 /* Forces and per-particle energies of the last positions. */
 static cl_mem forces;
 /* The target temperature of every cell, uint 0.1 K units. */
@@ -208,22 +209,22 @@ static void build_ice_block(float *state) {
       return status;                                                           \
   } while (0)
 
-/* The neighbor list of state A: band counts, candidates, then the mutual
- * list of the forces. */
-static cl_int rebuild_neighbors(void) {
-  cl_int status;
-  SET_ARG(count_kernel, 0, particles);
-  SET_ARG(count_kernel, 1, counts);
-  LAUNCH_ROWS(count_kernel, 2);
-  SET_ARG(build_kernel, 0, particles);
-  SET_ARG(build_kernel, 1, counts);
-  SET_ARG(build_kernel, 2, candidates);
-  LAUNCH_ROWS(build_kernel, 8);
-  SET_ARG(mutual_kernel, 0, candidates);
-  SET_ARG(mutual_kernel, 1, neighbors);
-  LAUNCH_ROWS(mutual_kernel, 8);
-  return CL_SUCCESS;
-}
+/* The neighbor list of state A into `list` (the list of the steps or of a
+ * measurement): band counts, candidates, then the mutual list. A macro for
+ * the reason COMPUTE_FORCES below is one. */
+#define BUILD_NEIGHBORS(list)                                                  \
+  do {                                                                         \
+    SET_ARG(count_kernel, 0, particles);                                       \
+    SET_ARG(count_kernel, 1, counts);                                          \
+    LAUNCH_ROWS(count_kernel, 2);                                              \
+    SET_ARG(build_kernel, 0, particles);                                       \
+    SET_ARG(build_kernel, 1, counts);                                          \
+    SET_ARG(build_kernel, 2, candidates);                                      \
+    LAUNCH_ROWS(build_kernel, 8);                                              \
+    SET_ARG(mutual_kernel, 0, candidates);                                     \
+    SET_ARG(mutual_kernel, 1, list);                                           \
+    LAUNCH_ROWS(mutual_kernel, 8);                                             \
+  } while (0)
 
 /* The forces of `state` (state A or B) from the neighbor list. A macro, not
  * a function: every launch site must name its buffers itself, and the Host
@@ -244,11 +245,8 @@ static cl_int advance(int steps) {
   int done;
   float dt = WATER_DT;
   for (done = 0; done < steps; ++done) {
-    if (step_index != 0u && step_index % WATER_REBUILD_INTERVAL == 0u) {
-      status = rebuild_neighbors();
-      if (status != CL_SUCCESS)
-        return status;
-    }
+    if (step_index != 0u && step_index % WATER_REBUILD_INTERVAL == 0u)
+      BUILD_NEIGHBORS(neighbors);
     /* Half kick and drift, state A -> B. */
     SET_ARG(drift_kernel, 0, particles);
     SET_ARG(drift_kernel, 1, forces);
@@ -286,24 +284,20 @@ static cl_int start_from_ice(void) {
     return status;
   step_index = 0u;
   measured = 0;
-  status = rebuild_neighbors();
-  if (status != CL_SUCCESS)
-    return status;
+  BUILD_NEIGHBORS(neighbors);
   COMPUTE_FORCES(particles);
   return CL_SUCCESS;
 }
 
-/* The liquid fraction of state A: a fresh neighbor list, the order of
- * every particle, the fraction of every cell, read back and compacted to
- * one per-mille value per cell. */
+/* The liquid fraction of state A: a fresh neighbor list of its own (the
+ * steps keep theirs), the order of every particle, the fraction of every
+ * cell, read back and compacted to one per-mille value per cell. */
 static cl_int measure_state(void) {
   cl_int status;
   unsigned cell;
-  status = rebuild_neighbors();
-  if (status != CL_SUCCESS)
-    return status;
+  BUILD_NEIGHBORS(measured_neighbors);
   SET_ARG(order_kernel, 0, particles);
-  SET_ARG(order_kernel, 1, neighbors);
+  SET_ARG(order_kernel, 1, measured_neighbors);
   SET_ARG(order_kernel, 2, order);
   LAUNCH_ROWS(order_kernel, 2);
   SET_ARG(fraction_kernel, 0, particles);
@@ -374,6 +368,8 @@ static void release_objects(void) {
     clReleaseMemObject(temperature);
   if (forces)
     clReleaseMemObject(forces);
+  if (measured_neighbors)
+    clReleaseMemObject(measured_neighbors);
   if (neighbors)
     clReleaseMemObject(neighbors);
   if (candidates)
@@ -389,8 +385,8 @@ static void release_objects(void) {
   if (context)
     clReleaseContext(context);
   program = 0;
-  cell_fraction = order = temperature = forces = neighbors = candidates =
-      counts = drifted = particles = 0;
+  cell_fraction = order = temperature = forces = measured_neighbors =
+      neighbors = candidates = counts = drifted = particles = 0;
   queue = 0;
   context = 0;
 }
@@ -432,6 +428,11 @@ static cl_int create_objects(void) {
   if (status != CL_SUCCESS)
     return status;
   neighbors = create_buffer(
+      CL_MEM_READ_WRITE, WATER_PARTICLES * WATER_NEIGHBORS * sizeof(uint32_t),
+      &status);
+  if (status != CL_SUCCESS)
+    return status;
+  measured_neighbors = create_buffer(
       CL_MEM_READ_WRITE, WATER_PARTICLES * WATER_NEIGHBORS * sizeof(uint32_t),
       &status);
   if (status != CL_SUCCESS)
@@ -565,11 +566,12 @@ UDONCL_EXPORT int set_parameters(float gravity, float friction) {
   return CL_SUCCESS;
 }
 
-/* Measures the liquid fraction of every cell of state A: rebuilds its
- * neighbor list (which the next steps then use), computes the tetrahedral
- * order of every molecule and counts per cell the molecules whose order is
- * below 0.8, then reads the counts back from the Device, which takes at
- * least one frame. ReadLiquidFraction copies the result. */
+/* Measures the liquid fraction of every cell of state A: builds its own
+ * neighbor list of A (the steps keep theirs, so a measurement does not
+ * change the dynamics), computes the tetrahedral order of every molecule
+ * and counts per cell the molecules whose order is below 0.8, then reads
+ * the counts back from the Device, which takes at least one frame.
+ * ReadLiquidFraction copies the result. */
 UDONCL_EXPORT int measure_liquid_fraction(void) {
   if (!initialized)
     return CL_INVALID_OPERATION;
