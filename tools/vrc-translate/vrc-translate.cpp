@@ -1,8 +1,13 @@
 #include "VRC/Conversion/LLVMToHighLevel/Import.h"
 #include "VRC/Dialect/UdonAsm/UdonAsmDialect.h"
+#include "VRC/Dialect/VRCGPU/VRCGPUDialect.h"
+#include "VRC/Target/HLSL/Emitter.h"
 #include "VRC/Target/UdonAssembly/Emitter.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/IRReader/IRReader.h"
@@ -20,6 +25,9 @@ cl::opt<bool>
 cl::opt<bool>
     emitUdon("emit-udon-assembly",
              cl::desc("Emit textual Udon Assembly from lowered MLIR"));
+cl::opt<bool> emitHLSL(
+    "emit-fragment-hlsl",
+    cl::desc("Emit the fragment HLSL of every vrcgpu.kernel of lowered MLIR"));
 cl::opt<std::string> inputFilename(cl::Positional, cl::desc("<input LLVM IR>"),
                                    cl::Required);
 cl::opt<std::string> outputFilename("o", cl::desc("Output MLIR file"),
@@ -32,15 +40,43 @@ cl::opt<std::string>
 int main(int argc, char **argv) {
   InitLLVM init(argc, argv);
   cl::ParseCommandLineOptions(argc, argv, "udoncl IR translator\n");
-  if (int(importLLVM) + int(emitUdon) != 1) {
-    errs() << "specify exactly one of --import-llvm or --emit-udon-assembly\n";
+  if (int(importLLVM) + int(emitUdon) + int(emitHLSL) != 1) {
+    errs() << "specify exactly one of --import-llvm, --emit-udon-assembly or "
+              "--emit-fragment-hlsl\n";
     return 1;
   }
-  if (emitUdon) {
-    if (!metadataFilename.empty()) {
-      errs() << "--metadata-output is only valid with --import-llvm\n";
+  if (!importLLVM && !metadataFilename.empty()) {
+    errs() << "--metadata-output is only valid with --import-llvm\n";
+    return 1;
+  }
+  if (emitHLSL) {
+    mlir::DialectRegistry registry;
+    registry.insert<vrc::vrcgpu::VRCGPUDialect, mlir::arith::ArithDialect,
+                    mlir::math::MathDialect, mlir::scf::SCFDialect>();
+    mlir::MLIRContext context(registry);
+    auto module =
+        mlir::parseSourceFile<mlir::ModuleOp>(inputFilename, &context);
+    if (!module || mlir::failed(mlir::verify(*module)))
+      return 1;
+    std::error_code error;
+    ToolOutputFile output(outputFilename, error, sys::fs::OF_Text);
+    if (error) {
+      errs() << error.message() << "\n";
       return 1;
     }
+    for (auto kernel : module->getOps<vrc::vrcgpu::KernelOp>())
+      if (mlir::failed(vrc::emitFragmentHLSL(kernel, output.os())))
+        return 1;
+    output.os().flush();
+    if (output.os().has_error()) {
+      errs() << "failed to write HLSL\n";
+      output.os().clear_error();
+      return 1;
+    }
+    output.keep();
+    return 0;
+  }
+  if (emitUdon) {
     mlir::DialectRegistry registry;
     registry.insert<vrc::udonasm::UdonAsmDialect, mlir::DLTIDialect,
                     mlir::LLVM::LLVMDialect>();

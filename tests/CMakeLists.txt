@@ -16,6 +16,7 @@ endif()
 add_test(NAME mlir-lit
   COMMAND "${CMAKE_COMMAND}" -E env
     "UDONCL_LIT_VRC_OPT=$<TARGET_FILE:vrc-opt>"
+    "UDONCL_LIT_VRC_TRANSLATE=$<TARGET_FILE:vrc-translate>"
     "UDONCL_LIT_FILECHECK=$<TARGET_FILE:FileCheck>"
     "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/run_lit.py" -sv
     "${CMAKE_CURRENT_BINARY_DIR}/lit")
@@ -1240,6 +1241,28 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         $<TARGET_FILE:word-texel-kernel>
         "${PROJECT_BINARY_DIR}/tests/word-texel")
     set_tests_properties(word-texel-execution PROPERTIES TIMEOUT 1800)
+    # A user kernel whose word lanes take different branches, built as a
+    # Unity library with rgba32_float texels and checked against the CPU.
+    add_executable(word-texel-lane-merge-runner
+      boundary/word_texel_lane_merge.cpp)
+    target_compile_features(word-texel-lane-merge-runner PRIVATE cxx_std_20)
+    set_target_properties(word-texel-lane-merge-runner PROPERTIES
+      CXX_EXTENSIONS OFF)
+    target_link_libraries(word-texel-lane-merge-runner PRIVATE
+      VRCNativeOpenCLRuntime)
+    add_test(NAME word-texel-lane-merge-execution
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/word_texel_lane_merge.py"
+        --cmake "${CMAKE_COMMAND}"
+        --generator "${CMAKE_GENERATOR}"
+        --make-program "${CMAKE_MAKE_PROGRAM}"
+        --compiler $<TARGET_FILE:vrccl>
+        --clang "${VRC_TEST_CLANG}"
+        --llvm-link "${VRC_TEST_LLVM_LINK}"
+        --runner $<TARGET_FILE:word-texel-lane-merge-runner>
+        --output "${PROJECT_BINARY_DIR}/tests/word-texel-lane-merge")
+    set_tests_properties(word-texel-lane-merge-execution PROPERTIES
+      TIMEOUT 600)
   endif()
   add_executable(onnx-fusion-kernels boundary/onnx_fusion.cpp)
   target_compile_features(onnx-fusion-kernels PRIVATE cxx_std_20)

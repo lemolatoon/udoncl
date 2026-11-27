@@ -9,9 +9,10 @@
  *  - Affine: `base + lane` for a scalar base (the fragment's word coordinate
  *    and indices derived from it by adding uniforms);
  *  - Varying: anything else, emitted as a four-component vector.
- * Control flow on a varying condition runs a region when any lane needs it
- * and selects per lane; a loop whose condition varies keeps running while any
- * lane is active and freezes the carried values of finished lanes. Region
+ * A conditional on a varying condition runs its regions for all four lanes
+ * (one that contains a loop only when some lane takes it) and selects per
+ * lane; a loop whose condition varies keeps running while any lane is
+ * active and freezes the carried values of finished lanes. Region
  * bodies only compute (the single output is the pass terminator), so running
  * them for an inactive lane changes nothing but discarded values; a Load past
  * the extent reads zero on D3D11.
@@ -899,17 +900,34 @@ struct Emitter {
     return success(!invalid);
   }
 
+  /// A conditional on a uniform condition branches. On a varying one both
+  /// regions run for all four lanes and every result selects its lane's
+  /// region: bodies only compute, so running a region for a lane that does
+  /// not take it changes nothing but values the select discards. A region
+  /// that contains a loop runs only when some lane takes it (`any`), which
+  /// bounds the loop as the scalar body does.
+  ///
+  /// D3DCompile (FXC) miscompiles `all()` of a compare it folds:
+  /// `all((p ? 4u : 0u) >= 4u)` becomes `p.x` alone. The earlier merge
+  /// `if (!all(c)) e = ...; v = c ? v : e;` so lost the else values of three
+  /// lanes (word-texel-lane-merge-execution). No loop-free merge depends on a
+  /// reduction now, and the skip of a loop region uses `any` only.
   LogicalResult conditional(scf::IfOp branch) {
     std::string condition = get(branch.getCondition());
     bool uniform = info(branch.getCondition()).lane == Lane::Uniform;
-    bool flatten = unrolled && !containsLoop(branch.getThenRegion()) &&
-                   !containsLoop(branch.getElseRegion());
+    bool loops = containsLoop(branch.getThenRegion()) ||
+                 containsLoop(branch.getElseRegion());
+    bool flatten = unrolled && !loops;
     std::string prefix = flatten ? "[flatten] " : "";
+    auto guard = [&](StringRef lanes) {
+      if (!loops)
+        return std::string("{");
+      return "if (any(" + lanes.str() + ")) {";
+    };
     for (Value value : branch.getResults())
       declare(value,
               uniform ? "" : "((" + vectorType(value.getType(), false) + ")0)");
-    line(prefix + "if (" + (uniform ? condition : "any(" + condition + ")") +
-         ") {");
+    line(uniform ? prefix + "if (" + condition + ") {" : guard(condition));
     ++indent;
     if (failed(region(branch.getThenRegion().front())))
       return failure();
@@ -927,7 +945,7 @@ struct Emitter {
              vectorType(value.getType(), false) + ")0);");
         others.push_back(other);
       }
-    line(uniform ? "else {" : prefix + "if (!all(" + condition + ")) {");
+    line(uniform ? "else {" : guard("!" + condition));
     ++indent;
     if (failed(region(branch.getElseRegion().front())))
       return failure();
