@@ -739,9 +739,6 @@ foreach(fixture IN ITEMS byte-offset-table two-dimensional-table
       "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}.ll"
       "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}-harness.c")
 endforeach()
-# Not fixed yet: the bounds of a loop whose latch compares the index with its
-# start are not proven.
-set_tests_properties(llvm-recovery-start-latch PROPERTIES WILL_FAIL TRUE)
 add_test(NAME host-runtime-lowering
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
     $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
@@ -1337,10 +1334,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         --output "${PROJECT_BINARY_DIR}/tests/${name}")
     set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
   endforeach()
-  # Not fixed yet: the bounds of a loop whose latch continues while the index
-  # equals its start are not proven ("GEP index bounds are not proven without
-  # signed overflow").
-  set_tests_properties(host-lowering-two-rows PROPERTIES WILL_FAIL TRUE)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)

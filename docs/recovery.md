@@ -164,7 +164,11 @@ comparison: an unsigned ordering comparison, or clang's latch of
 `while (++i != n)` that exits on `i + 1 == n` (or continues on `i != n`). An
 equality exit bounds the index only when the bound is loop invariant and the
 constant start does not pass its smallest value, so the index, stepping by
-one, must meet it.
+one, must meet it. A latch that continues only while the index equals a bound
+(clang's `icmp eq %i, 0` of a two-iteration `for (i = 0; i < 2u; ++i)`), or
+while the incremented index does, enters the header again only with the bound
+plus one (or the bound): the index is its start or such a value, whatever the
+bound does from one iteration to the next.
 Other induction forms and arbitrary runtime bounds remain unsupported.
 
 Every loaded element must be definitely initialized by either a dominating store

@@ -1,5 +1,4 @@
 // RUN: %vrc-opt --vrc-raise-llvm-memory %s | %FileCheck %s
-// XFAIL: *
 
 // clang's latch of a two-iteration `for (row = 0; row < 2u; ++row)` continues
 // while the index equals its start (`icmp eq %row, 0`): the index is its start
