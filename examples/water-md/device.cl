@@ -441,3 +441,30 @@ __kernel void water_order(__global const float *state,
   float q = found >= 2u ? 1.0f - 9.0f / (4.0f * pairs) * sum : 0.0f;
   order[word] = lane == 0u ? q : lane == 1u ? (float)found : 0.0f;
 }
+
+/* Liquid fraction of each grid cell (cell = ix + 8 iy + 64 iz): four uint
+ * words per cell, the liquid molecules per thousand rounded to nearest (0
+ * for an empty cell), the molecules, the liquid molecules (order q below
+ * WATER_LIQUID_ORDER), and 0. Each cell gathers over all particles.
+ * NDRange 2048. */
+__kernel void water_liquid_fraction(__global const float *state,
+                                    __global const float *order,
+                                    __global uint *fraction) {
+  uint word = (uint)get_global_id(0), cell = (word >> 2) & (WATER_CELLS - 1u),
+       lane = word & 3u;
+  uint population = 0u, liquid = 0u;
+  for (uint j = 0; j < WATER_PARTICLES; ++j) {
+    uint base = j * 8u;
+    if (water_cell(state[base], state[base + 1u], state[base + 2u]) == cell) {
+      ++population;
+      if (order[j * 4u] < WATER_LIQUID_ORDER)
+        ++liquid;
+    }
+  }
+  uint per_mille =
+      population > 0u ? (liquid * 1000u + population / 2u) / population : 0u;
+  fraction[word] = lane == 0u   ? per_mille
+                   : lane == 1u ? population
+                   : lane == 2u ? liquid
+                                : 0u;
+}

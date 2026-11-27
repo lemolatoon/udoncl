@@ -419,6 +419,37 @@ def check_order(device):
             assert 0 < zero < len(state)
 
 
+def check_liquid_fraction(device):
+    # A noisy block with a hot, disordered half (x < 28 A).
+    state = ice_state(16)
+    rng = np.random.default_rng(17)
+    hot = state[:, 0] < 0.5 * ref.BOX[0]
+    state[hot, 0:3] += rng.normal(scale=0.35, size=(int(hot.sum()), 3)).astype(np.float32)
+    state[:, 0:3] = np.clip(state[:, 0:3], 0.01, ref.BOX - 0.01)
+    device.load("state", state.view(np.float32))
+    rebuild(device)
+    device.dispatch("water_order", "order", ["state", "mutual"])
+    device.dispatch("water_liquid_fraction", "fraction", ["state", "order"])
+    order = device.save("order")
+    readback = device.save("fraction")
+    device.execute()
+    q = order(np.float32).reshape(-1, ref.ORDER_WORDS)[:, 0]
+    words = readback(np.uint32).reshape(-1, ref.FRACTION_WORDS)
+    fraction, population, liquid = ref.liquid_fraction(state[:, 0:3], q)
+    assert np.array_equal(words[:, 0], fraction), np.argwhere(words[:, 0] != fraction)[:5]
+    assert np.array_equal(words[:, 1], population) and np.array_equal(words[:, 2], liquid)
+    assert np.all(words[:, 3] == 0) and population.sum() == ref.PARTICLES
+    occupied = population > 0
+    cell_x = np.arange(ref.CELLS) % ref.GRID
+    hot_cells = occupied & (cell_x < 4)
+    cold_cells = occupied & (cell_x >= 4)
+    print(
+        f"liquid_fraction exact={ref.CELLS}/{ref.CELLS} occupied={int(occupied.sum())} "
+        f"mean_hot={fraction[hot_cells].mean():.0f} mean_cold={fraction[cold_cells].mean():.0f}"
+    )
+    assert fraction[hot_cells].mean() > fraction[cold_cells].mean()
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
     "neighbor_build": check_neighbor_build,
@@ -427,6 +458,7 @@ CHECKS = {
     "drift": check_drift,
     "kick": check_kick,
     "order": check_order,
+    "liquid_fraction": check_liquid_fraction,
 }
 
 

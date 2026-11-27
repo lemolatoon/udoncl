@@ -17,6 +17,7 @@ static cl_mem mutual;
 static cl_mem force;
 static cl_mem temperature;
 static cl_mem order;
+static cl_mem fraction;
 
 /* Each launch site states its constant NDRange: 8192 columns by `rows`, or
  * one row of `words`. */
@@ -48,6 +49,7 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   cl_kernel drift;
   cl_kernel kick;
   cl_kernel tetrahedral;
+  cl_kernel liquid;
   float dt = 10.0f, gravity = 0.0f, friction = 0.001f;
   unsigned step = 0u, seed = 1u;
   const char *source = kernel_source;
@@ -70,8 +72,10 @@ UDONCL_EXPORT int water_md_test_launch(void) {
                          0, 0);
   temperature =
       clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_CELLS * 4u, 0, 0);
-  order =
-      clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_PARTICLES * 4u, 0, 0);
+  order = clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_PARTICLES * 4u * 4u,
+                         0, 0);
+  fraction =
+      clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_CELLS * 4u * 4u, 0, 0);
   program = clCreateProgramWithSource(context, 1, &source, 0, 0);
   (void)clBuildProgram(program, 0, 0, 0, 0, 0);
 
@@ -117,12 +121,17 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   (void)clSetKernelArg(kick, 8, sizeof(seed), &seed);
   LAUNCH_ROWS(kick, 4);
 
-  /* Order parameter, on demand. */
+  /* Order parameter and liquid fraction, on demand. */
   tetrahedral = clCreateKernel(program, "water_order", 0);
   (void)clSetKernelArg(tetrahedral, 0, sizeof(state_a), &state_a);
   (void)clSetKernelArg(tetrahedral, 1, sizeof(mutual), &mutual);
   (void)clSetKernelArg(tetrahedral, 2, sizeof(order), &order);
   LAUNCH_ROWS(tetrahedral, 2);
+  liquid = clCreateKernel(program, "water_liquid_fraction", 0);
+  (void)clSetKernelArg(liquid, 0, sizeof(state_a), &state_a);
+  (void)clSetKernelArg(liquid, 1, sizeof(order), &order);
+  (void)clSetKernelArg(liquid, 2, sizeof(fraction), &fraction);
+  LAUNCH_ROW(liquid, WATER_CELLS * 4u);
 
   (void)clFinish(queue);
   return 0;

@@ -62,6 +62,7 @@ STATE_WORDS = 8  # x, y, z, 0, vx, vy, vz, 0
 FORCE_WORDS = 4  # fx, fy, fz, potential energy of the particle
 COUNT_WORDS = 4  # candidates per distance band
 ORDER_WORDS = 4  # q, order neighbors n, 0, 0
+FRACTION_WORDS = 4  # per cell: liquid per mille, molecules, liquid molecules, 0
 
 HEADER_VALUES = {
     "WATER_PARTICLES": PARTICLES,
@@ -455,13 +456,14 @@ def tetrahedral_order(positions32, mutual):
 
 
 def liquid_fraction(positions32, order32):
-    """Liquid molecules per thousand in each cell (0 for an empty cell)."""
+    """Per cell: liquid molecules per thousand (rounded; 0 for an empty
+    cell), molecules, and liquid molecules (q < LIQUID_ORDER)."""
     cell = cells(positions32)
     liquid = np.asarray(order32, dtype=np.float32) < LIQUID_ORDER
     population = np.bincount(cell, minlength=CELLS).astype(np.uint64)
     melted = np.bincount(cell, weights=liquid, minlength=CELLS).astype(np.uint64)
     fraction = np.where(population > 0, (melted * 1000 + population // 2) // np.maximum(population, 1), 0)
-    return fraction.astype(np.uint32)
+    return fraction.astype(np.uint32), population.astype(np.uint32), melted.astype(np.uint32)
 
 
 # ---------------------------------------------------------- self-test
