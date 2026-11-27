@@ -10,6 +10,8 @@ water-md.zip.bytes. Without Unity this test checks that:
 - every binding member the sample calls exists in the generated binding;
 - the shader declares every property the sample sets, and the material
   uses that shader;
+- the sample ships the UdonSharp program asset of WaterMd.cs, so
+  AddComponent<WaterMd> works right after the sample import;
 - the package declares the sample, imports the archive from a menu, imports
   it for the Editor gate and compiles the sample there.
 
@@ -30,6 +32,9 @@ ARTIFACT = Path(sys.argv[2]).resolve()
 PACKAGE = ROOT / "unity/Packages/com.lemolatoon.udoncl"
 SAMPLE = PACKAGE / "Samples~/Water MD"
 ARCHIVE = PACKAGE / "Editor/Examples/water-md.zip.bytes"
+# The script GUID of UdonSharpProgramAsset in com.vrchat.worlds
+# (Integrations/UdonSharp/Editor/UdonSharpProgramAsset.cs.meta).
+UDONSHARP_PROGRAM_ASSET_SCRIPT = "c333ccfdd0cbdbc4ca30cef2dd6e6b9b"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import package_example_artifacts  # noqa: E402
@@ -88,6 +93,25 @@ def check_display(script):
     assert f"m_Shader: {{fileID: 4800000, guid: {guid}, type: 3}}" in material
 
 
+def meta_guid(path):
+    meta = path.with_name(path.name + ".meta").read_text(encoding="utf-8")
+    return re.search(r"^guid: (\w+)$", meta, re.MULTILINE).group(1)
+
+
+def check_program_asset():
+    # UdonSharp needs a program asset whose sourceCsScript is the script to
+    # add the behaviour to a GameObject; the sample ships it.
+    asset = SAMPLE / "WaterMd.asset"
+    assert asset.is_file() and (SAMPLE / "WaterMd.asset.meta").is_file()
+    text = asset.read_text(encoding="utf-8")
+    assert f"m_Script: {{fileID: 11500000, guid: {UDONSHARP_PROGRAM_ASSET_SCRIPT}, type: 3}}" in text
+    script = meta_guid(SAMPLE / "WaterMd.cs")
+    assert f"sourceCsScript: {{fileID: 11500000, guid: {script}, type: 3}}" in text, script
+    assert re.search(r"^  m_Name: WaterMd$", text, re.MULTILINE), text[:400]
+    meta = (SAMPLE / "WaterMd.asset.meta").read_text(encoding="utf-8")
+    assert "mainObjectFileID: 11400000" in meta
+
+
 def check_package():
     assert (PACKAGE / "Samples~/Water MD.meta").is_file()
     for path in SAMPLE.iterdir():
@@ -115,6 +139,7 @@ def main():
     binding = check_archive()
     script = check_sample_calls(binding)
     check_display(script)
+    check_program_asset()
     check_package()
     print(f"water_md_sample=valid archive_bytes={ARCHIVE.stat().st_size}")
 

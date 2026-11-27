@@ -12,6 +12,7 @@ target and melt; the rest stay at 250 K, which holds the ice.
 | File | Contents |
 | --- | --- |
 | `WaterMd.cs` | The U# behaviour: the dynamics, the heating, the sync and the display setup |
+| `WaterMd.asset` | The UdonSharp program asset of `WaterMd.cs`; UdonSharp compiles it after the import |
 | `WaterMdParticles.shader` | `UdonCL/Samples/Water MD Particles`: draws every molecule from the binding's Device buffers |
 | `WaterMdParticles.mat` | A material with that shader |
 
@@ -65,7 +66,10 @@ while the melted cells agree.
 2. Create an empty GameObject where the box should start; the box spans
    1.12 × 2.24 × 1.12 m along its +x, +y and +z axes with the default
    **Metres Per Angstrom** of 0.02. Add a `MeshFilter`, a `MeshRenderer` with
-   the `WaterMdParticles` material, and `WaterMd`.
+   the `WaterMdParticles` material, and `WaterMd`. UdonSharp adds a behaviour
+   only through the program asset of its script: keep `WaterMd.asset` next to
+   `WaterMd.cs`. If you copy the script elsewhere, create an UdonSharp
+   program asset whose **Source Script** is the copy.
 3. Assign the `UdonclWaterMdBinding` scene instance to the **Binding** field
    of `WaterMd`. Optionally add a child transform to **Heaters** to heat the
    block without hands, for example in the Editor.
