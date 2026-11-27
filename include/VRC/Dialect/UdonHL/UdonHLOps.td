@@ -230,6 +230,21 @@ def UdonHL_CallOp : Op<UdonHL_Dialect, "call", [SymbolUserOpInterface]> {
     ::mlir::LogicalResult verifySymbolUses(::mlir::SymbolTableCollection &symbolTable);
   }];
 }
+def UdonHL_ExternCallOp : Op<UdonHL_Dialect, "extern_call",
+    [MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Call a static Udon extern by its signature";
+  let description = [{
+    Calls the static Udon extern named by `signature`, for example
+    `UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle`. The operands are
+    the extern's parameters in order and the optional result is its return
+    value. Every operand and result has an Udon storage type. The extern may
+    have any effect, so the operation is never merged or dropped.
+  }];
+  let arguments = (ins StrAttr:$signature, Variadic<AnyType>:$args);
+  let results = (outs Variadic<AnyType>:$results);
+  let assemblyFormat = "$signature `(` $args `)` attr-dict `:` functional-type($args, $results)";
+  let hasVerifier = 1;
+}
 def UdonHL_FrameCreateOp : Op<UdonHL_Dialect, "frame_create"> {
   let summary = "Create a persistent continuation frame";
   let arguments = (ins I32:$execution_id, I32Attr:$layout_version,

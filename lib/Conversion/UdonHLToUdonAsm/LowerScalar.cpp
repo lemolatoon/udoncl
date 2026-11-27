@@ -3976,6 +3976,19 @@ private:
           emitCopy(fill.getLoc(), "__udoncl_completed_event", event);
           continue;
         }
+        if (auto call = dyn_cast<host::ExternCallOp>(operation)) {
+          SmallVector<Value> pushed(call.getArgs());
+          llvm::append_range(pushed, call.getResults());
+          for (Value value : pushed) {
+            std::string slot = valueSlots.lookup(value);
+            if (slot.empty())
+              return call.emitError("extern call has a value without an "
+                                    "allocated Udon heap slot");
+            emitPush(call.getLoc(), slot);
+          }
+          emitExtern(call.getLoc(), call.getSignature());
+          continue;
+        }
         if (auto length = dyn_cast<host::StringLengthOp>(operation)) {
           emitPush(length.getLoc(), valueSlots.lookup(length.getString()));
           emitPush(length.getLoc(), valueSlots.lookup(length.getResult()));

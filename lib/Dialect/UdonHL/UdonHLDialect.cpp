@@ -1,5 +1,6 @@
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Support/HostLiteral.h"
+#include "VRC/Support/HostStorageType.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "udoncl/array.h"
 #include "udoncl/string.h"
@@ -433,6 +434,38 @@ mlir::LogicalResult vrc::udonhl::Int32ArrayGetOp::verify() {
 mlir::LogicalResult vrc::udonhl::Int32ArraySetOp::verify() {
   return verifyObjectAddressSpace(*this, getArray().getType(),
                                   UDONCL_INT32_ARRAY_ADDRESS_SPACE);
+}
+
+namespace {
+/// Whether a value of `type` can be passed to or returned from an Udon
+/// extern: a scalar, an Udon string or int array object, or a 1-D typed
+/// array. Raw C pointers and compiler handles are not Udon objects.
+bool isExternValueType(mlir::Type type) {
+  if (auto pointer = mlir::dyn_cast<vrc::udonhl::PtrType>(type))
+    return pointer.getAddressSpace() == UDONCL_STRING_ADDRESS_SPACE ||
+           pointer.getAddressSpace() == UDONCL_INT32_ARRAY_ADDRESS_SPACE;
+  if (mlir::isa<vrc::vrc::BufferType, vrc::vrc::EventType,
+                vrc::vrc::DispatchDescType, vrc::udonhl::FrameType>(type))
+    return false;
+  return mlir::succeeded(vrc::hostStorageUdonType(type));
+}
+} // namespace
+
+mlir::LogicalResult vrc::udonhl::ExternCallOp::verify() {
+  if (getSignature().empty() || getSignature().contains('\n') ||
+      getSignature().contains('\r'))
+    return emitOpError("requires a nonempty, single-line extern signature");
+  if (getNumResults() > 1)
+    return emitOpError("has at most one result");
+  for (auto [index, type] : llvm::enumerate(getArgs().getTypes()))
+    if (!isExternValueType(type))
+      return emitOpError() << "operand #" << index << " of type " << type
+                           << " has no Udon storage type";
+  for (mlir::Type type : getResultTypes())
+    if (!isExternValueType(type))
+      return emitOpError() << "result of type " << type
+                           << " has no Udon storage type";
+  return mlir::success();
 }
 
 mlir::LogicalResult vrc::udonhl::CallOp::verify() {
