@@ -276,6 +276,119 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         }
 
         /// <summary>
+        /// A project imported before the Host program asset type: a stock
+        /// Host program and a prefab with the Host on its root. After an
+        /// assembly reload, UdonSharp compiles the binding's U# program only
+        /// after the reload finalizer's first pass, and no further reload
+        /// follows; the finalizer must retry until it can migrate the binding.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator ReloadMigratesALegacyBindingOnceItsProgramIsCompiled()
+        {
+            string programPath = GeneratedRoot + "/Programs/host_program.asset";
+            string prefabPath = GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab";
+            string guid = AssetDatabase.AssetPathToGUID(programPath);
+            Assert.IsFalse(string.IsNullOrEmpty(guid));
+            Type bindingType = null;
+            foreach (Type candidate in TypeCache.GetTypesDerivedFrom<UdonSharpBehaviour>())
+                if (candidate.FullName == GeneratedNamespace + BindingClass)
+                    bindingType = candidate;
+            Assert.NotNull(bindingType);
+            UdonSharpProgramAsset wrapperProgram =
+                UdonSharpEditor.UdonSharpEditorUtility.GetUdonSharpProgramAsset(bindingType);
+            Assert.NotNull(wrapperProgram);
+            UdonSharpProgramVersion compiledVersion = wrapperProgram.CompiledVersion;
+            Assert.AreEqual(UdonSharpProgramVersion.CurrentVersion, compiledVersion);
+            try
+            {
+                MakeLegacyBinding(programPath, prefabPath);
+                // Right after the reload, the binding's U# program is not
+                // compiled yet.
+                wrapperProgram.CompiledVersion = UdonSharpProgramVersion.Unknown;
+                // What [InitializeOnLoad] runs after an assembly reload.
+                GeneratedBindingFinalizer.Schedule();
+                for (int frame = 0; frame < 10; ++frame)
+                    yield return null;
+                Assert.IsTrue(
+                    UdonclHostProgramAsset.IsStockProgram(
+                        AssetDatabase.LoadMainAssetAtPath(programPath)
+                    ),
+                    "The finalizer migrated a binding whose U# program was not compiled."
+                );
+
+                // UdonSharp finishes compiling; no reload follows.
+                wrapperProgram.CompiledVersion = compiledVersion;
+                double deadline = EditorApplication.timeSinceStartup + 30.0;
+                while (
+                    EditorApplication.timeSinceStartup < deadline
+                    && !(AssetDatabase.LoadMainAssetAtPath(programPath) is UdonclHostProgramAsset)
+                )
+                    yield return null;
+
+                UnityEngine.Object migrated = AssetDatabase.LoadMainAssetAtPath(programPath);
+                Assert.IsInstanceOf<UdonclHostProgramAsset>(
+                    migrated,
+                    "The finalizer did not retry the binding after its U# program was compiled."
+                );
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(programPath));
+                AssertHostOnChild(AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath), migrated);
+            }
+            finally
+            {
+                wrapperProgram.CompiledVersion = compiledVersion;
+                // Leave the binding migrated for the other tests.
+                GeneratedBindingFinalizer.FinalizeAvailableBindings();
+            }
+        }
+
+        /// <summary>
+        /// Turns the imported binding back into an earlier import's: a stock
+        /// SDK Host program and the Host behaviour on the prefab root.
+        /// </summary>
+        private static void MakeLegacyBinding(string programPath, string prefabPath)
+        {
+            UdonAssemblyProgramAsset template =
+                ScriptableObject.CreateInstance<UdonAssemblyProgramAsset>();
+            MonoScript stockScript = MonoScript.FromScriptableObject(template);
+            UnityEngine.Object.DestroyImmediate(template);
+            Assert.NotNull(stockScript);
+            SerializedObject serialized = new SerializedObject(
+                AssetDatabase.LoadMainAssetAtPath(programPath)
+            );
+            serialized.FindProperty("m_Script").objectReferenceValue = stockScript;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            UnityEngine.Object stock = AssetDatabase.LoadMainAssetAtPath(programPath);
+            EditorUtility.SetDirty(stock);
+            AssetDatabase.SaveAssetIfDirty(stock);
+            AssetDatabase.ImportAsset(
+                programPath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate
+            );
+            stock = AssetDatabase.LoadMainAssetAtPath(programPath);
+            Assert.IsTrue(UdonclHostProgramAsset.IsStockProgram(stock));
+
+            GameObject contents = PrefabUtility.LoadPrefabContents(prefabPath);
+            try
+            {
+                Transform host = contents.transform.Find(GeneratedBindingFinalizer.HostObjectName);
+                if (host != null)
+                    UnityEngine.Object.DestroyImmediate(host.gameObject);
+                SerializedObject rootHost = new SerializedObject(
+                    contents.AddComponent(typeof(UdonBehaviour))
+                );
+                rootHost.FindProperty("programSource").objectReferenceValue = stock;
+                rootHost.ApplyModifiedPropertiesWithoutUndo();
+                PrefabUtility.SaveAsPrefabAsset(contents, prefabPath);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+            GameObject legacy = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+            Assert.IsNull(legacy.transform.Find(GeneratedBindingFinalizer.HostObjectName));
+        }
+
+        /// <summary>
         /// Requires that a binding prefab holds its Host program on its
         /// child GameObject and no other Host behaviour on its root.
         /// </summary>

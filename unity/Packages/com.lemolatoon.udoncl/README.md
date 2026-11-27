@@ -87,7 +87,10 @@ and the importer installs it under `Bindings/`; an artifact with exports but
 no `binding_source` is rejected with a request to rebuild it with the current
 `udonclc`. After Unity compiles that source, an
 Editor reload finalizer creates `Prefabs/Udoncl<ProgramName>Binding.prefab`.
-The prefab root contains the generated U# proxy and its UdonSharp backing
+UdonSharp compiles the binding's U# program while the Editor runs after the
+reload, so the finalizer retries a binding that is not compiled yet once a
+second, and warns with the reason if it still cannot finish it after 120
+passes. The prefab root contains the generated U# proxy and its UdonSharp backing
 behaviour; the raw C-library `UdonBehaviour` is on the root's child
 GameObject `Host`, so selecting the binding root does not draw the inspector
 of the Host's large program source. The wrapper's serialized `program` field

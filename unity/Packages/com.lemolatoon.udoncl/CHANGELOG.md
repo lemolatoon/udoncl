@@ -54,6 +54,10 @@ All notable changes to this package are recorded here.
   GameObject `Host` instead of its root, so selecting the root no longer
   draws the Host program source inspector. The binding's `program` field
   still references that behaviour.
+- The reload finalizer retries a binding whose U# programs UdonSharp has
+  not compiled yet, once a second for up to 120 passes, and then warns
+  with the reason for each binding it could not finish. It used to skip such
+  a binding until the next assembly reload.
 - The TinyLlama Chat Package Sample uses the minimal TinyLlama chat example
   (`examples/tinyllama-chat`, binding `UdonclTinyllamaChatBinding`): `OnEnable`
   starts `Initialize`, `Interact` sends a message (`BeginMessage`,

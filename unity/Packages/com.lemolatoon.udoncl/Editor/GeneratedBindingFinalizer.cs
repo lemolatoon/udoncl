@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UdonSharp;
@@ -23,15 +24,36 @@ namespace Lemolatoon.Udoncl.Editor
         /// Host program's UdonBehaviour.
         /// </summary>
         public const string HostObjectName = "Host";
+
+        /// <summary>
+        /// Passes the reload finalizer makes over bindings that are not ready
+        /// (their U# programs are not compiled yet) before it gives up.
+        /// </summary>
+        internal const int MaximumPasses = 120;
+
+        /// <summary>Seconds between two passes over bindings that are not ready.</summary>
+        internal const double RetrySeconds = 1.0;
+
         private static bool _scheduled;
+        private static bool _waitingForRetry;
+        private static int _passes;
+        private static double _retryTime;
 
         static GeneratedBindingFinalizer()
         {
             Schedule();
         }
 
+        /// <summary>
+        /// Finalizes the generated bindings once the Editor is idle, as an
+        /// assembly reload and an import do. A binding that is not ready yet
+        /// is finalized by a later pass: after a reload UdonSharp compiles its
+        /// programs while the Editor runs, and no further reload follows.
+        /// </summary>
         internal static void Schedule()
         {
+            // A new request gets every pass, also while earlier ones wait.
+            _passes = 0;
             if (_scheduled)
                 return;
             _scheduled = true;
@@ -39,6 +61,15 @@ namespace Lemolatoon.Udoncl.Editor
         }
 
         public static int FinalizeAvailableBindings()
+        {
+            return FinalizeAvailableBindings(null);
+        }
+
+        /// <summary>
+        /// Finalizes every generated binding that is ready and adds one
+        /// line to <paramref name="pending"/> for each binding that is not.
+        /// </summary>
+        internal static int FinalizeAvailableBindings(List<string> pending)
         {
             if (!Directory.Exists(GeneratedRoot))
                 return 0;
@@ -73,8 +104,12 @@ namespace Lemolatoon.Udoncl.Editor
                 Type wrapperType = TypeCache
                     .GetTypesDerivedFrom<UdonSharpBehaviour>()
                     .SingleOrDefault(type => type.FullName == namespaceName + "." + className);
+                string programName = manifest.program.name;
                 if (wrapperType == null)
+                {
+                    pending?.Add(programName + ": the binding " + className + " is not compiled");
                     continue;
+                }
 
                 PackagedExampleUsage usage = PackagedExampleUsageGenerator.ForProgram(
                     manifest.program.name
@@ -91,7 +126,12 @@ namespace Lemolatoon.Udoncl.Editor
                                 type.FullName == GeneratedNamespace + "." + usage.ClassName
                             );
                 if (expectsExample && exampleType == null)
+                {
+                    pending?.Add(
+                        programName + ": the example " + usage.ClassName + " is not compiled"
+                    );
                     continue;
+                }
                 if (exampleType != null)
                 {
                     UdonSharpProgramAsset exampleProgram =
@@ -101,7 +141,15 @@ namespace Lemolatoon.Udoncl.Editor
                         || exampleProgram.SerializedProgramAsset == null
                         || exampleProgram.CompiledVersion != UdonSharpProgramVersion.CurrentVersion
                     )
+                    {
+                        pending?.Add(
+                            programName
+                                + ": the U# program of "
+                                + usage.ClassName
+                                + " is not compiled"
+                        );
                         continue;
+                    }
                 }
                 UdonSharpProgramAsset wrapperProgram =
                     UdonSharpEditorUtility.GetUdonSharpProgramAsset(wrapperType);
@@ -110,7 +158,12 @@ namespace Lemolatoon.Udoncl.Editor
                     || wrapperProgram.SerializedProgramAsset == null
                     || wrapperProgram.CompiledVersion != UdonSharpProgramVersion.CurrentVersion
                 )
+                {
+                    pending?.Add(
+                        programName + ": the U# program of " + className + " is not compiled"
+                    );
                     continue;
+                }
 
                 string programPath =
                     programRoot.Replace('\\', '/') + "/Programs/host_program.asset";
@@ -179,13 +232,56 @@ namespace Lemolatoon.Udoncl.Editor
 
         private static void RunScheduled()
         {
-            _scheduled = false;
             if (EditorApplication.isCompiling || EditorApplication.isUpdating)
             {
-                Schedule();
+                EditorApplication.delayCall += RunScheduled;
                 return;
             }
-            FinalizeAvailableBindings();
+            List<string> pending = new List<string>();
+            try
+            {
+                FinalizeAvailableBindings(pending);
+            }
+            catch
+            {
+                _scheduled = false;
+                throw;
+            }
+            if (pending.Count == 0)
+            {
+                _scheduled = false;
+                return;
+            }
+            if (++_passes >= MaximumPasses)
+            {
+                _scheduled = false;
+                Debug.LogWarning(
+                    "UdonCL could not finish "
+                        + pending.Count
+                        + " generated binding prefab(s) after "
+                        + _passes
+                        + " passes; import the artifact again, or reopen the project, "
+                        + "once UdonSharp has compiled it:\n"
+                        + string.Join("\n", pending)
+                );
+                return;
+            }
+            // UdonSharp compiles while the Editor runs: try again shortly.
+            _retryTime = EditorApplication.timeSinceStartup + RetrySeconds;
+            if (!_waitingForRetry)
+            {
+                _waitingForRetry = true;
+                EditorApplication.update += WaitForRetry;
+            }
+        }
+
+        private static void WaitForRetry()
+        {
+            if (EditorApplication.timeSinceStartup < _retryTime)
+                return;
+            EditorApplication.update -= WaitForRetry;
+            _waitingForRetry = false;
+            RunScheduled();
         }
 
         private static void CreateBindingPrefab(
