@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using NUnit.Framework;
 using UdonSharp;
 using UnityEditor;
@@ -125,6 +126,290 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                     imported[index],
                     table.GetArrayElementAtIndex(index).objectReferenceValue
                 );
+        }
+
+        [Test]
+        public void GeneratedPrefabKeepsTheHostProgramOnItsChild()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            UdonAssemblyProgramAsset hostProgram = Load<UdonAssemblyProgramAsset>(
+                "Programs/host_program.asset"
+            );
+            UdonBehaviour host = AssertHostOnChild(prefab, hostProgram);
+
+            UdonSharpBehaviour proxy = null;
+            foreach (UdonSharpBehaviour candidate in prefab.GetComponents<UdonSharpBehaviour>())
+                if (candidate.GetType().FullName == GeneratedNamespace + BindingClass)
+                    proxy = candidate;
+            Assert.NotNull(proxy);
+            Assert.AreSame(
+                host,
+                new SerializedObject(proxy).FindProperty("program").objectReferenceValue,
+                "The binding proxy lost its reference to the Host program."
+            );
+            UdonBehaviour backing = UdonclArtifactImporter.FindUdonSharpBacking(
+                prefab,
+                GeneratedNamespace + BindingClass
+            );
+            Assert.NotNull(backing);
+            Assert.IsTrue(
+                backing.publicVariables.TryGetVariableValue("program", out UdonBehaviour bound)
+            );
+            Assert.AreSame(
+                host,
+                bound,
+                "The binding backing lost its reference to the Host program."
+            );
+        }
+
+        [Test]
+        public void GeneratedBindingExposesThePublicBufferTextures()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            UdonSharpBehaviour proxy = null;
+            foreach (UdonSharpBehaviour candidate in prefab.GetComponents<UdonSharpBehaviour>())
+                if (candidate.GetType().FullName == GeneratedNamespace + BindingClass)
+                    proxy = candidate;
+            Assert.NotNull(proxy);
+            SerializedProperty textures = new SerializedObject(proxy).FindProperty("deviceBuffers");
+            Assert.NotNull(textures);
+            Type type = proxy.GetType();
+            // The public buffers image (1x1x28x28 floats) and logits (10).
+            foreach (
+                (string suffix, int index, int elements) in new[]
+                {
+                    ("Image", 0, 784),
+                    ("Logits", 1, 10),
+                }
+            )
+            {
+                MethodInfo accessor = type.GetMethod(
+                    "Get" + suffix + "Texture",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    Type.EmptyTypes,
+                    null
+                );
+                Assert.NotNull(accessor, "Get" + suffix + "Texture is missing.");
+                Assert.AreEqual(typeof(RenderTexture), accessor.ReturnType);
+                ValidatedDeviceBuffer descriptor = artifact.DeviceBuffers[index];
+                // The accessor returns the buffer's RenderTexture asset, the
+                // deviceBuffers entry of the binding. (The proxy field and the
+                // serialized property can hold distinct managed wrappers.)
+                string texturePath =
+                    GeneratedRoot
+                    + "/RenderTextures/"
+                    + UdonclArtifactImporter.DeviceBufferFileName(descriptor.Id, descriptor.Name);
+                Assert.AreEqual(
+                    texturePath,
+                    AssetDatabase.GetAssetPath(
+                        textures.GetArrayElementAtIndex(index).objectReferenceValue
+                    )
+                );
+                RenderTexture returned = accessor.Invoke(proxy, null) as RenderTexture;
+                Assert.NotNull(returned, "Get" + suffix + "Texture returned no texture.");
+                Assert.AreEqual(texturePath, AssetDatabase.GetAssetPath(returned));
+                Assert.AreEqual(elements, Constant(type, suffix + "ElementCount"));
+                Assert.AreEqual(descriptor.Width, Constant(type, suffix + "TextureWidth"));
+                Assert.AreEqual(descriptor.Height, Constant(type, suffix + "TextureHeight"));
+            }
+            Assert.NotNull(
+                type.GetMethod(
+                    "EnsureDeviceBuffersCreated",
+                    BindingFlags.Public | BindingFlags.Instance
+                ),
+                "EnsureDeviceBuffersCreated is not public."
+            );
+        }
+
+        [Test]
+        public void GeneratedBindingHasItsEditorOnlyInspector()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            UdonSharpBehaviour proxy = null;
+            foreach (UdonSharpBehaviour candidate in prefab.GetComponents<UdonSharpBehaviour>())
+                if (candidate.GetType().FullName == GeneratedNamespace + BindingClass)
+                    proxy = candidate;
+            Assert.NotNull(proxy);
+            // binding.cs compiles its Inspector into the Editor's
+            // Assembly-CSharp; UdonSharp skips it.
+            Type inspector = proxy
+                .GetType()
+                .Assembly.GetType(GeneratedNamespace + BindingClass + "Editor");
+            Assert.NotNull(inspector, "binding.cs has no Inspector.");
+            Assert.IsTrue(typeof(UnityEditor.Editor).IsAssignableFrom(inspector));
+            // UdonSharp draws a behaviour through its own override editor,
+            // which creates the behaviour's custom Inspector as its user
+            // editor.
+            UnityEditor.Editor editor = UnityEditor.Editor.CreateEditor(proxy);
+            try
+            {
+                Assert.NotNull(editor);
+                FieldInfo userEditor = editor
+                    .GetType()
+                    .GetField("_userEditor", BindingFlags.NonPublic | BindingFlags.Instance);
+                object drawn = userEditor == null ? editor : userEditor.GetValue(editor);
+                Assert.NotNull(drawn, "UdonSharp created no user editor.");
+                Assert.AreEqual(inspector, drawn.GetType());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(editor);
+            }
+        }
+
+        private static int Constant(Type type, string name)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Public | BindingFlags.Static);
+            Assert.NotNull(field, name + " is missing.");
+            Assert.IsTrue(field.IsLiteral, name + " is not a constant.");
+            return (int)field.GetRawConstantValue();
+        }
+
+        /// <summary>
+        /// A project imported before the Host program asset type: a stock
+        /// Host program and a prefab with the Host on its root. After an
+        /// assembly reload, UdonSharp compiles the binding's U# program only
+        /// after the reload finalizer's first pass, and no further reload
+        /// follows; the finalizer must retry until it can migrate the binding.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator ReloadMigratesALegacyBindingOnceItsProgramIsCompiled()
+        {
+            string programPath = GeneratedRoot + "/Programs/host_program.asset";
+            string prefabPath = GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab";
+            string guid = AssetDatabase.AssetPathToGUID(programPath);
+            Assert.IsFalse(string.IsNullOrEmpty(guid));
+            Type bindingType = null;
+            foreach (Type candidate in TypeCache.GetTypesDerivedFrom<UdonSharpBehaviour>())
+                if (candidate.FullName == GeneratedNamespace + BindingClass)
+                    bindingType = candidate;
+            Assert.NotNull(bindingType);
+            UdonSharpProgramAsset wrapperProgram =
+                UdonSharpEditor.UdonSharpEditorUtility.GetUdonSharpProgramAsset(bindingType);
+            Assert.NotNull(wrapperProgram);
+            UdonSharpProgramVersion compiledVersion = wrapperProgram.CompiledVersion;
+            Assert.AreEqual(UdonSharpProgramVersion.CurrentVersion, compiledVersion);
+            try
+            {
+                MakeLegacyBinding(programPath, prefabPath);
+                // Right after the reload, the binding's U# program is not
+                // compiled yet.
+                wrapperProgram.CompiledVersion = UdonSharpProgramVersion.Unknown;
+                // What [InitializeOnLoad] runs after an assembly reload.
+                GeneratedBindingFinalizer.Schedule();
+                for (int frame = 0; frame < 10; ++frame)
+                    yield return null;
+                Assert.IsTrue(
+                    UdonclHostProgramAsset.IsStockProgram(
+                        AssetDatabase.LoadMainAssetAtPath(programPath)
+                    ),
+                    "The finalizer migrated a binding whose U# program was not compiled."
+                );
+
+                // UdonSharp finishes compiling; no reload follows.
+                wrapperProgram.CompiledVersion = compiledVersion;
+                double deadline = EditorApplication.timeSinceStartup + 30.0;
+                while (
+                    EditorApplication.timeSinceStartup < deadline
+                    && !(AssetDatabase.LoadMainAssetAtPath(programPath) is UdonclHostProgramAsset)
+                )
+                    yield return null;
+
+                UnityEngine.Object migrated = AssetDatabase.LoadMainAssetAtPath(programPath);
+                Assert.IsInstanceOf<UdonclHostProgramAsset>(
+                    migrated,
+                    "The finalizer did not retry the binding after its U# program was compiled."
+                );
+                Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(programPath));
+                AssertHostOnChild(AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath), migrated);
+            }
+            finally
+            {
+                wrapperProgram.CompiledVersion = compiledVersion;
+                // Leave the binding migrated for the other tests.
+                GeneratedBindingFinalizer.FinalizeAvailableBindings();
+            }
+        }
+
+        /// <summary>
+        /// Turns the imported binding back into an earlier import's: a stock
+        /// SDK Host program and the Host behaviour on the prefab root.
+        /// </summary>
+        private static void MakeLegacyBinding(string programPath, string prefabPath)
+        {
+            UdonAssemblyProgramAsset template =
+                ScriptableObject.CreateInstance<UdonAssemblyProgramAsset>();
+            MonoScript stockScript = MonoScript.FromScriptableObject(template);
+            UnityEngine.Object.DestroyImmediate(template);
+            Assert.NotNull(stockScript);
+            SerializedObject serialized = new SerializedObject(
+                AssetDatabase.LoadMainAssetAtPath(programPath)
+            );
+            serialized.FindProperty("m_Script").objectReferenceValue = stockScript;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            UnityEngine.Object stock = AssetDatabase.LoadMainAssetAtPath(programPath);
+            EditorUtility.SetDirty(stock);
+            AssetDatabase.SaveAssetIfDirty(stock);
+            AssetDatabase.ImportAsset(
+                programPath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate
+            );
+            stock = AssetDatabase.LoadMainAssetAtPath(programPath);
+            Assert.IsTrue(UdonclHostProgramAsset.IsStockProgram(stock));
+
+            GameObject contents = PrefabUtility.LoadPrefabContents(prefabPath);
+            try
+            {
+                Transform host = contents.transform.Find(GeneratedBindingFinalizer.HostObjectName);
+                if (host != null)
+                    UnityEngine.Object.DestroyImmediate(host.gameObject);
+                SerializedObject rootHost = new SerializedObject(
+                    contents.AddComponent(typeof(UdonBehaviour))
+                );
+                rootHost.FindProperty("programSource").objectReferenceValue = stock;
+                rootHost.ApplyModifiedPropertiesWithoutUndo();
+                PrefabUtility.SaveAsPrefabAsset(contents, prefabPath);
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contents);
+            }
+            GameObject legacy = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+            Assert.IsNull(legacy.transform.Find(GeneratedBindingFinalizer.HostObjectName));
+        }
+
+        /// <summary>
+        /// Requires that a binding prefab holds its Host program on its
+        /// child GameObject and no other Host behaviour on its root.
+        /// </summary>
+        internal static UdonBehaviour AssertHostOnChild(
+            GameObject prefab,
+            UnityEngine.Object hostProgram
+        )
+        {
+            Assert.NotNull(hostProgram);
+            foreach (UdonBehaviour behaviour in prefab.GetComponents<UdonBehaviour>())
+                Assert.AreNotSame(
+                    hostProgram,
+                    behaviour.programSource,
+                    "The Host program is still on the binding root."
+                );
+            Transform child = prefab.transform.Find(GeneratedBindingFinalizer.HostObjectName);
+            Assert.NotNull(child, "The binding prefab has no Host child.");
+            UdonBehaviour[] behaviours = child.GetComponents<UdonBehaviour>();
+            Assert.AreEqual(1, behaviours.Length);
+            Assert.AreSame(hostProgram, behaviours[0].programSource);
+            return behaviours[0];
         }
 
         [Test]

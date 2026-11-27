@@ -87,9 +87,47 @@ and the importer installs it under `Bindings/`; an artifact with exports but
 no `binding_source` is rejected with a request to rebuild it with the current
 `udonclc`. After Unity compiles that source, an
 Editor reload finalizer creates `Prefabs/Udoncl<ProgramName>Binding.prefab`.
-The prefab contains the raw C-library `UdonBehaviour`, the generated U# proxy,
-and its UdonSharp backing behaviour; the wrapper's serialized `program` field
-is wired to the raw program automatically.
+UdonSharp compiles the binding's U# program while the Editor runs after the
+reload, so the finalizer retries a binding that is not compiled yet once a
+second, and warns with the reason if it still cannot finish it after 120
+passes. The prefab root contains the generated U# proxy and its UdonSharp backing
+behaviour; the raw C-library `UdonBehaviour` is on the root's child
+GameObject `Host`, so selecting the binding root does not draw the inspector
+of the Host's large program source. The wrapper's serialized `program` field
+is wired to that Host behaviour automatically.
+
+`binding.cs` also carries an editor-only Inspector of the binding, in an
+`#if !COMPILER_UDONSHARP && UNITY_EDITOR` block as in UdonSharp's
+CustomInspector sample, so neither UdonSharp nor a player build compiles it.
+It shows a compact Host summary (the Host behaviour and program source, the
+number of synchronous and asynchronous exports and of Device buffers, and the
+compressed program size), a table of the public Device buffers (name, element
+type, element count, access, texel format and a field that pings the
+buffer's `RenderTexture`), and a **Select Host program** button that selects
+the `Host` child. It does not draw the binding's serialized arrays, which
+hold every static tensor and Device buffer.
+
+The Host program asset, `Programs/host_program.asset`, is an
+`UdonclHostProgramAsset`, a subclass of the SDK `UdonAssemblyProgramAsset`.
+A Host program has hundreds of thousands of instructions, so its Inspector
+shows a summary (instructions, heap symbols, exported symbols, entry points
+and the size of the Udon Assembly) instead of the SDK's editable source and
+disassembly, which the SDK rebuilds on every Inspector event. The source,
+the disassembly and the public variables appear only on request (**Show
+source** or **Copy assembly**, **Show disassembly** or **Copy disassembly**,
+the **Public variables** foldout), each computed once and shown one page of
+lines at a time. The source is read-only; import the artifact again to change
+it. Refreshing the program, for example with **VRChat SDK → Utilities →
+Re-compile All Program Sources**, assembles it with the package's heap-sized
+assembler instead of the SDK's 512-slot one.
+
+Earlier imports created the Host program as a stock SDK
+`UdonAssemblyProgramAsset`. The reload finalizer and the next import convert
+such an asset in place by changing its script reference, so it keeps its
+GUID, source and serialized program, and every prefab or scene reference to
+it stays valid. If Unity cannot convert it, the finalizer keeps it and the
+next import replaces it, together with its serialized program, by a new
+asset. An import still refuses any other kind of asset at that path.
 
 Synchronous scalar and one-dimensional primitive-array wrappers return an OpenCL-style integer status and expose
 named `Status*` constants on the generated class. They use the pinned UdonSharp
@@ -106,10 +144,45 @@ wrapper-side copy, preserving the shared Udon array object required by Host
 buffer transfers. A library with async exports but no Device buffer gets no
 binding from `udonclc`, so its artifact is rejected at import.
 
+### Public buffer textures
+
+Each public Device buffer also has a texture accessor, `Get<Name>Texture()`,
+which returns the buffer's `RenderTexture` for a shader or another behaviour
+that reads the buffer in place, and the constants `<Name>ElementCount`,
+`<Name>TextureWidth` and `<Name>TextureHeight`. A buffer `positions` of 4096
+`float` elements, for example, gets the members below; the texture's shape
+and format come from the artifact manifest.
+
+```csharp
+public const int PositionsElementCount = 4096;
+public const int PositionsTextureWidth = 4096;
+public const int PositionsTextureHeight = 1;
+public RenderTexture GetPositionsTexture();
+```
+
+The texture is not a plain image:
+
+- Its texels are word-packed. An `rgba8_unorm` texel holds one 32-bit word,
+  its bytes in r, g, b and a (low byte first); an `rgba32_float` texel holds
+  four words, their bits in r, g, b and a. Words run row-major from texel 0,
+  and an `int64` element is two words, low word first. A shader decodes the
+  words (for example `asfloat` of the reassembled bits) instead of using the
+  sampled colour.
+- Its contents are valid only while no command is in flight: wait until no
+  async export (`Get<Export>Status()`) or readback (`GetLastReadbackStatus()`)
+  of the binding reports `StatusBusy`.
+- The binding creates its textures with the first transfer or export; call
+  `EnsureDeviceBuffersCreated()`, which is public when the library has public
+  buffers, before reading or sampling a texture.
+- Writing the texture from outside the binding (a Blit or a camera) races
+  with the Host, which reads and writes the buffer without knowing about
+  that write. Write public buffers through `TryWrite<Name>` instead.
+
 ## Udon Assembly and prefab
 
-The package preserves the emitted `.uasm` text under `Sources`, then creates a
-public SDK `UdonAssemblyProgramAsset` outside Unity's scripted-import callback.
+The package preserves the emitted `.uasm` text under `Sources`, then creates an
+`UdonclHostProgramAsset` (a subclass of the public SDK
+`UdonAssemblyProgramAsset`) outside Unity's scripted-import callback.
 It calls `RefreshProgram`, checks `AssemblyError`, retrieves the serialized
 program, then binds it to a generated `LennardJonesDemo.prefab` through the
 public `UdonBehaviour` and variable-table APIs. Keeping assembly outside the
