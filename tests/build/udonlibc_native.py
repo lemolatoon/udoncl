@@ -1,0 +1,77 @@
+"""Compile the UdonLibC Picolibc sources natively and run behavior tests.
+
+No Udon VM or Host IR interpreter runs general Host C, so the behavior of the
+library code is checked natively: the same vendored sources, headers and
+configuration (picolibc.h, the UdonLibC compile definitions) as the Host
+link library, compiled for the host machine by the pinned Clang without
+system headers. tests/runtime/udonlibc_rename.h renames every library
+symbol to udonlibc_<name>, so the native C library that the test driver uses
+is not replaced.
+"""
+
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def run(command):
+    subprocess.run([str(item) for item in command], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--clang', required=True)
+    parser.add_argument('--root', required=True, type=Path)
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--source', action='append', default=[],
+                        help='Picolibc source relative to third_party/picolibc')
+    parser.add_argument('--include', action='append', default=[],
+                        help='public include directory relative to the root')
+    parser.add_argument('--private-include', action='append', default=[],
+                        help='Picolibc include directory relative to '
+                             'third_party/picolibc')
+    parser.add_argument('--definition', action='append', default=[])
+    args = parser.parse_args()
+    root = args.root.resolve()
+    picolibc = root / 'third_party/picolibc'
+    output = args.output.resolve()
+    if output.exists():
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+
+    runtime = ['-fms-runtime-lib=dll'] if sys.platform == 'win32' else []
+    extension = '.obj' if sys.platform == 'win32' else '.o'
+    library_flags = [
+        *runtime, '-std=c11', '-O1', '-ffp-contract=off', '-nostdlibinc',
+        '-ffreestanding', '-fno-builtin', '-Werror=implicit-function-declaration',
+        *(f'-D{definition}' for definition in args.definition),
+        '-include', root / 'tests/runtime/udonlibc_rename.h',
+        *(f'-I{root / include}' for include in args.include),
+    ]
+    objects = []
+    for index, source in enumerate(args.source):
+        objects.append(output / f'{index}-{Path(source).stem}{extension}')
+        run([args.clang, *library_flags,
+             *(f'-I{picolibc / include}' for include in args.private_include),
+             '-c', picolibc / source, '-o', objects[-1]])
+    tests = output / f'udonlibc_string{extension}'
+    run([args.clang, *library_flags, '-c',
+         root / 'tests/runtime/udonlibc_string.c', '-o', tests])
+    main_object = output / f'udonlibc_main{extension}'
+    run([args.clang, *runtime, '-std=c11', '-c',
+         root / 'tests/runtime/udonlibc_main.c', '-o', main_object])
+    executable = output / ('udonlibc-native' +
+                           ('.exe' if sys.platform == 'win32' else ''))
+    run([args.clang, *runtime, main_object, tests, *objects, '-o',
+         executable])
+    result = subprocess.run([str(executable)], text=True, capture_output=True)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    assert result.returncode == 0, result.returncode
+    assert 'udonlibc_string=passed' in result.stdout, result.stdout
+
+
+if __name__ == '__main__':
+    main()

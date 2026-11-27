@@ -31,7 +31,9 @@
   (3-clause and 2-clause, including University of California and NetBSD
   Foundation notices) and permissive Newlib notices (Cygnus Support, Red Hat,
   Arm and others). `COPYING.picolibc` lists every file's copyright and
-  license; retain these notices when redistributing builds.
+  license; retain these notices when redistributing builds. The UdonCL
+  install puts it into `share/licenses/UdonCL/Picolibc.COPYING` next to the
+  UdonLibC headers and link library built from these files.
 - Unity, VRChat Worlds SDK and UdonSharp are not vendored here.
   SDK/package versions and their license terms must be recorded when P0 imports
   actual dependencies. No verified SDK version is currently asserted.

@@ -1156,6 +1156,45 @@ add_test(NAME host-link-libraries
     --llvm-link "${VRC_TEST_LLVM_LINK}"
 )
 set_tests_properties(host-link-libraries PROPERTIES TIMEOUT 300)
+# UdonLibC: the behavior of its Picolibc code, compiled natively with the
+# UdonLibC configuration, and a Unity library that links it through the
+# installed package.
+include("${PROJECT_SOURCE_DIR}/libraries/udonlibc/UdonLibCSources.cmake")
+set(udonlibc_native_arguments)
+foreach(source IN LISTS UDONLIBC_PICOLIBC_SOURCES)
+  list(APPEND udonlibc_native_arguments --source "${source}")
+endforeach()
+foreach(include IN LISTS UDONLIBC_INCLUDE_DIRECTORIES)
+  list(APPEND udonlibc_native_arguments --include "${include}")
+endforeach()
+foreach(include IN LISTS UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES)
+  list(APPEND udonlibc_native_arguments --private-include "${include}")
+endforeach()
+foreach(definition IN LISTS UDONLIBC_COMPILE_DEFINITIONS)
+  list(APPEND udonlibc_native_arguments --definition "${definition}")
+endforeach()
+add_test(NAME udonlibc-native
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_native.py"
+    --clang "${VRC_TEST_CLANG}"
+    --root "${PROJECT_SOURCE_DIR}"
+    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-native"
+    ${udonlibc_native_arguments}
+)
+set_tests_properties(udonlibc-native PROPERTIES TIMEOUT 120)
+add_test(NAME udonlibc-cmake-package
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_package.py"
+    --root "${PROJECT_SOURCE_DIR}"
+    --project-build "${PROJECT_BINARY_DIR}"
+    --output "${PROJECT_BINARY_DIR}/tests/ulc"
+    --cmake "${CMAKE_COMMAND}"
+    --generator "${CMAKE_GENERATOR}"
+    --make-program "${CMAKE_MAKE_PROGRAM}"
+    --clang "${VRC_TEST_CLANG}"
+    --llvm-link "${VRC_TEST_LLVM_LINK}"
+)
+set_tests_properties(udonlibc-cmake-package PROPERTIES TIMEOUT 300)
 add_test(NAME cmake-package-consumer
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_package.py"
     --source "${PROJECT_SOURCE_DIR}/examples/hello-kernel"

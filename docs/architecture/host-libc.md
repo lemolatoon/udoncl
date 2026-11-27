@@ -27,13 +27,72 @@ operation.
   --host-llvm <lib.bc> -o <lib.mlirbc>` produces it from the linked LLVM IR
   of the library: the calling-convention normalization, `importLLVM` and the
   libcall intrinsic rewrite the C Host gets, then MLIR bytecode (text for a
-  `.mlir` output). A link library must not use UdonCL annotations. `udoncl_add_unity_library` adds
-  the flag when a target links `UdonLibC::libc`: a Host library target names
+  `.mlir` output). A link library must not use UdonCL annotations.
+  `udoncl_add_unity_library` adds the flag when a target links
+  `UdonLibC::libc`: a Host library target names
   its link libraries (absolute `.mlir`/`.mlirbc` paths) in the target
   property `UDONCL_HOST_LINK_LIBRARIES`, collected transitively through
   `UDONCL_HOST_LIBRARIES` like the Host sources. A target may provide only
   link libraries. The files are build dependencies of the Unity library and
   of its Host buffer plan; `udoncl_add_artifact` rejects them.
+
+## UdonLibC package
+
+- `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
+  the Picolibc sources, the public include directories
+  (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
+  Picolibc's `libc/include`), the private Picolibc include directories
+  (`libc/locale`) and the compile definitions (`__IEEE_LITTLE_ENDIAN`:
+  `machine/ieeefp.h` needs the float byte order before it includes
+  `picolibc.h`, and the SPIR target does not predefine
+  `__FLOAT_WORD_ORDER__`).
+- `picolibc.h` replaces the header Picolibc generates from `picolibc.h.in`:
+  one Udon thread (`__GLOBAL_ERRNO`, `__SINGLE_THREAD`, no TLS), the C locale
+  only (`_PICOLIBC_CTYPE_SMALL`, no `__MB_CAPABLE`), byte loops over
+  word-at-a-time string code (`__PREFER_SIZE_OVER_SPEED`), tinystdio and
+  nano-malloc. It documents every option that stays off.
+- `libraries/udonlibc/CMakeLists.txt` builds the link library when UdonCL is
+  built (target `udonlibc`, part of `all`): each source is compiled with the
+  Host flags of `udoncl_add_host_library` plus `-ffreestanding -fno-builtin`
+  (Clang must not turn the loops of `memcpy` and `memset` into calls of
+  themselves), linked with `llvm-link` and imported with `udonclc
+  --emit-host-link-library` into `udonlibc.mlirbc`. Building it once with
+  the compiler keeps the installed consumers free of Picolibc builds; they
+  need only udonclc to link it.
+- The `UdonCLCompiler` install component puts the link library, the headers
+  (`share/udonlibc/include`, apart from the UdonCL headers every Host sees),
+  `UdonLibCSources.cmake` and `lib/cmake/UdonLibC/UdonLibCConfig.cmake` into
+  the prefix, and Picolibc's `COPYING.picolibc` into
+  `share/licenses/UdonCL/Picolibc.COPYING`. From a source tree the
+  configuration uses `build/udoncl/libraries/udonlibc/udonlibc.mlirbc`;
+  `UDONLIBC_LINK_LIBRARY` overrides the path.
+- `UdonLibC::libc` is a Host library without sources that carries the
+  include directories, the compile definitions and the link library
+  (`UDONCL_HOST_LINK_LIBRARIES`). The include directories and definitions
+  reach the sources of the same `HOST_LIBRARIES` entry of
+  `udoncl_add_unity_library`, so a Host names it next to its sources in an
+  aggregate Host library:
+
+  ```cmake
+  find_package(UdonLibC 0.1 CONFIG REQUIRED)
+  udoncl_add_host_library(app_sources host.c)
+  add_library(app INTERFACE)
+  set_property(TARGET app PROPERTY UDONCL_HOST_LIBRARIES
+               app_sources UdonLibC::libc)
+  udoncl_add_unity_library(app_unity HOST_LIBRARIES app)
+  ```
+
+  A Host library that does not name it does not see the UdonLibC headers.
+- The headers follow the C standard: `-std=c11` hides POSIX functions such
+  as `strnlen` and `strtok_r` unless the Host defines `_POSIX_C_SOURCE`
+  (or `_DEFAULT_SOURCE`) before including them.
+- `string.h` (stage 1): `memchr`, `memcmp`, `memcpy`, `memmove`, `memset`,
+  `strcat`, `strchr`, `strcmp`, `strcpy`, `strcspn`, `strlen`, `strncat`,
+  `strncmp`, `strncpy`, `strnlen`, `strpbrk`, `strrchr`, `strspn`, `strstr`
+  and `strtok_r`. In a Host compiled without `-fno-builtin`, Clang emits
+  `memcpy`, `memset` and `memmove` with constant or variable sizes as LLVM
+  intrinsics: `memcpy` and `memset` are raised natively, and `memmove`
+  becomes a call of the library `memmove`.
 
 ## Linking at the MLIR level
 
@@ -113,3 +172,19 @@ functions are declared.
 Every pass and function gets a failing test first: lit/FileCheck for passes,
 native tests plus an Udon compile check through the CMake package path for
 library functions.
+
+- No Udon VM or Host IR interpreter runs general Host C (the ONNX Host
+  interpreter of the boundary tests covers only the generated ONNX
+  dispatchers), so `udonlibc-native` checks the behavior of the library code
+  natively: the same Picolibc sources, headers and configuration
+  (`UdonLibCSources.cmake`), compiled for the build machine by the pinned
+  Clang without system headers. `tests/runtime/udonlibc_rename.h` renames
+  every library symbol to `udonlibc_<name>` with assembler labels, which
+  also hold where Picolibc `#undef`s a name, so the native C library of the
+  test driver is not replaced. Native `long` and `size_t` differ from the
+  SPIR Host (64-bit `long` and 32-bit `size_t`); the `string.h` code does
+  not depend on them.
+- `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose
+  Host links `UdonLibC::libc` through the installed package, checks its
+  exports and that exactly the called library functions were linked, and
+  that a Host library without `UdonLibC::libc` does not find `<string.h>`.

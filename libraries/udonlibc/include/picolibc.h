@@ -1,0 +1,74 @@
+/*
+ * Picolibc configuration of UdonLibC.
+ *
+ * Picolibc generates this header from picolibc.h.in when it is configured
+ * (third_party/picolibc/picolibc.h.in, Picolibc 1.8.12). UdonLibC builds the
+ * vendored sources without Picolibc's build system, so the configuration is
+ * written here by hand for the Udon Host: a 32-bit little-endian SPIR target
+ * (spir-unknown-unknown, ILP32) compiled with -nostdlibinc, with a single
+ * Udon thread, no thread-local storage, no floating-point environment, the C
+ * locale only and no startup code.
+ *
+ * Every option of picolibc.h.in that is not defined below is off on
+ * purpose:
+ *
+ * - __THREAD_LOCAL_STORAGE, __THREAD_LOCAL_STORAGE_API, the stack guard and
+ *   __PICOLIBC_ERRNO_FUNCTION: Udon has one thread, so errno is a plain
+ *   global (__GLOBAL_ERRNO).
+ * - __MB_CAPABLE and the __MB_EXTENDED_CHARSETS_* options: only the "C"
+ *   locale with single-byte ASCII characters.
+ * - __HAVE_FCNTL, POSIX_CONSOLE, __SEMIHOST, __PICOCRT_*, __INIT_FINI_*:
+ *   there is no operating system and no Picolibc startup code. stdio goes
+ *   through the udonlibc_write/udonlibc_read hooks.
+ * - __HAVE_COMPLEX: Host C has no _Complex support.
+ * - __HAVE_CC_INHIBIT_LOOP_TO_LIBCALL: Clang has no GCC
+ *   -fno-tree-loop-distribute-patterns; UdonLibC is compiled with
+ *   -ffreestanding -fno-builtin instead, so memcpy and memset loops are not
+ *   turned into calls of themselves.
+ * - __IEEE_LIBM and __MATH_ERRNO: revisited with the float subset of
+ *   math.h, whose functions are Udon extern stubs.
+ */
+#pragma once
+
+/* One Udon thread: errno is a global variable and stdio needs no locks. */
+#define __GLOBAL_ERRNO 1
+#define __SINGLE_THREAD 1
+
+/*
+ * Udon executes every instruction at the same cost, so the byte loops of the
+ * string functions are preferred over word-at-a-time code, which would also
+ * reinterpret byte buffers as unsigned long.
+ */
+#define __PREFER_SIZE_OVER_SPEED 1
+
+/*
+ * <ctype.h> classifies ASCII with comparisons instead of the _ctype_ table,
+ * as for the C locale without extended character sets.
+ */
+#define _PICOLIBC_CTYPE_SMALL 1
+
+/* Picolibc's own small stdio (tinystdio). */
+#define __TINY_STDIO 1
+#define __IO_DEFAULT 'd'
+
+/* malloc is nano-malloc over a static arena. */
+#define __NANO_MALLOC 1
+
+/* No old (pre-picolibc) float and double math code. */
+#define __OBSOLETE_MATH_FLOAT 0
+#define __OBSOLETE_MATH_DOUBLE 0
+
+/* The newlib release Picolibc 1.8.12 derives from. */
+#define _NEWLIB_VERSION "4.3.0"
+#define __NEWLIB__ 4
+#define __NEWLIB_MINOR__ 3
+#define __NEWLIB_PATCHLEVEL__ 0
+
+/* The vendored Picolibc release (third_party/picolibc/SOURCE.json). */
+#define _PICOLIBC__ 1
+#define _PICOLIBC_MINOR__ 8
+#define _PICOLIBC_VERSION "1.8.12"
+#define __PICOLIBC__ 1
+#define __PICOLIBC_MINOR__ 8
+#define __PICOLIBC_PATCHLEVEL__ 12
+#define __PICOLIBC_VERSION__ "1.8.12"
