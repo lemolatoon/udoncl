@@ -1,4 +1,4 @@
-"""Build a Unity library whose Host C uses <string.h> from the installed
+"""Build a Unity library whose Host C uses the C library of the installed
 UdonLibC package (UdonLibC::libc) and check what udonclc linked."""
 
 import argparse
@@ -7,19 +7,27 @@ import re
 import shutil
 import subprocess
 
-# The <string.h> functions the Host calls and udonclc links from the
-# UdonLibC link library. memmove is a call of the library memmove after the
-# libcall intrinsic rewrite; memset and memcpy are LLVM intrinsics that
-# udonclc raises natively, so the library definitions are not linked.
+# The library functions the Host calls and udonclc links from the UdonLibC
+# link library. memmove is a call of the library memmove after the libcall
+# intrinsic rewrite; memset and memcpy are LLVM intrinsics that udonclc
+# raises natively, so the library definitions are not linked. <ctype.h>
+# defines its functions as extern inline functions (_PICOLIBC_CTYPE_SMALL),
+# so host.c inlines them; library_calls.c calls the library definitions.
 LINKED = [
     'strlen', 'strnlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat',
     'strchr', 'strstr', 'strspn', 'strtok_r', '__strtok_r', 'memchr',
     'memmove',
+    'isalnum', 'isalpha', 'isblank', 'iscntrl', 'isdigit', 'isgraph',
+    'islower', 'isprint', 'ispunct', 'isspace', 'isupper', 'isxdigit',
+    'tolower', 'toupper',
 ]
 UNUSED = [
     'memcpy', 'memset', 'memcmp', 'strncat', 'strrchr', 'strcspn', 'strpbrk',
 ]
-EXPORTS = ['Measure', 'Compare', 'Search', 'Tokens']
+EXPORTS = [
+    'Measure', 'Compare', 'Search', 'Tokens', 'Classify', 'Convert',
+    'LibraryClassify', 'LibraryConvert',
+]
 
 
 def run(command, **kwargs):
@@ -83,12 +91,12 @@ def main():
         run([args.cmake, '--build', consumer, '--target', unity], check=True)
         check_artifact(consumer / 'udoncl' / unity / 'artifact')
 
-    # A Host library that does not name UdonLibC::libc does not see
-    # <string.h>.
+    # A Host library that does not link UdonLibC::libc does not see the
+    # UdonLibC headers.
     plain = run([args.cmake, '--build', consumer, '--target', 'plain_unity'],
                 text=True, capture_output=True)
     assert plain.returncode != 0, plain.stdout
-    assert "'string.h' file not found" in plain.stdout + plain.stderr, (
+    assert "'ctype.h' file not found" in plain.stdout + plain.stderr, (
         plain.stdout, plain.stderr)
     print('udonlibc_package=passed')
 

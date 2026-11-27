@@ -99,6 +99,14 @@ operation.
   intrinsics: `memcpy` and `memset` are raised natively, and `memmove`
   becomes a call of the library `memmove`.
 
+- `ctype.h`: `isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`,
+  `isgraph`, `islower`, `isprint`, `ispunct`, `isspace`, `isupper`,
+  `isxdigit`, `tolower` and `toupper` for ASCII in the C locale
+  (`_PICOLIBC_CTYPE_SMALL`: comparisons, no `_ctype_` table). The header
+  also defines them as `extern inline` (`gnu_inline`, `always_inline`)
+  functions, so Host calls are inlined; the library definitions serve
+  calls made without the header.
+
 ## Linking at the MLIR level
 
 `LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:

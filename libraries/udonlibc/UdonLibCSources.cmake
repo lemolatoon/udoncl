@@ -5,6 +5,23 @@
 
 # Picolibc sources, relative to third_party/picolibc.
 set(UDONLIBC_PICOLIBC_SOURCES
+  # <ctype.h>: ASCII classification in the C locale (_PICOLIBC_CTYPE_SMALL).
+  # The header also defines them as extern inline functions, so Host calls
+  # are inlined; the library definitions serve calls that are not.
+  libc/ctype/isalnum.c
+  libc/ctype/isalpha.c
+  libc/ctype/isblank.c
+  libc/ctype/iscntrl.c
+  libc/ctype/isdigit.c
+  libc/ctype/isgraph.c
+  libc/ctype/islower.c
+  libc/ctype/isprint.c
+  libc/ctype/ispunct.c
+  libc/ctype/isspace.c
+  libc/ctype/isupper.c
+  libc/ctype/isxdigit.c
+  libc/ctype/tolower.c
+  libc/ctype/toupper.c
   # <string.h>
   libc/string/memchr.c
   libc/string/memcmp.c

@@ -1,5 +1,6 @@
 // strnlen and strtok_r are POSIX.
 #define _POSIX_C_SOURCE 200809L
+#include <ctype.h>
 #include <string.h>
 #include <udoncl/export.h>
 
@@ -53,4 +54,17 @@ UDONCL_EXPORT int tokens(int separator, int count) {
        token = strtok_r(0, separators, &state))
     total = total * 10 + (int)strlen(token);
   return total;
+}
+
+// <ctype.h> defines the functions as extern inline functions, so the calls
+// are inlined and no library definition is linked.
+UDONCL_EXPORT int classify(int c) {
+  return !!isalnum(c) | !!isalpha(c) << 1 | !!isblank(c) << 2 |
+         !!iscntrl(c) << 3 | !!isdigit(c) << 4 | !!isgraph(c) << 5 |
+         !!islower(c) << 6 | !!isprint(c) << 7 | !!ispunct(c) << 8 |
+         !!isspace(c) << 9 | !!isupper(c) << 10 | !!isxdigit(c) << 11;
+}
+
+UDONCL_EXPORT int convert(int c, int upper) {
+  return upper ? toupper(c) : tolower(c);
 }

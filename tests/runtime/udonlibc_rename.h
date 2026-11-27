@@ -11,6 +11,22 @@
 
 #define UDONLIBC_RENAME(name) __asm__("udonlibc_" #name)
 
+// <ctype.h>
+int isalnum(int) UDONLIBC_RENAME(isalnum);
+int isalpha(int) UDONLIBC_RENAME(isalpha);
+int isblank(int) UDONLIBC_RENAME(isblank);
+int iscntrl(int) UDONLIBC_RENAME(iscntrl);
+int isdigit(int) UDONLIBC_RENAME(isdigit);
+int isgraph(int) UDONLIBC_RENAME(isgraph);
+int islower(int) UDONLIBC_RENAME(islower);
+int isprint(int) UDONLIBC_RENAME(isprint);
+int ispunct(int) UDONLIBC_RENAME(ispunct);
+int isspace(int) UDONLIBC_RENAME(isspace);
+int isupper(int) UDONLIBC_RENAME(isupper);
+int isxdigit(int) UDONLIBC_RENAME(isxdigit);
+int tolower(int) UDONLIBC_RENAME(tolower);
+int toupper(int) UDONLIBC_RENAME(toupper);
+
 // <string.h>
 void *memchr(const void *, int, size_t) UDONLIBC_RENAME(memchr);
 int memcmp(const void *, const void *, size_t) UDONLIBC_RENAME(memcmp);

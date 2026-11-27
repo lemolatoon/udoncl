@@ -15,6 +15,10 @@ import shutil
 import subprocess
 import sys
 
+# The behavior tests, tests/runtime/udonlibc_<module>.c, which
+# tests/runtime/udonlibc_main.c runs.
+MODULES = ['string', 'ctype']
+
 
 def run(command):
     subprocess.run([str(item) for item in command], check=True)
@@ -56,21 +60,24 @@ def main():
         run([args.clang, *library_flags,
              *(f'-I{picolibc / include}' for include in args.private_include),
              '-c', picolibc / source, '-o', objects[-1]])
-    tests = output / f'udonlibc_string{extension}'
-    run([args.clang, *library_flags, '-c',
-         root / 'tests/runtime/udonlibc_string.c', '-o', tests])
+    tests = []
+    for module in MODULES:
+        tests.append(output / f'udonlibc_{module}{extension}')
+        run([args.clang, *library_flags, '-c',
+             root / f'tests/runtime/udonlibc_{module}.c', '-o', tests[-1]])
     main_object = output / f'udonlibc_main{extension}'
     run([args.clang, *runtime, '-std=c11', '-c',
          root / 'tests/runtime/udonlibc_main.c', '-o', main_object])
     executable = output / ('udonlibc-native' +
                            ('.exe' if sys.platform == 'win32' else ''))
-    run([args.clang, *runtime, main_object, tests, *objects, '-o',
+    run([args.clang, *runtime, main_object, *tests, *objects, '-o',
          executable])
     result = subprocess.run([str(executable)], text=True, capture_output=True)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     assert result.returncode == 0, result.returncode
-    assert 'udonlibc_string=passed' in result.stdout, result.stdout
+    for module in MODULES:
+        assert f'udonlibc_{module}=passed' in result.stdout, result.stdout
 
 
 if __name__ == '__main__':

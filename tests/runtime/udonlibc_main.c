@@ -2,20 +2,35 @@
 // This file uses the native C library; the tests use only UdonLibC.
 #include <stdio.h>
 
-typedef void udonlibc_test_failure(int line, const char *expression);
+typedef void udonlibc_test_failure(const char *file, int line,
+                                   const char *expression);
 
 int udonlibc_string_tests(udonlibc_test_failure *failure);
+int udonlibc_ctype_tests(udonlibc_test_failure *failure);
 
-static void report(int line, const char *expression) {
-  fprintf(stderr, "udonlibc_string.c:%d: CHECK failed: %s\n", line, expression);
+static void report(const char *file, int line, const char *expression) {
+  fprintf(stderr, "%s:%d: CHECK failed: %s\n", file, line, expression);
 }
 
+static const struct {
+  const char *name;
+  int (*run)(udonlibc_test_failure *failure);
+} modules[] = {
+    {"string", udonlibc_string_tests},
+    {"ctype", udonlibc_ctype_tests},
+};
+
 int main(void) {
-  int failures = udonlibc_string_tests(report);
-  if (failures) {
-    fprintf(stderr, "udonlibc_string: %d checks failed\n", failures);
-    return 1;
+  int failed = 0;
+  for (size_t index = 0; index < sizeof modules / sizeof modules[0]; ++index) {
+    int failures = modules[index].run(report);
+    if (failures) {
+      fprintf(stderr, "udonlibc_%s: %d checks failed\n", modules[index].name,
+              failures);
+      failed = 1;
+    } else {
+      printf("udonlibc_%s=passed\n", modules[index].name);
+    }
   }
-  puts("udonlibc_string=passed");
-  return 0;
+  return failed;
 }

@@ -8,13 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <string.h>
 
-typedef void udonlibc_test_failure(int line, const char *expression);
-
-static udonlibc_test_failure *report;
-static int failures;
-
-#define CHECK(condition)                                                       \
-  ((condition) ? (void)0 : (++failures, report(__LINE__, #condition)))
+#include "udonlibc_test.h"
 
 static int sign(int value) { return (value > 0) - (value < 0); }
 
