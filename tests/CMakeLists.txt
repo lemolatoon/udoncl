@@ -978,6 +978,12 @@ add_test(NAME lfm2-chat-oracle
     "${PROJECT_BINARY_DIR}/tests/lfm2-chat-oracle"
 )
 set_tests_properties(lfm2-chat-oracle PROPERTIES TIMEOUT 1800)
+add_test(NAME water-md-reference
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_reference.py"
+    --header "${PROJECT_SOURCE_DIR}/examples/water-md/water_md.h"
+)
+set_tests_properties(water-md-reference PROPERTIES TIMEOUT 600)
 add_test(NAME build-parallelism
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
 )
