@@ -217,8 +217,7 @@ static void build_ice_block(float *state) {
   } while (0)
 
 /* The neighbor list of state A into `list` (the list of the steps or of a
- * measurement): band counts, candidates, then the mutual list. A macro for
- * the reason COMPUTE_FORCES below is one. */
+ * measurement): band counts, candidates, then the mutual list. */
 #define BUILD_NEIGHBORS(list)                                                  \
   do {                                                                         \
     SET_ARG(count_kernel, 0, particles);                                       \
@@ -233,16 +232,15 @@ static void build_ice_block(float *state) {
     LAUNCH_ROWS(mutual_kernel, 8);                                             \
   } while (0)
 
-/* The forces of `state` (state A or B) from the neighbor list. A macro, not
- * a function: every launch site must name its buffers itself, and the Host
- * lowering does not yet trace a cl_mem through a helper's parameter. */
-#define COMPUTE_FORCES(state)                                                  \
-  do {                                                                         \
-    SET_ARG(force_kernel, 0, state);                                           \
-    SET_ARG(force_kernel, 1, neighbors);                                       \
-    SET_ARG(force_kernel, 2, forces);                                          \
-    LAUNCH_ROWS(force_kernel, 2);                                              \
-  } while (0)
+/* The forces of `state` (state A or B) from the neighbor list. */
+static cl_int compute_forces(cl_mem state) {
+  cl_int status;
+  SET_ARG(force_kernel, 0, state);
+  SET_ARG(force_kernel, 1, neighbors);
+  SET_ARG(force_kernel, 2, forces);
+  LAUNCH_ROWS(force_kernel, 2);
+  return CL_SUCCESS;
+}
 
 /* `steps` velocity Verlet steps with the Langevin bath, each ending in state
  * A; the neighbor list is rebuilt from A before every WATER_REBUILD_INTERVAL-th
@@ -263,7 +261,9 @@ static cl_int advance(int steps) {
     LAUNCH_ROWS(drift_kernel, 4);
     /* The forces of the drifted positions; the kick keeps them, so they are
      * also the forces of state A after it. */
-    COMPUTE_FORCES(drifted);
+    status = compute_forces(drifted);
+    if (status != CL_SUCCESS)
+      return status;
     /* Half kick and the bath, state B -> A. */
     SET_ARG(kick_kernel, 0, drifted);
     SET_ARG(kick_kernel, 1, forces);
@@ -292,8 +292,7 @@ static cl_int start_from_ice(void) {
   step_index = 0u;
   measured = 0;
   BUILD_NEIGHBORS(neighbors);
-  COMPUTE_FORCES(particles);
-  return CL_SUCCESS;
+  return compute_forces(particles);
 }
 
 /* The liquid fraction of state A: a fresh neighbor list of its own (the
