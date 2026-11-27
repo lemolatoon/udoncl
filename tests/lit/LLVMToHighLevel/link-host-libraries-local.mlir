@@ -1,16 +1,15 @@
 // RUN: %vrc-opt --split-input-file --vrc-link-host-libraries %s | %FileCheck %s
-// XFAIL: *
 
 // Only symbols of external linkage resolve by name. clang names the string
 // literals of every module @.str, @.str.1, ..., so a Host and the OpenCL
 // runtime have private globals of the same names: both survive linking
 // under distinct names, and each function still reads its own.
 
-// CHECK-DAG: "udonhl.global"() <{{.*}}initial_value = array<i8: 107, 95, 97, 0>{{.*}}sym_name = ".str"}>
-// CHECK-DAG: "udonhl.global"() <{{.*}}initial_value = array<i8: 107, 95, 99, 0>{{.*}}sym_name = "[[LIBRARY_STR:[^"]+]]"}>
-// CHECK-LABEL: func.func @host_name()
+// CHECK: "udonhl.global"() <{{.*}}initial_value = array<i8: 107, 95, 97, 0>{{.*}}sym_name = ".str"}>
+// CHECK: func.func @host_name()
 // CHECK: udonhl.address_of @".str" :
-// CHECK-LABEL: func.func @library_name()
+// CHECK: "udonhl.global"() <{{.*}}initial_value = array<i8: 107, 95, 99, 0>{{.*}}sym_name = "[[LIBRARY_STR:[^"]+]]"}>
+// CHECK: func.func @library_name()
 // CHECK: udonhl.address_of @"[[LIBRARY_STR]]" :
 module {
   "udonhl.global"() <{alignment = 1 : i64, constant, initial_value = array<i8: 107, 95, 97, 0>, linkage = "internal", storage_type = !llvm.array<4 x i8>, sym_name = ".str"}> : () -> ()
@@ -64,9 +63,9 @@ module {
 
 // -----
 
-// Host locals named like a symbol of external linkage of the library, an
-// external definition or a declaration: the library's keeps the name, which
-// the library resolves against, and the Host's is renamed.
+// Host locals named like a symbol of external linkage of the library, a
+// function definition or a global or function declaration: the library's
+// keeps the name, which it resolves against, and the Host's is renamed.
 
 // CHECK: "udonhl.global"() <{{.*}}initial_value = 1 : i32, linkage = "internal"{{.*}}sym_name = "[[HOST_COUNTER:[^"]+]]"}>
 // CHECK-LABEL: func.func @host_count()
@@ -78,7 +77,7 @@ module {
 // CHECK-NEXT: arith.constant 1 : i32
 // CHECK: func.func private @[[HOST_LOG]]()
 // CHECK-NEXT: arith.constant 3 : i32
-// CHECK: "udonhl.global"() <{{.*}}initial_value = 2 : i32, linkage = "external"{{.*}}sym_name = "counter"}>
+// CHECK: "udonhl.global"() <{{.*}}linkage = "external"{{.*}}sym_name = "counter"}>
 // CHECK-LABEL: func.func @library_count()
 // CHECK: udonhl.address_of @counter :
 // CHECK-LABEL: func.func @library_status()
@@ -108,7 +107,7 @@ module {
     return %three : i32
   }
   module attributes {udoncl.host_library} {
-    "udonhl.global"() <{alignment = 4 : i64, initial_value = 2 : i32, linkage = "external", storage_type = i32, sym_name = "counter"}> : () -> ()
+    "udonhl.global"() <{alignment = 4 : i64, linkage = "external", storage_type = i32, sym_name = "counter"}> : () -> ()
     func.func @library_count() -> !udonhl.ptr<0> {
       %counter = udonhl.address_of @counter : !udonhl.ptr<0>
       return %counter : !udonhl.ptr<0>

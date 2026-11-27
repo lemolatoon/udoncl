@@ -1123,10 +1123,15 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
 - **Linking.** udonclc recovers the Host C and the linked runtime as
   separate modules and links them with `vrc-link-host-libraries`: it nests
   the recovered library in the Host, marked `udoncl.host_library`, and the
-  pass merges it (the runtime-free Host C into an ONNX Host the same way). A
-  library function definition replaces the Host's declaration of it, with
-  the same type, and other library symbols named like a Host symbol are
-  dropped for the Host's.
+  pass merges it (the runtime-free Host C into an ONNX Host the same way).
+  As in the LLVM linker, only symbols of external linkage resolve by name:
+  a private or internal symbol of either module named like a symbol of the
+  other is renamed, the library's first, so the string literals clang names
+  `@.str`, `@.str.1`, ... in every module stay apart and the runtime's
+  kernel name table compares with its own. A library function definition
+  replaces the Host's declaration of it, with the same type, and other
+  library symbols of external linkage named like a Host symbol are dropped
+  for the Host's.
 - **Entry.** The NDRange is the constant global work size every
   `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
   records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on
