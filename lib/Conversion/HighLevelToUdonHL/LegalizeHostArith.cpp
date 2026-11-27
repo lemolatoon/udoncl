@@ -188,7 +188,8 @@ LogicalResult legalizeDivision(RewriterBase &rewriter, Operation *op) {
 /// Float comparisons. The System.Single comparison externs are C#
 /// comparisons: ==, <, <=, > and >= are false and != is true when an operand
 /// is NaN, so they are oeq, olt, ole, ogt, oge and une; the Udon lowering
-/// also expands uno. The others are composed from them.
+/// also expands uno (x != x is true exactly for NaN). The other predicates
+/// are composed from them.
 LogicalResult legalizeFloatCompare(RewriterBase &rewriter,
                                    arith::CmpFOp compare) {
   Location location = compare.getLoc();
@@ -206,14 +207,65 @@ LogicalResult legalizeFloatCompare(RewriterBase &rewriter,
     rewriter.replaceOpWithNewOp<arith::OrIOp>(compare, less, greater);
     return success();
   }
+  case arith::CmpFPredicate::UEQ: {
+    Value unordered = make(arith::CmpFPredicate::UNO);
+    Value equal = make(arith::CmpFPredicate::OEQ);
+    rewriter.replaceOpWithNewOp<arith::OrIOp>(compare, unordered, equal);
+    return success();
+  }
+  case arith::CmpFPredicate::AlwaysTrue:
+  case arith::CmpFPredicate::AlwaysFalse:
+    rewriter.replaceOpWithNewOp<arith::ConstantOp>(
+        compare, rewriter.getBoolAttr(compare.getPredicate() ==
+                                      arith::CmpFPredicate::AlwaysTrue));
+    return success();
+  default:
+    break;
+  }
+  // The other unordered predicates, and ord, negate the ordered predicate
+  // (or uno) they complement.
+  std::optional<arith::CmpFPredicate> complement;
+  switch (compare.getPredicate()) {
+  case arith::CmpFPredicate::ULT:
+    complement = arith::CmpFPredicate::OGE;
+    break;
+  case arith::CmpFPredicate::ULE:
+    complement = arith::CmpFPredicate::OGT;
+    break;
+  case arith::CmpFPredicate::UGT:
+    complement = arith::CmpFPredicate::OLE;
+    break;
+  case arith::CmpFPredicate::UGE:
+    complement = arith::CmpFPredicate::OLT;
+    break;
+  case arith::CmpFPredicate::ORD:
+    complement = arith::CmpFPredicate::UNO;
+    break;
   default:
     return failure();
   }
+  Value trueValue =
+      arith::ConstantOp::create(rewriter, location, rewriter.getBoolAttr(true));
+  rewriter.replaceOpWithNewOp<arith::XOrIOp>(compare, make(*complement),
+                                             trueValue);
+  return success();
 }
 
 bool needsLegalization(Operation *op) {
-  if (auto compare = dyn_cast<arith::CmpFOp>(op))
-    return compare.getPredicate() == arith::CmpFPredicate::ONE;
+  if (auto compare = dyn_cast<arith::CmpFOp>(op)) {
+    switch (compare.getPredicate()) {
+    case arith::CmpFPredicate::OEQ:
+    case arith::CmpFPredicate::OLT:
+    case arith::CmpFPredicate::OLE:
+    case arith::CmpFPredicate::OGT:
+    case arith::CmpFPredicate::OGE:
+    case arith::CmpFPredicate::UNE:
+    case arith::CmpFPredicate::UNO:
+      return false;
+    default:
+      return true;
+    }
+  }
   if (isa<arith::DivUIOp, arith::RemUIOp>(op))
     return op->getResult(0).getType().isInteger(64);
   if (auto shift = dyn_cast<arith::ShRUIOp>(op))

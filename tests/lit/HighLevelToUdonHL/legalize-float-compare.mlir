@@ -40,3 +40,61 @@ func.func @direct(%lhs: f32, %rhs: f32) -> i1 {
   %f = arith.xori %d, %e : i1
   return %f : i1
 }
+
+// An unordered predicate is the negation of the ordered one it complements:
+// ult is not oge, ule is not ogt, ugt is not ole and uge is not olt.
+// CHECK-LABEL: func.func @unordered_order(
+// CHECK-DAG: %[[NOT_ULT:.+]] = arith.cmpf oge, %arg0, %arg1 : f32
+// CHECK-DAG: %[[NOT_ULE:.+]] = arith.cmpf ogt, %arg0, %arg1 : f32
+// CHECK-DAG: %[[NOT_UGT:.+]] = arith.cmpf ole, %arg0, %arg1 : f32
+// CHECK-DAG: %[[NOT_UGE:.+]] = arith.cmpf olt, %arg0, %arg1 : f32
+// CHECK-DAG: %[[ULT:.+]] = arith.xori %[[NOT_ULT]], %{{.+}} : i1
+// CHECK-DAG: %[[ULE:.+]] = arith.xori %[[NOT_ULE]], %{{.+}} : i1
+// CHECK-DAG: %[[UGT:.+]] = arith.xori %[[NOT_UGT]], %{{.+}} : i1
+// CHECK-DAG: %[[UGE:.+]] = arith.xori %[[NOT_UGE]], %{{.+}} : i1
+// CHECK-NOT: arith.cmpf u
+// CHECK: return
+func.func @unordered_order(%lhs: f32, %rhs: f32) -> i1 {
+  %0 = arith.cmpf ult, %lhs, %rhs : f32
+  %1 = arith.cmpf ule, %lhs, %rhs : f32
+  %2 = arith.cmpf ugt, %lhs, %rhs : f32
+  %3 = arith.cmpf uge, %lhs, %rhs : f32
+  %a = arith.andi %0, %1 : i1
+  %b = arith.andi %2, %3 : i1
+  %c = arith.andi %a, %b : i1
+  return %c : i1
+}
+
+// ueq is uno or oeq, and ord is not uno.
+// CHECK-LABEL: func.func @unordered_equal(
+// CHECK-NEXT: %[[UNORDERED:.+]] = arith.cmpf uno, %arg0, %arg1 : f32
+// CHECK-NEXT: %[[EQUAL:.+]] = arith.cmpf oeq, %arg0, %arg1 : f32
+// CHECK-NEXT: %[[UEQ:.+]] = arith.ori %[[UNORDERED]], %[[EQUAL]] : i1
+// CHECK: return %[[UEQ]]
+func.func @unordered_equal(%lhs: f32, %rhs: f32) -> i1 {
+  %equal = arith.cmpf ueq, %lhs, %rhs : f32
+  return %equal : i1
+}
+
+// CHECK-LABEL: func.func @ordered(
+// CHECK-DAG: %[[TRUE:.+]] = arith.constant true
+// CHECK-DAG: %[[UNORDERED:.+]] = arith.cmpf uno, %arg0, %arg1 : f32
+// CHECK: %[[ORDERED:.+]] = arith.xori %[[UNORDERED]], %[[TRUE]] : i1
+// CHECK-NEXT: return %[[ORDERED]]
+func.func @ordered(%lhs: f32, %rhs: f32) -> i1 {
+  %ordered = arith.cmpf ord, %lhs, %rhs : f32
+  return %ordered : i1
+}
+
+// The constant predicates are constants.
+// CHECK-LABEL: func.func @constant_predicates(
+// CHECK-DAG: %[[TRUE:.+]] = arith.constant true
+// CHECK-DAG: %[[FALSE:.+]] = arith.constant false
+// CHECK-NOT: arith.cmpf
+// CHECK: arith.xori %[[TRUE]], %[[FALSE]] : i1
+func.func @constant_predicates(%lhs: f32, %rhs: f32) -> i1 {
+  %always = arith.cmpf true, %lhs, %rhs : f32
+  %never = arith.cmpf false, %lhs, %rhs : f32
+  %result = arith.xori %always, %never : i1
+  return %result : i1
+}
