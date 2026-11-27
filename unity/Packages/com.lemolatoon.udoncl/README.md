@@ -130,6 +130,40 @@ wrapper-side copy, preserving the shared Udon array object required by Host
 buffer transfers. A library with async exports but no Device buffer gets no
 binding from `udonclc`, so its artifact is rejected at import.
 
+### Public buffer textures
+
+Each public Device buffer also has a texture accessor, `Get<Name>Texture()`,
+which returns the buffer's `RenderTexture` for a shader or another behaviour
+that reads the buffer in place, and the constants `<Name>ElementCount`,
+`<Name>TextureWidth` and `<Name>TextureHeight`. A buffer `positions` of 4096
+`float` elements, for example, gets the members below; the texture's shape
+and format come from the artifact manifest.
+
+```csharp
+public const int PositionsElementCount = 4096;
+public const int PositionsTextureWidth = 4096;
+public const int PositionsTextureHeight = 1;
+public RenderTexture GetPositionsTexture();
+```
+
+The texture is not a plain image:
+
+- Its texels are word-packed. An `rgba8_unorm` texel holds one 32-bit word,
+  its bytes in r, g, b and a (low byte first); an `rgba32_float` texel holds
+  four words, their bits in r, g, b and a. Words run row-major from texel 0,
+  and an `int64` element is two words, low word first. A shader decodes the
+  words (for example `asfloat` of the reassembled bits) instead of using the
+  sampled colour.
+- Its contents are valid only while no command is in flight: wait until no
+  async export (`Get<Export>Status()`) or readback (`GetLastReadbackStatus()`)
+  of the binding reports `StatusBusy`.
+- The binding creates its textures with the first transfer or export; call
+  `EnsureDeviceBuffersCreated()`, which is public when the library has public
+  buffers, before reading or sampling a texture.
+- Writing the texture from outside the binding (a Blit or a camera) races
+  with the Host, which reads and writes the buffer without knowing about
+  that write. Write public buffers through `TryWrite<Name>` instead.
+
 ## Udon Assembly and prefab
 
 The package preserves the emitted `.uasm` text under `Sources`, then creates an

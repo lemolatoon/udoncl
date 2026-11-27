@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using NUnit.Framework;
 using UdonSharp;
 using UnityEditor;
@@ -162,6 +163,77 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                 bound,
                 "The binding backing lost its reference to the Host program."
             );
+        }
+
+        [Test]
+        public void GeneratedBindingExposesThePublicBufferTextures()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            UdonSharpBehaviour proxy = null;
+            foreach (UdonSharpBehaviour candidate in prefab.GetComponents<UdonSharpBehaviour>())
+                if (candidate.GetType().FullName == GeneratedNamespace + BindingClass)
+                    proxy = candidate;
+            Assert.NotNull(proxy);
+            SerializedProperty textures = new SerializedObject(proxy).FindProperty("deviceBuffers");
+            Assert.NotNull(textures);
+            Type type = proxy.GetType();
+            // The public buffers image (1x1x28x28 floats) and logits (10).
+            foreach (
+                (string suffix, int index, int elements) in new[]
+                {
+                    ("Image", 0, 784),
+                    ("Logits", 1, 10),
+                }
+            )
+            {
+                MethodInfo accessor = type.GetMethod(
+                    "Get" + suffix + "Texture",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    Type.EmptyTypes,
+                    null
+                );
+                Assert.NotNull(accessor, "Get" + suffix + "Texture is missing.");
+                Assert.AreEqual(typeof(RenderTexture), accessor.ReturnType);
+                ValidatedDeviceBuffer descriptor = artifact.DeviceBuffers[index];
+                // The accessor returns the buffer's RenderTexture asset, the
+                // deviceBuffers entry of the binding. (The proxy field and the
+                // serialized property can hold distinct managed wrappers.)
+                string texturePath =
+                    GeneratedRoot
+                    + "/RenderTextures/"
+                    + UdonclArtifactImporter.DeviceBufferFileName(descriptor.Id, descriptor.Name);
+                Assert.AreEqual(
+                    texturePath,
+                    AssetDatabase.GetAssetPath(
+                        textures.GetArrayElementAtIndex(index).objectReferenceValue
+                    )
+                );
+                RenderTexture returned = accessor.Invoke(proxy, null) as RenderTexture;
+                Assert.NotNull(returned, "Get" + suffix + "Texture returned no texture.");
+                Assert.AreEqual(texturePath, AssetDatabase.GetAssetPath(returned));
+                Assert.AreEqual(elements, Constant(type, suffix + "ElementCount"));
+                Assert.AreEqual(descriptor.Width, Constant(type, suffix + "TextureWidth"));
+                Assert.AreEqual(descriptor.Height, Constant(type, suffix + "TextureHeight"));
+            }
+            Assert.NotNull(
+                type.GetMethod(
+                    "EnsureDeviceBuffersCreated",
+                    BindingFlags.Public | BindingFlags.Instance
+                ),
+                "EnsureDeviceBuffersCreated is not public."
+            );
+        }
+
+        private static int Constant(Type type, string name)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Public | BindingFlags.Static);
+            Assert.NotNull(field, name + " is missing.");
+            Assert.IsTrue(field.IsLiteral, name + " is not a constant.");
+            return (int)field.GetRawConstantValue();
         }
 
         /// <summary>

@@ -39,6 +39,12 @@ All notable changes to this package are recorded here.
   this type, and the reload finalizer and the next import convert the stock
   `UdonAssemblyProgramAsset` of an earlier import in place, keeping its GUID.
 
+- Texture accessors of public Device buffers in generated bindings:
+  `Get<Name>Texture()` returns the buffer's word-packed `RenderTexture`, with
+  the constants `<Name>ElementCount`, `<Name>TextureWidth` and
+  `<Name>TextureHeight`. `EnsureDeviceBuffersCreated()` is public in a
+  binding with public buffers.
+
 ### Changed
 
 - A binding prefab keeps its Host program's `UdonBehaviour` on the child

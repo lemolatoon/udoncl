@@ -839,8 +839,14 @@ def main():
     assert 'public int TryGetRunResult(out int result)' in mnist_binding
     assert 'public int StartReadLogits(' in mnist_binding
     assert 'public int GetLastReadbackStatus()' in mnist_binding
+    # The public buffers have texture accessors, so the binding exposes the
+    # creation of their textures.
+    assert 'public RenderTexture GetImageTexture()' in mnist_binding
+    assert 'public RenderTexture GetLogitsTexture()' in mnist_binding
+    assert 'public const int ImageElementCount = 784;' in mnist_binding
+    assert 'public const int LogitsElementCount = 10;' in mnist_binding
     ensure_buffers = mnist_binding.split(
-        'private int EnsureDeviceBuffersCreated()', 1
+        'public int EnsureDeviceBuffersCreated()', 1
     )[1].split('private int UploadWords(', 1)[0]
     assert 'if (deviceBuffers == null)' in ensure_buffers
     assert 'if (buffer == null)' in ensure_buffers

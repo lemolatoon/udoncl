@@ -6,6 +6,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cstdint>
 #include <optional>
 #include <set>
 
@@ -89,6 +90,12 @@ struct PublicBufferBinding {
   std::string access;
   /// What the buffer holds, as XML documentation text.
   std::string origin;
+  /// The manifest name and the shape and format of the buffer's
+  /// RenderTexture.
+  std::string name;
+  int64_t width = 0;
+  int64_t height = 0;
+  std::string texelFormat;
 };
 
 /// `value` as XML documentation text: markup characters are escaped and
@@ -326,6 +333,9 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
       if (!elementType)
         continue;
       auto name = buffer->getString("name");
+      auto width = buffer->getInteger("width");
+      auto height = buffer->getInteger("height");
+      auto texelFormat = buffer->getString("format");
       int64_t elementBytes = *elementType == "int64" ? 8 : 4;
       if (!name ||
           (*elementType != "float32" && *elementType != "int32" &&
@@ -333,6 +343,12 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
           (*bytes % elementBytes) != 0 ||
           (*access != "input" && *access != "output" && *access != "inout"))
         return invalid("Device buffer has an unsupported public transfer ABI");
+      // The texture accessor states the shape and format of the buffer's
+      // RenderTexture.
+      if (!width || !height || *width <= 0 || *height <= 0 ||
+          *width > INT32_MAX || *height > INT32_MAX || !texelFormat ||
+          (*texelFormat != "rgba8_unorm" && *texelFormat != "rgba32_float"))
+        return invalid("public Device buffer has an unsupported texture");
       // The optional source says what the buffer holds; it is not part of
       // the public ABI fingerprint.
       std::string origin =
@@ -367,7 +383,8 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
       publicBuffers.push_back(
           {indexed.index(), *bytes / 4, *bytes / elementBytes,
            publicIoName(*name, indexed.index()), elementType->str(),
-           access->str(), std::move(origin)});
+           access->str(), std::move(origin), name->str(), *width, *height,
+           texelFormat->str()});
       if (*access != "output")
         writtenTypes.insert(elementType->str());
       if (*access != "input")
@@ -519,10 +536,23 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                     "GetAsyncFrameBudgetMicroseconds",
                     "GetAsyncFrameContinuationLimit", "SetAsyncFrameAdaptive",
                     "IsAsyncFrameAdaptive"});
-  if (hasBuffers)
+  // A public buffer's texture is created by the first transfer or export;
+  // a caller of its texture accessor creates it first through this method.
+  if (hasPublicBuffers) {
+    methods.insert("EnsureDeviceBuffersCreated");
+    output << R"(
+        /// <summary>
+        /// Creates the RenderTexture of every Device buffer that is not created yet.
+        /// Call it before reading or sampling the texture of a public Device buffer.
+        /// </summary>
+        public int EnsureDeviceBuffersCreated()
+        {)";
+  } else if (hasBuffers)
     output << R"(
         private int EnsureDeviceBuffersCreated()
-        {
+        {)";
+  if (hasBuffers)
+    output << R"(
             if (deviceBuffers == null)
                 return StatusNotInitialized;
             for (int index = 0; index < deviceBuffers.Length; ++index)
@@ -821,6 +851,69 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                << ", destination, receiver, completionEvent);\n"
                   "        }\n";
     }
+    // The buffer's RenderTexture, for a shader or another behaviour that
+    // reads it in place, and the constants of its shape.
+    std::string accessor = (Twine("Get") + buffer.suffix + "Texture").str();
+    for (const std::string &name :
+         {accessor, buffer.suffix + "ElementCount",
+          buffer.suffix + "TextureWidth", buffer.suffix + "TextureHeight"})
+      if (!methods.insert(name).second)
+        return invalid(Twine("generated U# member collision: ") + name);
+    std::string reference = "<see cref=\"" + accessor + "\"/>";
+    StringRef texels =
+        buffer.texelFormat == "rgba32_float"
+            ? "each rgba32_float texel holds four 32-bit words, their bits in "
+              "r, g, b and a"
+            : "each rgba8_unorm texel holds one 32-bit word, its bytes in r, "
+              "g, b and a (low byte first)";
+    output
+        << "\n        /// <summary>Elements of " << reference
+        << ".</summary>\n"
+           "        public const int "
+        << buffer.suffix << "ElementCount = " << buffer.elements
+        << ";\n"
+           "        /// <summary>Width in texels of "
+        << reference
+        << ".</summary>\n"
+           "        public const int "
+        << buffer.suffix << "TextureWidth = " << buffer.width
+        << ";\n"
+           "        /// <summary>Height in texels of "
+        << reference
+        << ".</summary>\n"
+           "        public const int "
+        << buffer.suffix << "TextureHeight = " << buffer.height
+        << ";\n\n"
+           "        /// <summary>\n"
+           "        /// The RenderTexture of the Device buffer of "
+        << buffer.origin << ": " << buffer.elements << ' ' << elementName
+        << " element" << (buffer.elements == 1 ? "" : "s") << " ("
+        << buffer.elementType
+        << ").\n"
+           "        /// Its texels are word-packed, not an image: "
+        << texels << ", and the words run row-major from texel 0."
+        << (buffer.elementType == "int64"
+                ? " An element is two words, low word first."
+                : "")
+        << "\n"
+           "        /// The contents are valid only while no command is in "
+           "flight: no export or readback of this binding reports "
+           "StatusBusy.\n"
+           "        /// Call EnsureDeviceBuffersCreated first. A write from "
+           "outside the binding races with the Host.\n"
+           "        /// </summary>\n"
+           "        public RenderTexture "
+        << accessor
+        << "()\n"
+           "        {\n"
+           "            if (deviceBuffers == null || deviceBuffers.Length <= "
+        << buffer.index
+        << ")\n"
+           "                return null;\n"
+           "            return deviceBuffers["
+        << buffer.index
+        << "];\n"
+           "        }\n";
   }
   SmallVector<AsyncExportBinding> asyncExports;
   for (const json::Value &value : *exports) {
