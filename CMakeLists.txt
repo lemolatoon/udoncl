@@ -54,6 +54,7 @@ add_subdirectory(tools/vrc-translate)
 add_subdirectory(tools/vrccl)
 include(GNUInstallDirs)
 add_subdirectory(libraries/udonlibc)
+add_subdirectory(libraries/udonhostutils)
 install(TARGETS vrccl vrc-opt udoncl-onnx-frontend
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT UdonCLCompiler)
@@ -98,6 +99,11 @@ install(FILES
   cmake/UdonLibCConfig.cmake
   cmake/UdonLibCConfigVersion.cmake
   DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/UdonLibC"
+  COMPONENT UdonCLCompiler)
+install(FILES
+  cmake/UdonHostUtilsConfig.cmake
+  cmake/UdonHostUtilsConfigVersion.cmake
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/UdonHostUtils"
   COMPONENT UdonCLCompiler)
 install(FILES
   include/udoncl/export.h

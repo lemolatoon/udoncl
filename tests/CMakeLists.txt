@@ -1204,6 +1204,38 @@ add_test(NAME udonlibc-cmake-package
     --llvm-link "${VRC_TEST_LLVM_LINK}"
 )
 set_tests_properties(udonlibc-cmake-package PROPERTIES TIMEOUT 300)
+# UdonHostUtils: the behavior of its C sources, compiled natively, and a
+# Unity library that links it through the installed package.
+include("${PROJECT_SOURCE_DIR}/libraries/udonhostutils/UdonHostUtilsSources.cmake")
+set(udonhostutils_native_arguments)
+foreach(source IN LISTS UDONHOSTUTILS_SOURCES)
+  list(APPEND udonhostutils_native_arguments --source "${source}")
+endforeach()
+foreach(include IN LISTS UDONHOSTUTILS_INCLUDE_DIRECTORIES)
+  list(APPEND udonhostutils_native_arguments --include "${include}")
+endforeach()
+add_test(NAME udonhostutils-native
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonhostutils_native.py"
+    --clang "${VRC_TEST_CLANG}"
+    --root "${PROJECT_SOURCE_DIR}"
+    --output "${PROJECT_BINARY_DIR}/tests/udonhostutils-native"
+    ${udonhostutils_native_arguments}
+)
+set_tests_properties(udonhostutils-native PROPERTIES TIMEOUT 120)
+add_test(NAME udonhostutils-cmake-package
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonhostutils_package.py"
+    --root "${PROJECT_SOURCE_DIR}"
+    --project-build "${PROJECT_BINARY_DIR}"
+    --output "${PROJECT_BINARY_DIR}/tests/uhu"
+    --cmake "${CMAKE_COMMAND}"
+    --generator "${CMAKE_GENERATOR}"
+    --make-program "${CMAKE_MAKE_PROGRAM}"
+    --clang "${VRC_TEST_CLANG}"
+    --llvm-link "${VRC_TEST_LLVM_LINK}"
+)
+set_tests_properties(udonhostutils-cmake-package PROPERTIES TIMEOUT 300)
 add_test(NAME cmake-package-consumer
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_package.py"
     --source "${PROJECT_SOURCE_DIR}/examples/hello-kernel"

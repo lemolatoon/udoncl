@@ -11,10 +11,13 @@ operation.
 
 - `libraries/udonlibc` (`UdonLibCConfig.cmake`, target `UdonLibC::libc`): the
   C standard library. It is active only for targets that link it.
-- A separate Udon-specific helper package holds non-standard helpers: bridges
-  between C buffers and `udon_int32_array_t`, UTF-16 helpers, and typed sorts
-  backed by `System.Array.Sort` (`udonSortInt32`, `udonSortFloat`). Standard
-  names stay in UdonLibC; UdonCL-only helpers use the `udon` camelCase prefix.
+- `libraries/udonhostutils` (`UdonHostUtilsConfig.cmake`, target
+  `UdonHostUtils::utils`, headers `<udonhost/...>`) holds the Udon-specific
+  helpers that are not part of the C standard: UTF-8 and UTF-16
+  conversions, bridges between C buffers and `udon_int32_array_t`, and
+  (not yet) typed sorts backed by `System.Array.Sort` (`udonSortInt32`,
+  `udonSortFloat`). Standard names stay in UdonLibC; UdonCL-only helpers use
+  the `udon` camelCase prefix.
 
 ## Source and build
 
@@ -317,6 +320,63 @@ operation.
     stdout and stderr) needs an Udon operation that builds a
     `System.String` from Host bytes, which the compiler does not have yet.
 
+## UdonHostUtils package
+
+- `libraries/udonhostutils/UdonHostUtilsSources.cmake` lists the C sources
+  (`src`) and the public include directory (`include`, `<udonhost/...>`).
+  The sources use no UdonCL annotations and no C library function, so
+  UdonHostUtils is a Host link library like UdonLibC, not Host C that every
+  consumer compiles: `libraries/udonhostutils/CMakeLists.txt` compiles them
+  with the Host flags plus `-ffreestanding -fno-builtin`, links them with
+  `llvm-link` and imports them with `udonclc --emit-host-link-library` into
+  `udonhostutils.mlirbc` (target `udonhostutils`, part of `all`), and
+  udonclc links only the helpers a Host calls. UdonHostUtils does not need
+  UdonLibC.
+- The `UdonCLCompiler` install component puts the link library and the
+  headers into `share/udonhostutils` (apart from the UdonCL headers every
+  Host sees) and `UdonHostUtilsConfig.cmake` into
+  `lib/cmake/UdonHostUtils`. From a source tree the configuration uses
+  `build/udoncl/libraries/udonhostutils/udonhostutils.mlirbc`;
+  `UDONHOSTUTILS_LINK_LIBRARY` overrides the path. `UdonHostUtils::utils`
+  is a Host library without sources that carries the include directory and
+  the link library (`UDONCL_HOST_LINK_LIBRARIES`):
+
+  ```cmake
+  find_package(UdonHostUtils 0.1 CONFIG REQUIRED)
+  target_link_libraries(app INTERFACE UdonHostUtils::utils)
+  ```
+
+- Lengths, capacities and offsets are `int32_t` and count units: bytes of
+  UTF-8 (`char`), code units of UTF-16 (`uint16_t`, the units of a
+  `System.String`) or array elements.
+- `<udonhost/utf.h>`: `udonUtf8Decode`, `udonUtf8Encode`, `udonUtf16Decode`,
+  `udonUtf16Encode`, `udonUtf8ToUtf16`, `udonUtf16ToUtf8`,
+  `udonUtf8CodePointCount` and `udonUtf16CodePointCount`.
+  - An invalid sequence decodes to U+FFFD, one per maximal subpart (The
+    Unicode Standard 3.9, as in the WHATWG Encoding Standard): overlong
+    forms, encoded surrogates and values above U+10FFFF are replaced byte by
+    byte, a truncated sequence once, and an unpaired UTF-16 surrogate once.
+    Encoding a value that is not a scalar value encodes U+FFFD.
+  - The decoders return the units consumed and the encoders the units
+    produced, negated when the input was invalid and U+FFFD was used; the
+    encoders write nothing when the capacity is too small. A decoder with
+    an empty input returns 0 and stores nothing.
+  - The converters follow `snprintf`: they write complete code points only
+    (never half of a surrogate pair or of a UTF-8 sequence) up to
+    `capacity - 1` units, then a 0 unit when `capacity > 0`, and return the
+    units of the whole conversion; the result is complete when it is less
+    than `capacity`. A negative source length reads up to the first 0 unit.
+  - The code avoids three Host compiler limits: comparison results are
+    `int`, not `bool` (`trunc i32 to i1`); no `x < 0 ? -x : x`, which Clang
+    folds into `llvm.abs`; and bytes and units are loaded by functions that
+    are not inlined, because Clang narrows the range checks of a
+    zero-extended `i8` or `i16` load into unsigned `i8`/`i16` comparisons,
+    and `LowerScalar` lowers unsigned comparisons of `i32` and `i64` only
+    ("unsigned Udon comparison supports only i32/i64").
+- TODO: `udonSortInt32` and `udonSortFloat` over `System.Array.Sort` need a
+  compiler operation that sorts Host memory through a managed array (a raw
+  heap object), which udonclc does not have yet.
+
 ## Linking at the MLIR level
 
 `LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:
@@ -448,3 +508,14 @@ library functions.
   it fails with "requires a definition: sbrk". The Hosts that link only
   `UdonLibC::libc` have neither `malloc`, `free` nor `sbrk`, and no arena
   in their raw heap.
+- `udonhostutils-native` compiles the UdonHostUtils sources natively with
+  the pinned Clang (freestanding, without system headers) and runs their
+  behavior tests (`tests/runtime/udonhostutils_<module>.c`): every UTF-8
+  length, the maximum code point, overlong forms, encoded surrogates,
+  truncated sequences, unpaired surrogates, empty input and destinations
+  that are too small.
+- `udonhostutils-cmake-package` installs UdonCL, builds a Unity library
+  whose Host links `UdonHostUtils::utils` through the installed package,
+  checks its exports and that exactly the called helpers were linked, and
+  that a Host library without `UdonHostUtils::utils` does not find
+  `<udonhost/utf.h>`.
