@@ -127,6 +127,14 @@ A shader that draws while a step is in flight sees the state of some step;
 the binding makes no stronger promise (see the accessor's documentation in
 `binding.cs`).
 
+A second public buffer, `order` (`UDONCL_PUBLIC(float)`), holds the
+tetrahedral order of every molecule at the last `measure_liquid_fraction`: 4
+float words per molecule, `q, n, 0, 0`, where `n` is the number of order
+neighbors. Molecule `i` is texel `i` of `GetOrderTexture()` (a 2048-wide
+RGBA32 float texture; see `OrderTextureWidth` and `OrderTextureHeight`), so a
+display can colour each molecule by `q` (below 0.8 counts as liquid). Before
+the first measurement since `initialize` the texture holds no orders.
+
 The binding also offers `TryWriteParticles(float[])` and
 `StartReadParticles(float[], receiver, event)`, for a full copy of 32768
 words. The protocol does not use them. A write replaces state A, but the

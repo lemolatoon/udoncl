@@ -60,6 +60,10 @@ UDONCL_PROGRAM("water_md");
 /* State A: 8 float words per particle, x, y, z, 0, vx, vy, vz, 0 (A, A/fs).
  * The display reads it; U# may read and write it (CL_MEM_READ_WRITE). */
 UDONCL_PUBLIC(float) cl_mem particles;
+/* The tetrahedral order of every particle at the last measurement: 4 float
+ * words per particle, q, n (its order neighbors), 0, 0. The display may
+ * colour the particles by it. */
+UDONCL_PUBLIC(float) cl_mem order;
 
 static cl_context context;
 static cl_command_queue queue;
@@ -84,9 +88,7 @@ static cl_mem measured_neighbors;
 static cl_mem forces;
 /* The target temperature of every cell, uint 0.1 K units. */
 static cl_mem temperature;
-/* The tetrahedral order of every particle and the liquid fraction of every
- * cell, computed on demand. */
-static cl_mem order;
+/* The liquid fraction of every cell, computed on demand. */
 static cl_mem cell_fraction;
 
 static int initialized;

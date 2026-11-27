@@ -131,17 +131,20 @@ def check_unity_artifact(artifact):
         assert [(p["name"], p["kind"]) for p in export["parameters"]] == parameters, (name, export["parameters"])
         assert export["result"]["kind"] == "i32", (name, export["result"])
 
-    # The one public buffer is state A, which the display reads: 8 float
-    # words per particle, written and read by the Device and by U#.
+    # The public buffers the display reads: state A (8 float words per
+    # particle) and the order of the last measurement (4 float words per
+    # particle, q first), both written and read by the Device and by U#.
     buffers = manifest["device"]["buffers"]
-    public = [buffer for buffer in buffers if "public_access" in buffer]
-    assert [buffer["name"] for buffer in public] == ["particles"], public
-    particles = public[0]
-    assert particles["public_access"] == "inout", particles
-    assert particles["element_type"] == "float32", particles
-    assert particles["logical_bytes"] == ref.PARTICLES * ref.STATE_WORDS * 4, particles
-    assert particles["format"] == UNITY_TEXEL_FORMAT, particles
-    assert particles["source"] == {"kind": "host_variable", "symbol": "particles"}, particles
+    public = {buffer["name"]: buffer for buffer in buffers if "public_access" in buffer}
+    assert sorted(public) == ["order", "particles"], sorted(public)
+    for name, words in [("particles", ref.STATE_WORDS), ("order", ref.ORDER_WORDS)]:
+        buffer = public[name]
+        assert buffer["public_access"] == "inout", buffer
+        assert buffer["element_type"] == "float32", buffer
+        assert buffer["logical_bytes"] == ref.PARTICLES * words * 4, buffer
+        assert buffer["format"] == UNITY_TEXEL_FORMAT, buffer
+        assert buffer["source"] == {"kind": "host_variable", "symbol": name}, buffer
+    particles = public["particles"]
 
     kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
     assert set(kernels) == set(KERNELS), sorted(kernels)
@@ -180,6 +183,13 @@ def check_unity_artifact(artifact):
         "string completionEvent)",
         "public int TryWriteParticles(float[] source)",
         "public int StartReadParticles(float[] destination, UdonSharpBehaviour receiver, string completionEvent)",
+        "public RenderTexture GetParticlesTexture()",
+        "public const int ParticlesTextureWidth = 2048;",
+        "public const int ParticlesTextureHeight = 4;",
+        "public RenderTexture GetOrderTexture()",
+        "public const int OrderTextureWidth = 2048;",
+        f"public const int OrderTextureHeight = {public['order']['height']};",
+        "public int EnsureDeviceBuffersCreated()",
     ]:
         assert method in binding, method
     # While a step (or any export or readback) is pending, the binding
