@@ -1,0 +1,278 @@
+// Behavior of the UdonLibC <stdio.h> functions over the link-time I/O hooks
+// udonlibc_write and udonlibc_read. This file defines the hooks: they record
+// what each stream writes, can accept fewer bytes or fail, and read a
+// scripted input.
+
+#include <stdio.h>
+#include <string.h>
+#include <udonlibc/stdio_hooks.h>
+
+#include "udonlibc_test.h"
+
+// What udonlibc_write received for each file descriptor.
+static char written[3][64];
+static int written_size[3];
+static int write_calls;
+// The most bytes one udonlibc_write call accepts, or -1 for all of them.
+static int write_chunk;
+// The bytes udonlibc_write accepts in total before it returns 0, or -1.
+static int write_space;
+// udonlibc_write and udonlibc_read fail with -1.
+static int write_fails;
+static int read_fails;
+static int read_calls;
+static const char *input;
+static int input_size;
+
+int udonlibc_write(int fd, const void *buf, size_t n) {
+  ++write_calls;
+  if (write_fails || fd < 1 || fd > 2)
+    return -1;
+  int count = (int)n;
+  if (write_chunk >= 0 && count > write_chunk)
+    count = write_chunk;
+  if (write_space >= 0 && count > write_space)
+    count = write_space;
+  if (write_space >= 0)
+    write_space -= count;
+  memcpy(written[fd] + written_size[fd], buf, (size_t)count);
+  written_size[fd] += count;
+  return count;
+}
+
+int udonlibc_read(int fd, void *buf, size_t n) {
+  ++read_calls;
+  if (read_fails || fd != 0)
+    return -1;
+  int count = (int)n < input_size ? (int)n : input_size;
+  memcpy(buf, input, (size_t)count);
+  input += count;
+  input_size -= count;
+  return count;
+}
+
+static void reset(void) {
+  memset(written, 0, sizeof written);
+  written_size[0] = written_size[1] = written_size[2] = 0;
+  write_calls = read_calls = 0;
+  write_chunk = write_space = -1;
+  write_fails = read_fails = 0;
+  input = "";
+  input_size = 0;
+  clearerr(stdin);
+  clearerr(stdout);
+  clearerr(stderr);
+}
+
+static void feed(const char *text, int size) {
+  input = text;
+  input_size = size;
+}
+
+// What `fd` received, compared with the NUL-terminated `expected`.
+static int wrote(int fd, const char *expected) {
+  return written_size[fd] == (int)strlen(expected) &&
+         memcmp(written[fd], expected, strlen(expected)) == 0;
+}
+
+static void check_streams(void) {
+  reset();
+  CHECK(stdin != stdout && stdout != stderr && stdin != stderr);
+  CHECK(!feof(stdin) && !ferror(stdin));
+  CHECK(!feof(stdout) && !ferror(stdout));
+  CHECK(EOF < 0);
+}
+
+static void check_output(void) {
+  reset();
+  CHECK(putchar('A') == 'A');
+  // fputc and putc write the value converted to unsigned char.
+  CHECK(fputc(0x1ff, stdout) == 0xff);
+  CHECK(putc('b', stdout) == 'b');
+  CHECK(written_size[1] == 3 && written[1][0] == 'A' &&
+        (unsigned char)written[1][1] == 0xff && written[1][2] == 'b');
+
+  reset();
+  CHECK(puts("hi") >= 0);
+  CHECK(fputs("err", stderr) >= 0);
+  CHECK(fputs("", stdout) >= 0);
+  CHECK(wrote(1, "hi\n"));
+  CHECK(wrote(2, "err"));
+  CHECK(written_size[0] == 0);
+
+  reset();
+  CHECK(fwrite("abcdef", 2, 3, stdout) == 3);
+  CHECK(wrote(1, "abcdef"));
+  // Nothing is written for a zero size or count.
+  write_calls = 0;
+  CHECK(fwrite("abcdef", 0, 3, stdout) == 0);
+  CHECK(fwrite("abcdef", 2, 0, stdout) == 0);
+  CHECK(write_calls == 0);
+  CHECK(!ferror(stdout));
+
+  // Output is not buffered: fflush has nothing to write.
+  CHECK(fflush(stdout) == 0);
+  CHECK(fflush(stderr) == 0);
+  CHECK(fflush(NULL) == 0);
+  CHECK(wrote(1, "abcdef"));
+}
+
+static void check_short_writes(void) {
+  // A hook that accepts fewer bytes is called again for the rest.
+  reset();
+  write_chunk = 2;
+  CHECK(fwrite("abcde", 1, 5, stdout) == 5);
+  CHECK(puts("xyz") >= 0);
+  CHECK(wrote(1, "abcdexyz\n"));
+  CHECK(!ferror(stdout));
+
+  // A hook that accepts no more bytes (returns 0) ends the write: fwrite
+  // returns the complete elements written and sets the error indicator.
+  reset();
+  write_space = 4;
+  CHECK(fwrite("abcdef", 1, 6, stdout) == 4);
+  CHECK(ferror(stdout) && !feof(stdout));
+  CHECK(wrote(1, "abcd"));
+  reset();
+  write_space = 3;
+  CHECK(fwrite("abcdef", 2, 3, stdout) == 1);
+  CHECK(ferror(stdout));
+  reset();
+  write_space = 2;
+  CHECK(puts("abc") == EOF);
+  CHECK(ferror(stdout));
+  clearerr(stdout);
+  CHECK(!ferror(stdout));
+  reset();
+  write_space = 3;
+  // puts fails if the newline cannot be written.
+  CHECK(puts("abc") == EOF);
+  CHECK(fputs("x", stderr) == EOF);
+  CHECK(fputc('x', stderr) == EOF);
+  CHECK(ferror(stderr) && ferror(stdout));
+}
+
+static void check_write_errors(void) {
+  reset();
+  write_fails = 1;
+  CHECK(putchar('a') == EOF);
+  CHECK(ferror(stdout));
+  CHECK(fputs("a", stderr) == EOF);
+  CHECK(fwrite("ab", 1, 2, stderr) == 0);
+  CHECK(ferror(stderr));
+  // Writing stdin reaches the hook with file descriptor 0, which fails.
+  reset();
+  CHECK(fputc('a', stdin) == EOF);
+  CHECK(ferror(stdin));
+}
+
+static void check_input(void) {
+  reset();
+  feed("x\xffy", 3);
+  CHECK(fgetc(stdin) == 'x');
+  // A byte 0xff is 255, not EOF.
+  CHECK(getchar() == 0xff);
+  CHECK(getc(stdin) == 'y');
+  CHECK(!feof(stdin));
+  // An empty input (udonlibc_read returns 0) is the end of the file.
+  CHECK(fgetc(stdin) == EOF);
+  CHECK(feof(stdin) && !ferror(stdin));
+  // The end-of-file indicator is sticky (C11 7.21.7.1): new input is read
+  // only after clearerr.
+  feed("z", 1);
+  read_calls = 0;
+  CHECK(fgetc(stdin) == EOF);
+  CHECK(read_calls == 0);
+  clearerr(stdin);
+  CHECK(!feof(stdin));
+  CHECK(fgetc(stdin) == 'z');
+
+  // A failing read sets the error indicator.
+  reset();
+  read_fails = 1;
+  CHECK(fgetc(stdin) == EOF);
+  CHECK(ferror(stdin) && !feof(stdin));
+  // Reading stdout reaches the hook with file descriptor 1, which fails.
+  reset();
+  CHECK(fgetc(stdout) == EOF);
+  CHECK(ferror(stdout));
+}
+
+static void check_fgets(void) {
+  char line[16];
+  reset();
+  feed("line1\nline2", 11);
+  CHECK(fgets(line, sizeof line, stdin) == line);
+  CHECK(strcmp(line, "line1\n") == 0);
+  CHECK(fgets(line, sizeof line, stdin) == line);
+  CHECK(strcmp(line, "line2") == 0);
+  CHECK(feof(stdin));
+  // At the end of the file with nothing read, fgets returns NULL and leaves
+  // the array unchanged.
+  clearerr(stdin);
+  CHECK(fgets(line, sizeof line, stdin) == NULL);
+  CHECK(strcmp(line, "line2") == 0);
+
+  // At most n - 1 characters are read.
+  reset();
+  feed("abcdef", 6);
+  CHECK(fgets(line, 4, stdin) == line);
+  CHECK(strcmp(line, "abc") == 0);
+  CHECK(fgets(line, 2, stdin) == line);
+  CHECK(strcmp(line, "d") == 0);
+  // n == 1 stores only the terminator; n <= 0 fails. Neither reads.
+  read_calls = 0;
+  CHECK(fgets(line, 1, stdin) == line);
+  CHECK(line[0] == 0);
+  CHECK(fgets(line, 0, stdin) == NULL);
+  CHECK(read_calls == 0);
+  CHECK(fgets(line, sizeof line, stdin) == line);
+  CHECK(strcmp(line, "ef") == 0);
+
+  // A read error returns NULL.
+  reset();
+  read_fails = 1;
+  CHECK(fgets(line, sizeof line, stdin) == NULL);
+  CHECK(ferror(stdin));
+}
+
+static void check_fread(void) {
+  char data[16];
+  reset();
+  feed("abcdefg", 7);
+  memset(data, 0, sizeof data);
+  CHECK(fread(data, 2, 3, stdin) == 3);
+  CHECK(memcmp(data, "abcdef", 6) == 0);
+  CHECK(!feof(stdin));
+  // A partial element is not counted.
+  CHECK(fread(data, 2, 3, stdin) == 0);
+  CHECK(data[0] == 'g');
+  CHECK(feof(stdin) && !ferror(stdin));
+
+  reset();
+  feed("abc", 3);
+  read_calls = 0;
+  CHECK(fread(data, 0, 3, stdin) == 0);
+  CHECK(fread(data, 3, 0, stdin) == 0);
+  CHECK(read_calls == 0);
+  CHECK(fread(data, 1, 16, stdin) == 3);
+  CHECK(feof(stdin));
+
+  reset();
+  read_fails = 1;
+  CHECK(fread(data, 1, 4, stdin) == 0);
+  CHECK(ferror(stdin) && !feof(stdin));
+}
+
+int udonlibc_stdio_tests(udonlibc_test_failure *failure) {
+  report = failure;
+  check_streams();
+  check_output();
+  check_short_writes();
+  check_write_errors();
+  check_input();
+  check_fgets();
+  check_fread();
+  reset();
+  return failures;
+}

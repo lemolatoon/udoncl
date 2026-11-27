@@ -11,10 +11,13 @@ operation.
 
 - `libraries/udonlibc` (`UdonLibCConfig.cmake`, target `UdonLibC::libc`): the
   C standard library. It is active only for targets that link it.
-- A separate Udon-specific helper package holds non-standard helpers: bridges
-  between C buffers and `udon_int32_array_t`, UTF-16 helpers, and typed sorts
-  backed by `System.Array.Sort` (`udonSortInt32`, `udonSortFloat`). Standard
-  names stay in UdonLibC; UdonCL-only helpers use the `udon` camelCase prefix.
+- `libraries/udonhostutils` (`UdonHostUtilsConfig.cmake`, target
+  `UdonHostUtils::utils`, headers `<udonhost/...>`) holds the Udon-specific
+  helpers that are not part of the C standard: UTF-8 and UTF-16
+  conversions, bridges between C buffers and `udon_int32_array_t`, and
+  (not yet) typed sorts backed by `System.Array.Sort` (`udonSortInt32`,
+  `udonSortFloat`). Standard names stay in UdonLibC; UdonCL-only helpers use
+  the `udon` camelCase prefix.
 
 ## Source and build
 
@@ -39,7 +42,9 @@ operation.
 ## UdonLibC package
 
 - `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
-  the Picolibc sources, UdonLibC's own C sources (`src/math`), the MLIR
+  the Picolibc sources, UdonLibC's own C sources (`src/math`, `src/stdio`,
+  `src/malloc`), the Host C sources that consumers compile (`host/heap.c`,
+  `backends/stdio_buffer.c`), the MLIR
   modules of Udon extern stubs (`src/math/mathf.mlir`), the public include
   directories
   (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
@@ -57,7 +62,12 @@ operation.
   is built (target `udonlibc`, part of `all`): each C source is compiled
   with the Host flags of `udoncl_add_host_library` plus `-ffreestanding
   -fno-builtin` (Clang must not turn the loops of `memcpy` and `memset` into
-  calls of themselves), linked with `llvm-link` and imported with `udonclc
+  calls of themselves). The Picolibc sources see Picolibc's `libc/include`
+  before the UdonLibC replacement headers (`stdio.h`, `math.h`): the
+  `strto*` sources include Picolibc's tinystdio `<stdio.h>` through
+  `local-stdio.h`, while consumers and UdonLibC's own sources see the
+  UdonLibC headers. The objects are linked with `llvm-link` and imported
+  with `udonclc
   --emit-host-link-library` into `udonlibc.mlirbc`. Each extern stub module
   is verified and written as bytecode by `udoncl-opt` into
   `udonlibc-<name>.mlirbc` (`udonlibc-mathf.mlirbc`); the libraries define
@@ -65,7 +75,8 @@ operation.
   installed consumers free of Picolibc builds; they need only udonclc to
   link them.
 - The `UdonCLCompiler` install component puts the link libraries, the headers
-  (`share/udonlibc/include`, apart from the UdonCL headers every Host sees),
+  (`share/udonlibc/include`, apart from the UdonCL headers every Host sees;
+  an UdonLibC header replaces the Picolibc header of the same name),
   `UdonLibCSources.cmake` and `lib/cmake/UdonLibC/UdonLibCConfig.cmake` into
   the prefix, and Picolibc's `COPYING.picolibc` into
   `share/licenses/UdonCL/Picolibc.COPYING`. From a source tree the
@@ -145,8 +156,59 @@ operation.
   - `rand_r`: `udiv i64` by 127773, the halved division only.
 
   `stdlib.h` also declares functions UdonLibC does not provide yet, such as
-  `strtod`, `atof` and `malloc`; calling them fails at link time ("requires
-  a definition").
+  `strtod`, `atof`, `aligned_alloc` and `reallocarray`; calling them fails
+  at link time ("requires a definition").
+
+- `stdlib.h` memory: `malloc`, `free`, `calloc` and `realloc` are
+  Picolibc's nano-malloc (`libc/stdlib/{malloc,free,calloc,realloc}.c`) in
+  `udonlibc.mlirbc`. They take memory from `sbrk`, which a Host library
+  provides: the bundled arena `UdonLibC::heap` or the Host's own `sbrk`.
+  A Host that calls `malloc` without one fails to compile with "Unity
+  library helper requires a definition: sbrk".
+  - `UdonLibC::heap` (`libraries/udonlibc/host/heap.c`) defines `sbrk` over
+    a static array of `UDONLIBC_HEAP_BYTES` bytes (default 65536), aligned
+    to `max_align_t`. The link library is built once, but each Host sizes
+    its arena, so like `UdonLibC::stdio_buffer` it is Host C installed as
+    source (`share/udonlibc/host`) that links `UdonLibC::libc` and joins
+    the unit of the linking Host library, whose definitions apply to it:
+
+    ```cmake
+    target_link_libraries(app INTERFACE UdonLibC::heap)
+    target_compile_definitions(app INTERFACE UDONLIBC_HEAP_BYTES=16384)
+    ```
+
+    As a separate `HOST_LIBRARIES` entry it is its own unit and gets the
+    default size.
+  - `sbrk` only grows the arena. When it cannot hold the increment, `sbrk`
+    sets `errno` to `ENOMEM` and returns `(void *)-1`, and `malloc`,
+    `calloc` and `realloc` return `NULL` with `errno == ENOMEM`; `realloc`
+    keeps the block. `calloc` also fails with `ENOMEM` when `n * size`
+    overflows. Freed blocks are kept in an address-ordered free list and
+    merged with their neighbors; there are no small-block buckets
+    (`__MALLOC_SMALL_BUCKET` is off). nano-malloc zeroes every block it
+    returns. `malloc(0)` returns a minimal block, `realloc(NULL, n)` is
+    `malloc(n)` and `realloc(p, 0)` frees `p` and returns `NULL`. A double
+    free is ignored and sets `errno` to `ENOMEM`. The lock is a no-op
+    (`__SINGLE_THREAD`).
+  - The arena is part of the raw heap only of a Host that links
+    `UdonLibC::heap`: a Host that links only `UdonLibC::libc` has no `sbrk`
+    and no arena, whether or not it calls other library functions. The
+    arena is not part of `UdonLibC::libc` because udonclc keeps an
+    unreferenced Host global in the raw heap: the `sbrk` of a Host that
+    never calls `malloc` is removed, but its arena would stay.
+  - `src/malloc/{malloc,free,calloc,realloc}.c` include the vendored
+    sources unmodified after `src/malloc/alias.h`, which works around two
+    Host compiler limits. Picolibc defines `free` as an LLVM alias of
+    `__malloc_free` (`__strong_reference`), and `LinkHostLibraries` does not
+    link aliases, so `__strong_reference` is undefined after
+    `<sys/cdefs.h>` and `local-malloc.h` names `free` and `malloc`
+    directly. `_is_free` returns `bool` from `size & 1`, which Clang folds
+    into `trunc i32 to i1`, and the Udon scalar lowering truncates only i64
+    to i32 and i32 to i8 or i16 ("unsupported integer truncation"), so
+    `bool` is `int` in these sources.
+  - Not provided: `memalign`, `aligned_alloc`, `posix_memalign`,
+    `malloc_usable_size`, `reallocarray`, `mallinfo` and the other
+    `malloc.h` extensions.
 
 - `math.h`: UdonLibC's own header, not Picolibc's, which is built around
   `double`. It declares only `float` functions, `float_t`, `HUGE_VALF`,
@@ -190,6 +252,166 @@ operation.
     structure and becomes a call of `modff` with a stack slot for the
     integral part. No function sets `errno` or raises floating-point exceptions
     (`math_errhandling` is 0).
+
+- `stdio.h` (stage 1): UdonLibC's own header and code
+  (`libraries/udonlibc/src/stdio`), not Picolibc's tinystdio. A tinystdio
+  `FILE` carries `put`, `get` and `flush` function pointers, which need
+  indirect calls, and its `printf`/`scanf` families need varargs; stage 3
+  moves to tinystdio once indirect calls are lowered. It provides `fputc`,
+  `putc`, `putchar`, `fputs`, `puts`, `fwrite`, `fflush`, `fgetc`, `getc`,
+  `getchar`, `fgets`, `fread`, `feof`, `ferror`, `clearerr`, `EOF` and the
+  streams `stdin`, `stdout` and `stderr`, and declares nothing else.
+  - `FILE` is opaque (`struct __file`, spelled as in Picolibc's `wchar.h`).
+    The streams are its only objects: each is one byte of the library array
+    `__udonlibc_streams[3]`, which holds the stream's end-of-file and error
+    indicators, and its index is the stream's file descriptor (0, 1, 2).
+    They are not `FILE` structures because `LinkHostLibraries` links a
+    Host declaration of a library global only if both have the same type,
+    and the Host's incomplete `struct __file` is not the library's (which
+    `llvm-link` also merges with an isomorphic structure such as `div_t`).
+  - Every function reads and writes through two link-time hooks declared
+    in `<udonlibc/stdio_hooks.h>`: `int udonlibc_write(int fd, const void
+    *buf, size_t n)` and `int udonlibc_read(int fd, void *buf, size_t n)`.
+    Each returns the bytes it transferred or -1 on an error; a read of 0 is
+    the end of the file (no input available). Exactly one provider defines
+    them: a bundled backend (`UdonLibC::stdio_buffer`) or the Host's own
+    definitions. A Host that calls a stdio function without a provider fails
+    to compile with "Unity library helper requires a definition:
+    udonlibc_write".
+  - Nothing is buffered. `fwrite`, `fputs` and `fputc` call `udonlibc_write`
+    again for the rest of a partial write; a return of 0 or -1 ends the
+    write and sets the error indicator, and `fwrite` returns the complete
+    elements written. `fflush` has nothing to write and returns 0. `fgetc`
+    and `fgets` read one byte per `udonlibc_read` call, so no byte after a
+    newline is consumed.
+  - The end-of-file indicator is sticky (C11 7.21.7.1): once `udonlibc_read`
+    returned 0, every read returns `EOF` without calling the hook until
+    `clearerr`. A Host that waits for U# to supply more input calls
+    `clearerr(stdin)` before it reads again.
+  - `UdonLibC::stdio_buffer` (`libraries/udonlibc/backends/stdio_buffer.c`)
+    is the bundled buffer backend. It is Host C, not a link library: its
+    exports must be part of the program and a link library must not use
+    UdonCL annotations. `UdonLibCConfig.cmake` defines it as a Host library
+    over the installed source (`share/udonlibc/backends`) that links
+    `UdonLibC::libc`, so a Host links it like any CMake library and its
+    source joins the Host unit, compiled with the Host's definitions:
+
+    ```cmake
+    target_link_libraries(app INTERFACE UdonLibC::stdio_buffer)
+    target_compile_definitions(app INTERFACE UDONLIBC_STDIO_BUFFER_BYTES=1024)
+    ```
+
+    It defines the hooks over three ring buffers in Host memory, one per
+    stream, of `UDONLIBC_STDIO_BUFFER_BYTES` bytes each (default 4096). The
+    capacity must be a power of two: a position masked with the capacity
+    minus one is an index the Host memory recovery proves in bounds. U#
+    calls three exports, which run also while another export is suspended
+    (`UDONCL_EXPORT_WHILE_BUSY`; the hooks never suspend, so no buffer is
+    in the middle of an update):
+    - `UdonlibcStdioDrain(int fd, int[] bytes)` moves up to
+      `bytes.Length` buffered bytes of stdout (1) or stderr (2), oldest
+      first, into `bytes` and returns how many it moved (-1 for another
+      fd). Each element is one byte, 0 to 255: the output is UTF-8 when the
+      Host writes UTF-8, and decoding it into a `string` is left to U# or to
+      the helper package.
+    - `UdonlibcStdioPending(int fd)` returns the bytes buffered for fd:
+      output not yet drained, or input not yet read (fd 0).
+    - `UdonlibcStdioFeed(int[] bytes, int count)` appends the low 8 bits of
+      the first `count` elements (at most `bytes.Length`) to stdin and
+      returns how many fit.
+
+    A full output buffer accepts no more bytes: `udonlibc_write` stores what
+    fits and returns that count, so the stdio function sees a short write,
+    returns its failure value (`fwrite` the complete elements written) and
+    sets the stream's error indicator. The buffered bytes are kept and the
+    newest are dropped, so U# never sees a stream with its beginning cut
+    off. A full stdin likewise takes only what fits. An empty stdin reads 0
+    bytes, which is the end of the file. A Host that links the backend and
+    also defines the hooks fails to link ("symbol multiply defined").
+  - TODO: a `Debug.Log` backend (`UnityEngine.Debug.Log` of each line of
+    stdout and stderr) needs an Udon operation that builds a
+    `System.String` from Host bytes, which the compiler does not have yet.
+
+## UdonHostUtils package
+
+- `libraries/udonhostutils/UdonHostUtilsSources.cmake` lists the C sources
+  (`src`) and the public include directory (`include`, `<udonhost/...>`).
+  The sources use no UdonCL annotations and no C library function, so
+  UdonHostUtils is a Host link library like UdonLibC, not Host C that every
+  consumer compiles: `libraries/udonhostutils/CMakeLists.txt` compiles them
+  with the Host flags plus `-ffreestanding -fno-builtin`, links them with
+  `llvm-link` and imports them with `udonclc --emit-host-link-library` into
+  `udonhostutils.mlirbc` (target `udonhostutils`, part of `all`), and
+  udonclc links only the helpers a Host calls. UdonHostUtils does not need
+  UdonLibC.
+- The `UdonCLCompiler` install component puts the link library and the
+  headers into `share/udonhostutils` (apart from the UdonCL headers every
+  Host sees) and `UdonHostUtilsConfig.cmake` into
+  `lib/cmake/UdonHostUtils`. From a source tree the configuration uses
+  `build/udoncl/libraries/udonhostutils/udonhostutils.mlirbc`;
+  `UDONHOSTUTILS_LINK_LIBRARY` overrides the path. `UdonHostUtils::utils`
+  is a Host library without sources that carries the include directory and
+  the link library (`UDONCL_HOST_LINK_LIBRARIES`):
+
+  ```cmake
+  find_package(UdonHostUtils 0.1 CONFIG REQUIRED)
+  target_link_libraries(app INTERFACE UdonHostUtils::utils)
+  ```
+
+- Lengths, capacities and offsets are `int32_t` and count units: bytes of
+  UTF-8 (`char`), code units of UTF-16 (`uint16_t`, the units of a
+  `System.String`) or array elements.
+- `<udonhost/utf.h>`: `udonUtf8Decode`, `udonUtf8Encode`, `udonUtf16Decode`,
+  `udonUtf16Encode`, `udonUtf8ToUtf16`, `udonUtf16ToUtf8`,
+  `udonUtf8CodePointCount` and `udonUtf16CodePointCount`.
+  - An invalid sequence decodes to U+FFFD, one per maximal subpart (The
+    Unicode Standard 3.9, as in the WHATWG Encoding Standard): overlong
+    forms, encoded surrogates and values above U+10FFFF are replaced byte by
+    byte, a truncated sequence once, and an unpaired UTF-16 surrogate once.
+    Encoding a value that is not a scalar value encodes U+FFFD.
+  - The decoders return the units consumed and the encoders the units
+    produced, negated when the input was invalid and U+FFFD was used; the
+    encoders write nothing when the capacity is too small. A decoder with
+    an empty input returns 0 and stores nothing.
+  - The converters follow `snprintf`: they write complete code points only
+    (never half of a surrogate pair or of a UTF-8 sequence) up to
+    `capacity - 1` units, then a 0 unit when `capacity > 0`, and return the
+    units of the whole conversion; the result is complete when it is less
+    than `capacity`. A negative source length reads up to the first 0 unit.
+  - The code avoids three Host compiler limits: comparison results are
+    `int`, not `bool` (`trunc i32 to i1`); no `x < 0 ? -x : x`, which Clang
+    folds into `llvm.abs`; and bytes and units are loaded by functions that
+    are not inlined, because Clang narrows the range checks of a
+    zero-extended `i8` or `i16` load into unsigned `i8`/`i16` comparisons,
+    and `LowerScalar` lowers unsigned comparisons of `i32` and `i64` only
+    ("unsigned Udon comparison supports only i32/i64").
+- `<udonhost/array.h>` bridges C buffers and the Udon objects of
+  `<udoncl/array.h>` and `<udoncl/string.h>`:
+  - `udonInt32ArrayWrite` and `udonInt32ArrayRead` copy `int32_t` elements
+    from and to `array[offset, offset + count)`, and
+    `udonInt32ArrayWriteBytes` and `udonInt32ArrayReadBytes` copy bytes
+    (elements 0 to 255; the low 8 bits of each element). The range is
+    clamped to the array (nothing for a negative offset or count, or an
+    offset beyond the array) and they return the elements copied.
+  - `udonInt32ArrayWriteUtf16` writes the UTF-16 units of UTF-8 text into
+    the elements from `offset` on, one unit per element, for U# to build a
+    `string` from them. It writes the code points that fit completely, no
+    terminator, and returns the units of the whole text.
+  - `udonStringToUtf16` copies the units of a `udon_string_t` unchanged and
+    `udonStringToUtf8` converts it to UTF-8 (unpaired surrogates become
+    U+FFFD), both `snprintf`-style.
+  - The Udon objects are read and written only through the accessors
+    (`SystemInt32Array.__Get`/`__Set`/`__get_Length`,
+    `SystemString.__get_Length` and `ToCharArray` of one unit), which stay
+    declarations in the link library and are lowered in the linking Host.
+    Helpers that take an Udon object are `always_inline`, so the objects
+    are passed only to the public functions.
+  - `src/utf.c` shares its decoder and encoder with `src/array.c` as
+    external definitions with reserved names (`__udonhost_decode_utf8`,
+    ...), which the Host links with the bridges.
+- TODO: `udonSortInt32` and `udonSortFloat` over `System.Array.Sort` need a
+  compiler operation that sorts Host memory through a managed array (a raw
+  heap object), which udonclc does not have yet.
 
 ## Linking at the MLIR level
 
@@ -312,12 +534,14 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
 
 1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number
    conversion and `rand`, `errno`, the `float` subset of `math.h`, and
-   `putchar`/`puts`/`fputs`/`fwrite`/`fgetc`/`fgets`. stdio goes through link-time
-   hooks `udonlibc_write`/`udonlibc_read`. The bundled backends are a
-   `Debug.Log` backend and a buffer backend that U# drains and fills; a user
-   may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
-   nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB).
-   Exhaustion returns `NULL` with `errno = ENOMEM`.
+   the byte I/O of `stdio.h` (`putchar`, `puts`, `fputs`, `fwrite`, `fgetc`,
+   `fgets`, `fread`, ...). stdio goes through link-time hooks
+   `udonlibc_write`/`udonlibc_read`. The bundled backends are a buffer
+   backend that U# drains and fills (`UdonLibC::stdio_buffer`) and a
+   `Debug.Log` backend (not yet: it needs `System.String` construction); a
+   user may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
+   nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB,
+   `UdonLibC::heap`). Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler, then the `printf` family.
 3. Indirect calls lowered to a switch over function ids, then `qsort`,
    `bsearch` and Picolibc `FILE` streams.
@@ -348,10 +572,49 @@ library functions.
   `<stdlib.h>`. The C `math.h` functions are compared bit for bit with the
   native C library, which the test names with assembler labels
   (`native_truncf` is `truncf`); the extern stubs have no native
-  counterpart.
+  counterpart. The `stdio.h` functions are renamed with
+  `#pragma redefine_extname`, because the Picolibc `strto*` sources include
+  Picolibc's tinystdio `<stdio.h>`, whose `FILE` differs. The stdio test
+  defines `udonlibc_write` and `udonlibc_read` itself: they record the
+  output of each stream, can accept fewer bytes or fail, and read a
+  scripted input. The stdio buffer backend defines the hooks too, so its
+  test (with `UDONLIBC_STDIO_BUFFER_BYTES=8`) is a second executable,
+  `udonlibc-native-stdio-buffer`, that links the backend instead. The
+  malloc test runs nano-malloc over `host/heap.c` with
+  `UDONLIBC_HEAP_BYTES=4096`: block reuse, `calloc` zeroing and overflow,
+  `realloc` growing, shrinking, `NULL` and 0, and exhaustion of the arena
+  with `ENOMEM`, then merging of the freed blocks. Its checks depend only
+  on the arena size, because the native chunk header and alignment differ
+  from the SPIR Host.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
   exactly the called library functions were linked, that the `math.h` stubs
   call the expected `UnityEngineMathf` externs, and that a Host library
-  without `UdonLibC::libc` does not find the UdonLibC headers.
+  without `UdonLibC::libc` does not find the UdonLibC headers. A Host that
+  uses `stdio.h` with its own hooks links only the stdio functions it calls;
+  one without a provider of the hooks fails with "requires a definition:
+  udonlibc_write". A Host that links `UdonLibC::stdio_buffer` with a
+  capacity of 1024 has the backend's exports next to its own and calls the
+  `SystemInt32Array` externs; one that also defines the hooks fails to
+  link. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
+  links `UdonLibC::heap` links them and `sbrk` and has an arena of
+  `UDONLIBC_HEAP_BYTES` (4096) bytes; the same Host with the default arena
+  has exactly 65536 - 4096 bytes more raw heap. Without `UdonLibC::heap`
+  it fails with "requires a definition: sbrk". The Hosts that link only
+  `UdonLibC::libc` have neither `malloc`, `free` nor `sbrk`, and no arena
+  in their raw heap.
+- `udonhostutils-native` compiles the UdonHostUtils sources natively with
+  the pinned Clang (freestanding, without system headers) and runs their
+  behavior tests (`tests/runtime/udonhostutils_<module>.c`): every UTF-8
+  length, the maximum code point, overlong forms, encoded surrogates,
+  truncated sequences, unpaired surrogates, empty input and destinations
+  that are too small, and the bridges on the native `udon_int32_array_t`
+  and `udon_string_t` structures with clamped offsets and counts.
+- `udonhostutils-cmake-package` installs UdonCL, builds a Unity library
+  whose Host links `UdonHostUtils::utils` through the installed package,
+  checks its exports and that exactly the called helpers were linked, and
+  that a Host library without `UdonHostUtils::utils` does not find
+  `<udonhost/utf.h>`. A Host whose exports take an `int[]` and a `string`
+  calls the `SystemInt32Array` and `SystemString` externs through the
+  bridges.

@@ -17,7 +17,9 @@ import sys
 
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
-MODULES = ['string', 'ctype', 'stdlib', 'math']
+MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio', 'malloc']
+# The arena of malloc in the native tests (UDONLIBC_HEAP_BYTES).
+HEAP_BYTES = 4096
 
 
 def run(command):
@@ -39,6 +41,12 @@ def main():
                         help='Picolibc include directory relative to '
                              'third_party/picolibc')
     parser.add_argument('--definition', action='append', default=[])
+    parser.add_argument('--heap-source', action='append', default=[],
+                        help='Host source of the malloc arena relative to '
+                             'libraries/udonlibc')
+    parser.add_argument('--stdio-buffer-source', action='append', default=[],
+                        help='stdio buffer backend source relative to '
+                             'libraries/udonlibc')
     args = parser.parse_args()
     root = args.root.resolve()
     picolibc = root / 'third_party/picolibc'
@@ -59,30 +67,63 @@ def main():
     objects = []
     for index, source in enumerate(args.source):
         objects.append(output / f'{index}-{Path(source).stem}{extension}')
-        run([args.clang, *library_flags,
+        # Picolibc's headers come before the UdonLibC replacements, as in
+        # libraries/udonlibc/CMakeLists.txt.
+        run([args.clang, f'-I{picolibc / "libc/include"}', *library_flags,
              *(f'-I{picolibc / include}' for include in args.private_include),
              '-c', picolibc / source, '-o', objects[-1]])
     for source in args.udonlibc_source:
         objects.append(output / f'{len(objects)}-{Path(source).stem}{extension}')
         run([args.clang, *library_flags, '-c',
              root / 'libraries/udonlibc' / source, '-o', objects[-1]])
+    # The arena of malloc is Host C that every consumer compiles with its
+    # own UDONLIBC_HEAP_BYTES; the tests use a small one.
+    heap_flags = [*library_flags, f'-DUDONLIBC_HEAP_BYTES={HEAP_BYTES}']
+    for source in args.heap_source:
+        objects.append(output / f'heap-{Path(source).stem}{extension}')
+        run([args.clang, *heap_flags, '-c',
+             root / 'libraries/udonlibc' / source, '-o', objects[-1]])
     tests = []
     for module in MODULES:
         tests.append(output / f'udonlibc_{module}{extension}')
-        run([args.clang, *library_flags, '-c',
+        run([args.clang, *heap_flags, '-c',
              root / f'tests/runtime/udonlibc_{module}.c', '-o', tests[-1]])
     main_object = output / f'udonlibc_main{extension}'
     run([args.clang, *runtime, '-std=c11', '-c',
          root / 'tests/runtime/udonlibc_main.c', '-o', main_object])
-    executable = output / ('udonlibc-native' +
-                           ('.exe' if sys.platform == 'win32' else ''))
-    run([args.clang, *runtime, main_object, *tests, *objects, '-o',
-         executable])
+    run_tests(args.clang, runtime, output / 'udonlibc-native',
+              [main_object, *tests, *objects], MODULES)
+
+    # The stdio buffer backend (UdonLibC::stdio_buffer) defines the stdio
+    # hooks like udonlibc_stdio.c, so it gets its own executable. It is Host
+    # C that uses the UdonCL headers, and its test uses a small capacity.
+    buffer_flags = [*library_flags, f'-I{root / "include"}',
+                    '-DUDONLIBC_STDIO_BUFFER_BYTES=8']
+    buffer_objects = []
+    for source in args.stdio_buffer_source:
+        buffer_objects.append(output / f'buffer-{Path(source).stem}{extension}')
+        run([args.clang, *buffer_flags, '-c',
+             root / 'libraries/udonlibc' / source, '-o', buffer_objects[-1]])
+    buffer_test = output / f'udonlibc_stdio_buffer{extension}'
+    run([args.clang, *buffer_flags, '-c',
+         root / 'tests/runtime/udonlibc_stdio_buffer.c', '-o', buffer_test])
+    buffer_main = output / f'udonlibc_main_stdio_buffer{extension}'
+    run([args.clang, *runtime, '-std=c11', '-DUDONLIBC_STDIO_BUFFER_MAIN',
+         '-c', root / 'tests/runtime/udonlibc_main.c', '-o', buffer_main])
+    run_tests(args.clang, runtime, output / 'udonlibc-native-stdio-buffer',
+              [buffer_main, buffer_test, *buffer_objects, *objects],
+              ['stdio_buffer'])
+
+
+def run_tests(clang, runtime, executable, objects, modules):
+    if sys.platform == 'win32':
+        executable = executable.with_suffix('.exe')
+    run([clang, *runtime, *objects, '-o', executable])
     result = subprocess.run([str(executable)], text=True, capture_output=True)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     assert result.returncode == 0, result.returncode
-    for module in MODULES:
+    for module in modules:
         assert f'udonlibc_{module}=passed' in result.stdout, result.stdout
 
 

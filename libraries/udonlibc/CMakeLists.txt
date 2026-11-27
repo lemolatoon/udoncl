@@ -34,11 +34,19 @@ foreach(_include IN LISTS UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES)
   list(APPEND _flags "-I${_picolibc}/${_include}")
 endforeach()
 
-# Every vendored Picolibc header and the UdonLibC headers.
+# Every vendored Picolibc header and the UdonLibC headers, and the Picolibc
+# sources that UdonLibC sources include (src/malloc).
 file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
      "${_picolibc}/libc/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
+foreach(_source IN ITEMS malloc free calloc realloc)
+  list(APPEND _headers "${_picolibc}/libc/stdlib/${_source}.c")
+endforeach()
 
+# The Picolibc sources see Picolibc's headers before the UdonLibC
+# replacements (stdio.h, math.h), which serve consumers and the UdonLibC
+# sources: the strto* sources include Picolibc's tinystdio <stdio.h> through
+# local-stdio.h. picolibc.h, which Picolibc does not ship, is still found.
 set(_sources)
 foreach(_source IN LISTS UDONLIBC_PICOLIBC_SOURCES)
   list(APPEND _sources "${_picolibc}/${_source}")
@@ -51,12 +59,17 @@ foreach(_source IN LISTS _sources)
   file(RELATIVE_PATH _relative "${PROJECT_SOURCE_DIR}" "${_source}")
   string(MAKE_C_IDENTIFIER "${_relative}" _name)
   set(_object "${CMAKE_CURRENT_BINARY_DIR}/objects/${_name}.bc")
+  set(_source_flags)
+  string(FIND "${_source}" "${_picolibc}/" _picolibc_prefix)
+  if(_picolibc_prefix EQUAL 0)
+    set(_source_flags "-I${_picolibc}/libc/include")
+  endif()
   add_custom_command(
     OUTPUT "${_object}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory
             "${CMAKE_CURRENT_BINARY_DIR}/objects"
-    COMMAND "${UDONLIBC_CLANG}" ${_flags} -emit-llvm -c "${_source}"
-            -o "${_object}"
+    COMMAND "${UDONLIBC_CLANG}" ${_source_flags} ${_flags} -emit-llvm -c
+            "${_source}" -o "${_object}"
     DEPENDS "${_source}" ${_headers}
     COMMENT "Compiling UdonLibC source ${_relative}"
     VERBATIM)
@@ -97,17 +110,35 @@ install(FILES ${_link_libraries}
   DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc"
   COMPONENT UdonCLCompiler)
 # The headers go to their own directory: only Host C that links
-# UdonLibC::libc sees them, never the other UdonCL headers' consumers.
+# UdonLibC::libc sees them, never the other UdonCL headers' consumers. The
+# UdonLibC headers replace the Picolibc headers of the same name (stdio.h).
+file(GLOB _replacements RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/include"
+     CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 foreach(_include IN LISTS UDONLIBC_INCLUDE_DIRECTORIES)
+  set(_excludes)
+  if(NOT _include STREQUAL "libraries/udonlibc/include")
+    foreach(_replacement IN LISTS _replacements)
+      string(REPLACE "." "\." _replacement "${_replacement}")
+      list(APPEND _excludes REGEX "/${_include}/${_replacement}$" EXCLUDE)
+    endforeach()
+  endif()
   install(DIRECTORY "${PROJECT_SOURCE_DIR}/${_include}/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc/include"
     COMPONENT UdonCLCompiler
-    FILES_MATCHING PATTERN "*.h")
+    FILES_MATCHING PATTERN "*.h" ${_excludes})
 endforeach()
 install(FILES "${_picolibc}/COPYING.picolibc"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/UdonCL"
   RENAME Picolibc.COPYING
   COMPONENT UdonCLCompiler)
+# The Host C sources of the malloc arena and of the stdio buffer backend,
+# which consumers compile.
+foreach(_source IN LISTS UDONLIBC_HEAP_SOURCES UDONLIBC_STDIO_BUFFER_SOURCES)
+  get_filename_component(_directory "${_source}" DIRECTORY)
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_source}"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc/${_directory}"
+    COMPONENT UdonCLCompiler)
+endforeach()
 # The configuration consumers are compiled with (UdonLibCConfig.cmake).
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/UdonLibCSources.cmake"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc"

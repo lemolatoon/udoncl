@@ -58,6 +58,11 @@ long long strtoll(const char *__restrict, char **__restrict, int)
     UDONLIBC_RENAME(strtoll);
 unsigned long long strtoull(const char *__restrict, char **__restrict, int)
     UDONLIBC_RENAME(strtoull);
+void *malloc(size_t) UDONLIBC_RENAME(malloc);
+void free(void *) UDONLIBC_RENAME(free);
+void cfree(void *) UDONLIBC_RENAME(cfree);
+void *calloc(size_t, size_t) UDONLIBC_RENAME(calloc);
+void *realloc(void *, size_t) UDONLIBC_RENAME(realloc);
 int rand(void) UDONLIBC_RENAME(rand);
 void srand(unsigned) UDONLIBC_RENAME(srand);
 int rand_r(unsigned *) UDONLIBC_RENAME(rand_r);
@@ -68,6 +73,28 @@ void srandom(unsigned) UDONLIBC_RENAME(srandom);
 #pragma redefine_extname div udonlibc_div
 #pragma redefine_extname ldiv udonlibc_ldiv
 #pragma redefine_extname lldiv udonlibc_lldiv
+
+// <stdio.h>: the Picolibc sources include Picolibc's own <stdio.h>
+// (tinystdio, through local-stdio.h), whose FILE differs from the UdonLibC
+// FILE, so these functions are renamed without declaring their types.
+#pragma redefine_extname fputc udonlibc_fputc
+#pragma redefine_extname putc udonlibc_putc
+#pragma redefine_extname putchar udonlibc_putchar
+#pragma redefine_extname fputs udonlibc_fputs
+#pragma redefine_extname puts udonlibc_puts
+#pragma redefine_extname fwrite udonlibc_fwrite
+#pragma redefine_extname fflush udonlibc_fflush
+#pragma redefine_extname fgetc udonlibc_fgetc
+#pragma redefine_extname getc udonlibc_getc
+#pragma redefine_extname getchar udonlibc_getchar
+#pragma redefine_extname fgets udonlibc_fgets
+#pragma redefine_extname fread udonlibc_fread
+#pragma redefine_extname feof udonlibc_feof
+#pragma redefine_extname ferror udonlibc_ferror
+#pragma redefine_extname clearerr udonlibc_clearerr
+
+// <unistd.h>: the arena of malloc (heap.c).
+void *sbrk(ptrdiff_t) UDONLIBC_RENAME(sbrk);
 
 // <string.h>
 void *memchr(const void *, int, size_t) UDONLIBC_RENAME(memchr);

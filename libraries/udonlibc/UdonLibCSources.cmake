@@ -69,15 +69,40 @@ set(UDONLIBC_PICOLIBC_SOURCES
   libc/string/strtok_r.c)
 
 # UdonLibC's own C sources, relative to libraries/udonlibc: the <math.h>
-# functions that have no UnityEngineMathf extern and __fpclassifyf. They are built into
-# udonlibc.mlirbc with the Picolibc sources.
+# functions that have no UnityEngineMathf extern and __fpclassifyf, the
+# stage-1 <stdio.h> over the link-time hooks udonlibc_write and udonlibc_read,
+# which a backend or the Host defines, and Picolibc's nano-malloc
+# (libc/stdlib/{malloc,free,calloc,realloc}.c), included unmodified by
+# src/malloc without LLVM aliases. They are built into udonlibc.mlirbc with
+# the Picolibc sources.
 set(UDONLIBC_SOURCES
+  src/malloc/calloc.c
+  src/malloc/free.c
+  src/malloc/malloc.c
+  src/malloc/realloc.c
   src/math/classify.c
   src/math/exponent.c
   src/math/fmaf.c
   src/math/fmodf.c
   src/math/rounding.c
-  src/math/sign.c)
+  src/math/sign.c
+  src/stdio/read.c
+  src/stdio/stream.c
+  src/stdio/write.c)
+
+# The arena of malloc (UdonLibC::heap), relative to libraries/udonlibc: sbrk
+# over a static array of UDONLIBC_HEAP_BYTES bytes. It is Host C, not part
+# of a link library, so every Host compiles it with its own
+# UDONLIBC_HEAP_BYTES.
+set(UDONLIBC_HEAP_SOURCES
+  host/heap.c)
+
+# The stdio buffer backend (UdonLibC::stdio_buffer), relative to
+# libraries/udonlibc. It is Host C with UdonCL exports, so it is not built
+# into a link library: it is installed as source and joins the Host unit of
+# each Unity library that links it.
+set(UDONLIBC_STDIO_BUFFER_SOURCES
+  backends/stdio_buffer.c)
 
 # Udon extern stubs written in MLIR, relative to libraries/udonlibc. Each is
 # built into its own Host link library, udonlibc-<name>.mlirbc.
