@@ -20,7 +20,19 @@
   files are not committed or redistributed by this repository; review that
   license before shipping weights in a build.
 - CMake, Ninja, Python and Git are build tools installed separately.
-- Unity, VRChat Worlds SDK, UdonSharp and Picolibc are not vendored here.
+- Picolibc: 1.8.12 (tag `1.8.12`, commit
+  `2ae376c6cdf4fef90ca2388ecf7a07457fa63cff`), https://github.com/picolibc/picolibc,
+  from the release tarball `picolibc-1.8.12.tar.xz` (SHA-256
+  `64e8c412e1c40fa6eb1a72d2b5cdbcbfe6ceca4cbea454edbad54557ffc747fa`).
+  `third_party/picolibc` vendors, unmodified and in the upstream layout, only
+  the `libc/` string, ctype, stdlib, errno, strto*, nano-malloc and header
+  files that UdonLibC uses, plus `picolibc.h.in` and `COPYING.picolibc`; file
+  digests are in its `SOURCE.json`. Licenses are per file: mostly BSD-style
+  (3-clause and 2-clause, including University of California and NetBSD
+  Foundation notices) and permissive Newlib notices (Cygnus Support, Red Hat,
+  Arm and others). `COPYING.picolibc` lists every file's copyright and
+  license; retain these notices when redistributing builds.
+- Unity, VRChat Worlds SDK and UdonSharp are not vendored here.
   SDK/package versions and their license terms must be recorded when P0 imports
   actual dependencies. No verified SDK version is currently asserted.
 - CI uses actions/checkout, actions/setup-python, actions/cache and

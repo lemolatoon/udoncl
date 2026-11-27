@@ -61,3 +61,6 @@ LICENSE text eol=lf
 third_party/llvm-project/** -whitespace
 # `*.txt` matches LICENSE.TXT only where Git ignores case.
 third_party/llvm-project/LICENSE.TXT text eol=lf
+# Picolibc's COPYING.picolibc has trailing whitespace and no extension.
+third_party/picolibc/** -whitespace
+third_party/picolibc/COPYING.picolibc text eol=lf
