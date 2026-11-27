@@ -1,3 +1,4 @@
+#include "LegalizeHostArith.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
@@ -130,6 +131,7 @@ struct LowerHostToUdonHLPass
       op->getResult(0).replaceAllUsesWith(selected.getResult());
       op->erase();
     }
+    legalizeHostArith(module);
     if (auto abi = module->getAttrOfType<IntegerAttr>("vrc.abi_version"))
       if (abi.getInt() != 1) {
         module.emitError("unsupported Host/Device ABI version");
