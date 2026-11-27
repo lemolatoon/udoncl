@@ -26,7 +26,7 @@ operation.
   udonclc with `--host-link-library <file>`. `udonclc --emit-host-link-library
   --host-llvm <lib.bc> -o <lib.mlirbc>` produces it from the linked LLVM IR
   of the library: the calling-convention normalization, `importLLVM` and the
-  math intrinsic rewrite the C Host gets, then MLIR bytecode (text for a
+  libcall intrinsic rewrite the C Host gets, then MLIR bytecode (text for a
   `.mlir` output). A link library must not use UdonCL annotations. `udoncl_add_unity_library` adds
   the flag when a target links `UdonLibC::libc`: a Host library target names
   its link libraries (absolute `.mlir`/`.mlirbc` paths) in the target
@@ -57,11 +57,13 @@ operation.
   (`llvm.func` linkage; `func.func` external/visibility).
 
 The pass runs right after `importLLVM` (LLVM dialect) for Picolibc and the
-Udon extern stubs. Before linking, `vrc-rewrite-math-intrinsics-to-libcalls`
-turns the scalar f32 math intrinsics Clang emits for C math functions that
-cannot set errno (`floorf` as `llvm.floor.f32`, `fmaxf` as `llvm.maxnum.f32`,
-...) back into C calls, so the libraries resolve them like any other call;
-`llvm.fabs` stays (it is expanded natively). udonclc links every `--host-link-library` module (the flag
+Udon extern stubs. Before linking, `vrc-rewrite-intrinsics-to-libcalls`
+turns the intrinsics Clang emits for C library functions that have no native
+Udon lowering back into C calls, so the libraries resolve them like any other
+call: the scalar f32 math intrinsics of the math functions that cannot set
+errno (`floorf` as `llvm.floor.f32`, `fmaxf` as `llvm.maxnum.f32`, ...) and
+`llvm.memmove`. `llvm.fabs` (expanded natively) and `llvm.memcpy` and
+`llvm.memset` (raised to `udonhl.memcpy`/`udonhl.memset`) stay. udonclc links every `--host-link-library` module (the flag
 may be repeated) into the C Host (`--host-llvm`) after calling-convention
 normalization and import, before the SROA/Mem2Reg cleanup and the raise
 passes, so pulled definitions are recovered together with the Host. This

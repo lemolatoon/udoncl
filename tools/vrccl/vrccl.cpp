@@ -1737,13 +1737,14 @@ LogicalResult rejectUnlinkedOpenCLHostCalls(const llvm::Module &module) {
   return success();
 }
 
-/// Turns the f32 math intrinsics Clang emits for C math functions (floorf,
-/// fmaxf, ...) of the imported C Host back into C calls, so that the Host
-/// link libraries resolve them like any other C call.
-LogicalResult rewriteUnityHostMathIntrinsics(ModuleOp host,
-                                             MLIRContext &context) {
+/// Turns the intrinsics Clang emits for C library functions without a
+/// native Udon lowering (f32 math such as floorf and fmaxf, memmove) of the
+/// imported C Host back into C calls, so that the Host link libraries
+/// resolve them like any other C call.
+LogicalResult rewriteUnityHostLibcallIntrinsics(ModuleOp host,
+                                                MLIRContext &context) {
   PassManager manager(&context);
-  manager.addPass(::vrc::createRewriteMathIntrinsicsToLibcallsPass());
+  manager.addPass(::vrc::createRewriteIntrinsicsToLibcallsPass());
   return manager.run(host);
 }
 
@@ -1768,7 +1769,7 @@ LogicalResult linkUnityHostLinkLibraries(ModuleOp host, MLIRContext &context) {
 }
 
 /// Imports the LLVM IR of a C library as a Host link library: the
-/// calling-convention normalization, import and math intrinsic rewrite that
+/// calling-convention normalization, import and libcall intrinsic rewrite that
 /// the C Host gets, so that the program that links the library only resolves
 /// and recovers it. The library has no UdonCL annotations.
 LogicalResult emitUnityHostLinkLibrary(StringRef input, StringRef output,
@@ -1800,7 +1801,7 @@ LogicalResult emitUnityHostLinkLibrary(StringRef input, StringRef output,
   udoncl::eraseHostAnnotations(*inputModule);
   auto library = ::vrc::importLLVM(std::move(inputModule), context);
   if (!library || failed(verify(*library)) ||
-      failed(rewriteUnityHostMathIntrinsics(*library, context)))
+      failed(rewriteUnityHostLibcallIntrinsics(*library, context)))
     return failure();
   std::error_code error;
   ToolOutputFile file(output, error, sys::fs::OF_None);
@@ -1871,7 +1872,7 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
     return failure();
   // The Host link libraries resolve the C Host, not the OpenCL AOT runtime.
   if (!linkedRuntime &&
-      (failed(rewriteUnityHostMathIntrinsics(*library, context)) ||
+      (failed(rewriteUnityHostLibcallIntrinsics(*library, context)) ||
        failed(linkUnityHostLinkLibraries(*library, context))))
     return failure();
   for (const std::string &symbol : annotations->exports) {
@@ -2889,7 +2890,7 @@ int main(int argc, char **argv) {
         return 1;
       module = ::vrc::importLLVM(std::move(inputModule), context);
       if (!module || failed(verify(*module)) ||
-          failed(rewriteUnityHostMathIntrinsics(*module, context)) ||
+          failed(rewriteUnityHostLibcallIntrinsics(*module, context)) ||
           failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;
       PassManager cleanup(&context);

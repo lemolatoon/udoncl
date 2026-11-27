@@ -1,4 +1,4 @@
-// RUN: %vrc-opt --split-input-file --vrc-rewrite-math-intrinsics-to-libcalls %s | %FileCheck %s
+// RUN: %vrc-opt --split-input-file --vrc-rewrite-intrinsics-to-libcalls %s | %FileCheck %s
 
 // Clang emits the f32 C math functions that cannot set errno (floorf, fmaxf,
 // ...) as LLVM intrinsics. The rewrite turns every scalar f32 math intrinsic
@@ -110,7 +110,7 @@ module {
 
 // -----
 
-// llvm.intr.fabs is expanded natively, memory intrinsics are raised, and
+// llvm.intr.fabs is expanded natively, memcpy and memset are raised, and
 // double and vector math has no Host representation: they stay.
 
 // CHECK-LABEL: llvm.func @kept(
@@ -131,5 +131,28 @@ module {
     %size = llvm.mlir.constant(4 : i32) : i32
     "llvm.intr.memset"(%p, %zero, %size) <{isVolatile = false}> : (!llvm.ptr, i8, i32) -> ()
     llvm.return %m : f32
+  }
+}
+
+// -----
+
+// memmove has no native Udon lowering: it becomes a call of the C memmove,
+// whose result (the destination) is unused. An i64 length is truncated to
+// the 32-bit size_t of the Udon ABI. A volatile memmove stays.
+
+// CHECK-LABEL: module {
+// CHECK: llvm.func @memmove(!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+// CHECK-LABEL: llvm.func @move(
+// CHECK-SAME: %[[D:[^:]+]]: !llvm.ptr, %[[S:[^:]+]]: !llvm.ptr, %[[N:[^:]+]]: i32, %[[W:[^:]+]]: i64)
+// CHECK: llvm.call @memmove(%[[D]], %[[S]], %[[N]]) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+// CHECK: %[[T:.+]] = llvm.trunc %[[W]] : i64 to i32
+// CHECK: llvm.call @memmove(%[[D]], %[[S]], %[[T]]) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+// CHECK: "llvm.intr.memmove"(%[[D]], %[[S]], %[[N]]) <{isVolatile = true}>
+module {
+  llvm.func @move(%d: !llvm.ptr, %s: !llvm.ptr, %n: i32, %w: i64) {
+    "llvm.intr.memmove"(%d, %s, %n) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i32) -> ()
+    "llvm.intr.memmove"(%d, %s, %w) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
+    "llvm.intr.memmove"(%d, %s, %n) <{isVolatile = true}> : (!llvm.ptr, !llvm.ptr, i32) -> ()
+    llvm.return
   }
 }

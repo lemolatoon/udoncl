@@ -1,9 +1,9 @@
-// Clang emits the C math functions that cannot set errno (floorf, fmaxf, ...)
-// as LLVM intrinsics. Udon has no instruction for them: they are implemented
-// by the C library (UdonLibC extern stubs or Picolibc code) that is linked
-// into the Host with LinkHostLibraries. This pass turns every scalar f32 math
-// intrinsic back into a call of its C function so that the linker resolves
-// it like any other C call.
+// Clang emits some C library functions as LLVM intrinsics: the f32 math
+// functions that cannot set errno (floorf, fmaxf, ...) and memmove. Udon has
+// no native lowering for them: they are implemented by the C library
+// (UdonLibC extern stubs or Picolibc code) that is linked into the Host with
+// LinkHostLibraries. This pass turns those intrinsics back into calls of
+// their C functions so that the linker resolves them like any other C call.
 
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -15,7 +15,7 @@
 using namespace mlir;
 
 namespace vrc {
-#define GEN_PASS_DEF_REWRITEMATHINTRINSICSTOLIBCALLSPASS
+#define GEN_PASS_DEF_REWRITEINTRINSICSTOLIBCALLSPASS
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h.inc"
 
 namespace {
@@ -24,7 +24,7 @@ namespace {
 /// llvm.intr.fabs is expanded natively before import and is not listed.
 /// roundeven is rintf: without a floating-point environment the rounding
 /// mode is always to nearest, ties to even.
-StringRef libcallName(Operation *op) {
+StringRef mathLibcallName(Operation *op) {
   return llvm::TypeSwitch<Operation *, StringRef>(op)
       .Case([](LLVM::FFloorOp) { return "floorf"; })
       .Case([](LLVM::FCeilOp) { return "ceilf"; })
@@ -57,39 +57,77 @@ bool isScalarF32(Operation *op) {
          llvm::all_of(op->getOperandTypes(), isF32);
 }
 
-struct RewriteMathIntrinsicsToLibcallsPass
-    : impl::RewriteMathIntrinsicsToLibcallsPassBase<
-          RewriteMathIntrinsicsToLibcallsPass> {
+struct RewriteIntrinsicsToLibcallsPass
+    : impl::RewriteIntrinsicsToLibcallsPassBase<
+          RewriteIntrinsicsToLibcallsPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
-    SmallVector<std::pair<Operation *, StringRef>> intrinsics;
+    SmallVector<std::pair<Operation *, StringRef>> math;
+    SmallVector<LLVM::MemmoveOp> moves;
     module.walk([&](Operation *op) {
-      StringRef name = libcallName(op);
+      if (auto move = dyn_cast<LLVM::MemmoveOp>(op)) {
+        // A volatile memmove keeps its intrinsic and is rejected later.
+        if (!move.getIsVolatile())
+          moves.push_back(move);
+        return;
+      }
+      StringRef name = mathLibcallName(op);
       if (!name.empty() && isScalarF32(op))
-        intrinsics.push_back({op, name});
+        math.push_back({op, name});
     });
-    if (intrinsics.empty())
+    if (math.empty() && moves.empty())
       return;
 
     SymbolTable symbols(module);
     OpBuilder builder(module.getContext());
-    for (auto [op, name] : intrinsics) {
+    Type f32 = builder.getF32Type();
+    for (auto [op, name] : math) {
+      auto type = LLVM::LLVMFunctionType::get(
+          f32, SmallVector<Type>(op->getNumOperands(), f32));
       FailureOr<LLVM::LLVMFuncOp> function =
-          getOrDeclare(op, name, symbols, builder);
+          getOrDeclare(op, name, type, symbols, builder);
       if (failed(function))
         return signalPassFailure();
       builder.setInsertionPoint(op);
-      auto call = LLVM::CallOp::create(builder, op->getLoc(), *function,
-                                       op->getOperands());
-      call.setCConv(function->getCConv());
+      LLVM::CallOp call =
+          createCall(builder, op->getLoc(), *function, op->getOperands());
       op->replaceAllUsesWith(call);
       op->erase();
     }
+    // void *memmove(void *, const void *, size_t), with the 32-bit size_t of
+    // the Udon ABI.
+    auto pointer = LLVM::LLVMPointerType::get(module.getContext());
+    Type i32 = builder.getI32Type();
+    auto memmoveType =
+        LLVM::LLVMFunctionType::get(pointer, {pointer, pointer, i32});
+    for (LLVM::MemmoveOp move : moves) {
+      FailureOr<LLVM::LLVMFuncOp> function =
+          getOrDeclare(move, "memmove", memmoveType, symbols, builder);
+      if (failed(function))
+        return signalPassFailure();
+      builder.setInsertionPoint(move);
+      Value length = move.getLen();
+      // The Udon raw address space is limited to signed i32, so every
+      // representable i64 length is exact as i32.
+      if (!length.getType().isInteger(32))
+        length = LLVM::TruncOp::create(builder, move.getLoc(), i32, length);
+      createCall(builder, move.getLoc(), *function,
+                 {move.getDst(), move.getSrc(), length});
+      move.erase();
+    }
+  }
+
+  LLVM::CallOp createCall(OpBuilder &builder, Location loc,
+                          LLVM::LLVMFuncOp function, ValueRange operands) {
+    auto call = LLVM::CallOp::create(builder, loc, function, operands);
+    call.setCConv(function.getCConv());
+    return call;
   }
 
   /// The C function `name` for `op`: the existing llvm.func of that name
-  /// when it has the f32 signature, otherwise a new declaration.
+  /// when it has `type`, otherwise a new declaration.
   FailureOr<LLVM::LLVMFuncOp> getOrDeclare(Operation *op, StringRef name,
+                                           LLVM::LLVMFunctionType type,
                                            SymbolTable &symbols,
                                            OpBuilder &builder) {
     auto enclosing = op->getParentOfType<LLVM::LLVMFuncOp>();
@@ -97,9 +135,6 @@ struct RewriteMathIntrinsicsToLibcallsPass
       return op->emitError()
              << "cannot rewrite " << op->getName() << " to a call of '" << name
              << "' inside '" << name << "' itself";
-    Type f32 = builder.getF32Type();
-    auto type = LLVM::LLVMFunctionType::get(
-        f32, SmallVector<Type>(op->getNumOperands(), f32));
     Operation *symbol = symbols.lookup(name);
     if (!symbol) {
       OpBuilder::InsertionGuard guard(builder);

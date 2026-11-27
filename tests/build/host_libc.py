@@ -96,6 +96,18 @@ float floor_scaled(float value, float scale) {
 }
 
 int unused_library_function(int value) { return value * 3; }
+
+void *memmove(void *destination, const void *source, size_t size) {
+  unsigned char *to = destination;
+  const unsigned char *from = source;
+  if (to < from)
+    for (size_t index = 0; index < size; ++index)
+      to[index] = from[index];
+  else
+    while (size--)
+      to[size] = from[size];
+  return destination;
+}
 '''
 
 LIBRARY_HOST = '''\
@@ -117,6 +129,17 @@ UDONCL_EXPORT int measure(int first) {
 }
 
 UDONCL_EXPORT float scaled(float value) { return floor_scaled(value, 2.0f); }
+
+// Clang emits memmove as llvm.memmove, which becomes a call of the library
+// memmove.
+void *memmove(void *, const void *, size_t);
+
+UDONCL_EXPORT int shift(int count) {
+  text[0] = 'a';
+  text[1] = 'b';
+  memmove(text + 1, text, (size_t)count);
+  return text[count];
+}
 '''
 
 EXPORTING_LIBRARY_C = '''\
@@ -299,7 +322,10 @@ def main():
                         '--host-link-library', library,
                         '--host-link-library', stubs)
     assert re.search(r'^\s*\.export __\d+_Measure$', uasm, re.M), uasm
+    assert re.search(r'^\s*\.export __\d+_Shift$', uasm, re.M), uasm
     assert FLOOR_EXTERN in uasm, uasm
+    library_host_ir = harness.llvm_text('library-host', LIBRARY_HOST)
+    assert 'llvm.memmove' in library_host_ir, library_host_ir
     assert SQRT_EXTERN not in uasm, uasm
     # A link library has no program, exports or public buffers.
     exporting = harness.host('exporting', EXPORTING_LIBRARY_C, LIBRARY_FLAGS)
