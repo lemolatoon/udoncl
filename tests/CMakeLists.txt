@@ -1005,6 +1005,12 @@ add_test(NAME precommit-unity-menus
     "${CMAKE_CURRENT_SOURCE_DIR}/build/precommit_unity_menus.py"
     "${PROJECT_SOURCE_DIR}"
 )
+add_test(NAME precommit-lifecycle-cleanup
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/precommit_lifecycle_cleanup.py"
+    "${PROJECT_SOURCE_DIR}"
+)
+set_tests_properties(precommit-lifecycle-cleanup PROPERTIES TIMEOUT 300)
 add_test(NAME commit-validation-cleanup
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_cleanup.py"

@@ -12,6 +12,7 @@ import platform
 import queue
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,18 @@ if os.name == "nt":
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
+    class _JobObjectBasicAccountingInformation(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_longlong),
+            ("TotalKernelTime", ctypes.c_longlong),
+            ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+            ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
 
 def _create_windows_kill_job(process):
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -106,16 +119,41 @@ def _create_windows_kill_job(process):
     return job
 
 
-def _terminate_windows_job(job):
+def _terminate_windows_job(job, wait=0.0):
+    """Kill every process in the job; with wait, until none is left.
+
+    Returns the number of processes still active when the wait ran out.
+    """
     if not job:
-        return
+        return 0
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.TerminateJobObject(job, 1)
+    active = 0
+    deadline = time.monotonic() + wait
+    while wait > 0:
+        information = _JobObjectBasicAccountingInformation()
+        if not kernel32.QueryInformationJobObject(
+            job, 1, ctypes.byref(information), ctypes.sizeof(information), None
+        ):
+            break
+        active = information.ActiveProcesses
+        if active == 0 or time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
     kernel32.CloseHandle(job)
+    return active
 
 
 def _process_group_alive(process_group: int) -> bool:
@@ -126,6 +164,83 @@ def _process_group_alive(process_group: int) -> bool:
         return False
     except PermissionError:
         return True
+
+
+class UnityCleanupError(RuntimeError):
+    """The gate could not restore the Unity project after the Editor exited.
+
+    The project is contaminated: it must be rebuilt, not reused.
+    """
+
+
+# A stopped Editor's files can stay locked for a moment: a killed process
+# releases its handles asynchronously, and Windows keeps a deleted file that
+# another handle still has open until that handle closes.
+LIFECYCLE_REMOVE_DELAYS = (0.25, 0.5, 1, 2, 4, 8, 15, 30)
+
+
+def stop_unity_process(process, job, timeout=30):
+    """Stop the Editor and every process it started, and wait for them."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=timeout)
+    if job is not None:
+        # Shader compilers and import workers outlive the Editor and keep
+        # files under Assets open.
+        active = _terminate_windows_job(job, wait=timeout)
+        if active:
+            raise UnityCleanupError(
+                f"Unity cleanup failed: {active} Editor child process(es) "
+                f"did not exit within {timeout}s"
+            )
+
+
+def remove_tree_with_retry(path: Path, delays=None):
+    """Remove a directory that a stopped Editor may still hold open.
+
+    Retries with a bounded backoff and clears read-only bits; raises
+    UnityCleanupError naming the first path that could not be removed.
+    """
+    if delays is None:
+        delays = LIFECYCLE_REMOVE_DELAYS
+    target = str(path)
+    if os.name == "nt" and not target.startswith("\\\\?\\"):
+        target = "\\\\?\\" + str(Path(path).resolve())
+    failures = []
+
+    def clear_read_only(function, failing_path, _error):
+        try:
+            os.chmod(failing_path, stat.S_IWRITE)
+            function(failing_path)
+        except FileNotFoundError:
+            pass
+        except OSError as retry_error:
+            failures.append((failing_path, retry_error))
+
+    attempts = 0
+    for delay in (*delays, None):
+        if not os.path.lexists(target):
+            return
+        attempts += 1
+        failures.clear()
+        try:
+            shutil.rmtree(target, onexc=clear_read_only)
+        except OSError as error:
+            failures.append((target, error))
+        if not os.path.lexists(target):
+            return
+        if delay is not None:
+            time.sleep(delay)
+    failing_path, error = failures[0] if failures else (target, "it still exists")
+    failing_path = str(failing_path).removeprefix("\\\\?\\")
+    raise UnityCleanupError(
+        f"Unity cleanup failed: could not remove {path} after {attempts} attempts; "
+        f"{failing_path} is locked: {error}"
+    )
 
 
 def load_dotenv_defaults(path: Path):
@@ -904,9 +1019,11 @@ def run_unity_mcp_gate(
         )
     unity_log = output / "unity.log"
     unity_process = None
+    unity_job = None
     client = None
     passed = 0
     failure = None
+    cleanup_failure = None
     try:
         unity_command = [
             unity,
@@ -921,6 +1038,8 @@ def run_unity_mcp_gate(
         ]
         print("+", subprocess.list2cmdline([str(item) for item in unity_command]), flush=True)
         unity_process = subprocess.Popen([str(item) for item in unity_command], env=environment)
+        if os.name == "nt":
+            unity_job = _create_windows_kill_job(unity_process)
         status = wait_for_status(status_dir, unity_process)
         require_resolved_unity_mcp(project)
         uvx = shutil.which("uvx")
@@ -1190,13 +1309,11 @@ def run_unity_mcp_gate(
             except Exception as error:
                 if failure is None:
                     failure = error
-        if unity_process is not None and unity_process.poll() is None:
-            unity_process.terminate()
+        if unity_process is not None:
             try:
-                unity_process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                unity_process.kill()
-                unity_process.wait(timeout=30)
+                stop_unity_process(unity_process, unity_job)
+            except Exception as error:
+                cleanup_failure = cleanup_failure or error
         for (
             lifecycle_root,
             backup_root,
@@ -1204,23 +1321,46 @@ def run_unity_mcp_gate(
             root_meta,
             meta_original,
         ) in lifecycle_state:
-            shutil.rmtree(lifecycle_root, ignore_errors=True)
-            if root_existed:
-                shutil.copytree(backup_root, lifecycle_root)
-            if meta_original is None:
-                root_meta.unlink(missing_ok=True)
-            else:
-                root_meta.write_bytes(meta_original)
-        shutil.rmtree(lifecycle_backup, ignore_errors=True)
+            try:
+                remove_tree_with_retry(lifecycle_root)
+                if root_existed:
+                    shutil.copytree(backup_root, lifecycle_root)
+                if meta_original is None:
+                    root_meta.unlink(missing_ok=True)
+                else:
+                    root_meta.write_bytes(meta_original)
+            except Exception as error:
+                cleanup_failure = cleanup_failure or error
+        if cleanup_failure is None:
+            try:
+                remove_tree_with_retry(lifecycle_backup)
+            except Exception as error:
+                cleanup_failure = error
         manifest_path.write_bytes(manifest_original)
         if lock_original is None:
             lock_path.unlink(missing_ok=True)
         else:
             lock_path.write_bytes(lock_original)
-        shutil.rmtree(sample_validation, ignore_errors=True)
+        try:
+            remove_tree_with_retry(sample_validation)
+        except Exception as error:
+            cleanup_failure = cleanup_failure or error
         sample_validation_meta.unlink(missing_ok=True)
         validation_scene.unlink(missing_ok=True)
         validation_scene_meta.unlink(missing_ok=True)
+    if cleanup_failure is not None:
+        # The project copy is contaminated and must be rebuilt. Keep the test
+        # outcome in the log, and keep the backup when the restore failed.
+        if failure is None:
+            print(f"unity_mcp_tests=passed tests={passed} cleanup=failed", flush=True)
+        print(f"unity_mcp_cleanup=failed error={cleanup_failure}", flush=True)
+        if failure is not None:
+            raise failure.with_traceback(failure.__traceback__)
+        if not isinstance(cleanup_failure, UnityCleanupError):
+            raise UnityCleanupError(
+                f"Unity cleanup failed: {cleanup_failure}"
+            ) from cleanup_failure
+        raise cleanup_failure.with_traceback(cleanup_failure.__traceback__)
     leaked = project / "Library/UdonclLoweringIntegration"
     if leaked.exists():
         raise RuntimeError(f"Unity lowering fixture leaked its setup directory: {leaked}")
