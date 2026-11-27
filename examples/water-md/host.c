@@ -37,9 +37,11 @@ UDONCL_PROGRAM("water_md");
  * friction (1/fs). */
 #define WATER_DEFAULT_GRAVITY 1e-7f
 #define WATER_DEFAULT_FRICTION 0.01f
-/* Target temperatures are 0.1 K units: 250 K everywhere by default, and at
- * most 1000 K. */
-#define WATER_DEFAULT_TEMPERATURE 2500
+/* Target temperatures are 0.1 K units: 230 K everywhere by default, and at
+ * most 1000 K. The block is about 5 nm across, so its surface premelts and
+ * it melts below the 274.6 K of bulk mW ice: at 250 K its liquid share grows
+ * for hundreds of picoseconds, at 230 K it stays put (water-md-ice-holds). */
+#define WATER_DEFAULT_TEMPERATURE 2300
 #define WATER_MAX_TEMPERATURE 10000
 /* The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)
  * with the cells whose liquid fraction exceeds 500 per mille at 450 K. From
@@ -501,7 +503,7 @@ static cl_int create_objects(void) {
 
 /* Creates the Device objects, builds the ice block at rest on the floor,
  * builds its neighbor list and computes its forces. The temperature grid
- * starts at 250 K everywhere, gravity and friction at their defaults, and
+ * starts at 230 K everywhere, gravity and friction at their defaults, and
  * `seed` selects the bath's random numbers. The bath then heats the block
  * from rest. */
 UDONCL_EXPORT int initialize(int seed) {

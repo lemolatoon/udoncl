@@ -46,7 +46,8 @@ CL_INVALID_OPERATION = -59
 DT = 10.0
 GRAVITY = 1e-7
 FRICTION = 0.01
-DEFAULT_KELVIN = 250.0
+DEFAULT_KELVIN = 230.0
+DEFAULT_TEMPERATURE = 2300
 REBUILD_INTERVAL = 10
 # The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)
 # with the liquid cells at 450 K.
@@ -561,7 +562,7 @@ def check_temperature(host, device):
             ("dispose", CL_SUCCESS, 0),
         ],
     )
-    assert np.all(default() == 2500), "250 K by default; the invalid grids changed nothing"
+    assert np.all(default() == DEFAULT_TEMPERATURE), "230 K by default; the invalid grids changed nothing"
     assert np.array_equal(targets(), grid), "the kick reads the grid U# set"
     particles, launches = trace()
     check_step_launches(particles, launches, 15, 5, 5, gravity, friction)
@@ -791,13 +792,90 @@ def check_premelt(host, device):
     assert cold_liquid < 0.2 and cold_q > 0.85, (cold_liquid, cold_q)
 
 
+# The long runs of check_ice_holds: 15000 steps (150 ps) each, about 75 s
+# of the sample at 2 steps per frame and 100 frames per second.
+ICE_HOLD_STEPS = 15000
+ICE_HOLD_BLOCK = 2500
+
+
+def ice_state(host, steps, grid=None):
+    """Queues initialize, an optional grid and `steps` steps in blocks with a
+    measurement after each; returns the per-block (state, order) loaders."""
+    host.call("initialize 1")
+    if grid is not None:
+        host.call(f"grid {int_file(host, grid)}")
+    blocks = []
+    for _ in range(steps // ICE_HOLD_BLOCK):
+        host.call(f"step {ICE_HOLD_BLOCK}")
+        host.call("measure")
+        blocks.append((host.save("particles"), host.save("output", "water_order")))
+    host.call("dispose")
+    return blocks
+
+
+def liquid_share(state, order, mask_of_cells=None):
+    """The liquid molecules of the occupied cells (at least 10 molecules),
+    or of the given cells among them, over their molecules."""
+    per_mille, population, liquid = ref.liquid_fraction(state[:, 0:3], order[:, 0])
+    cells = population >= 10
+    if mask_of_cells is not None:
+        cells &= mask_of_cells
+    return liquid[cells].sum() / population[cells].sum()
+
+
+def check_ice_holds(host):
+    """The default target holds the ice block for a long run, and a heated
+    corner melts without melting the far cells.
+
+    mW ice Ih melts at 274.6 K in bulk, but this block is about 5 nm across:
+    a third of its molecules are surface molecules, whose order falls below
+    0.8 when the surface premelts, and its melting point is lower. At 250 K
+    the surface film thickens and the liquid share of a resting block grows
+    from 0.05 to 0.14 in 150 ps (and on, 0.17 at 300 ps); at 230 K it stays
+    near 0.07. With a corner of 2 x 2 x 2 cells at 450 K, the cells two
+    cells or more beyond the corner reach 0.23 at 250 K but stay near 0.08
+    at 230 K."""
+    cells = np.arange(ref.CELLS)
+    ix, iy, iz = cells % ref.GRID, (cells // ref.GRID) % ref.GRID, cells // (ref.GRID * ref.GRID)
+    hot = (ix >= 1) & (ix <= 2) & (iz >= 1) & (iz <= 2) & (iy <= 1)
+    far = (ix >= 5) | (iz >= 5)
+    resting = ice_state(host, ICE_HOLD_STEPS)
+    grid = np.where(hot, 4500, DEFAULT_TEMPERATURE)
+    heated = ice_state(host, ICE_HOLD_STEPS, grid)
+    calls = host.execute(timeout=7200)
+    assert all(status == CL_SUCCESS for _, status, _ in calls), calls
+    rest = [liquid_share(states(s()), o().reshape(-1, ref.ORDER_WORDS)) for s, o in resting]
+    corner = [
+        (liquid_share(states(s()), q, hot), liquid_share(states(s()), q, far))
+        for s, o in heated
+        for q in [o().reshape(-1, ref.ORDER_WORDS)]
+    ]
+    print(
+        "ice_holds steps={} resting_liquid={} corner_hot_far={}".format(
+            ICE_HOLD_STEPS,
+            " ".join(f"{value:.3f}" for value in rest),
+            " ".join(f"{a:.3f}/{b:.3f}" for a, b in corner),
+        )
+    )
+    # The resting block stays ice: its surface film does not grow.
+    assert max(rest) < 0.10, rest
+    assert rest[-1] - rest[0] < 0.03, rest
+    # The heated corner melts, the far cells stay ice.
+    assert min(hot for hot, _ in corner[1:]) > 0.45, corner
+    assert max(far for _, far in corner) < 0.12, corner
+
+
 CHECKS = ["lifecycle", "failed_initialize", "temperature", "liquid_fraction", "premelt"]
+# Long runs, a CTest test of their own (water-md-ice-holds).
+LONG_CHECKS = ["ice_holds"]
 
 
 def host_checks(args):
     output = args.output.resolve()
     artifact = native_artifact(output)
-    work = output / "host-work"
+    # A run of selected checks (water-md-ice-holds) works apart from the
+    # default checks (water-md-host), so the two can run in parallel.
+    work = output / ("host-work-" + "-".join(args.check) if args.check else "host-work")
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -814,6 +892,8 @@ def host_checks(args):
         check_liquid_fraction(host, device)
     if "premelt" in selected:
         check_premelt(host, device)
+    if "ice_holds" in selected:
+        check_ice_holds(host)
 
 
 def main():
@@ -827,7 +907,7 @@ def main():
     host_parser.add_argument("--runner", required=True)
     host_parser.add_argument("--kernel-runner", required=True)
     host_parser.add_argument("--output", required=True, type=Path)
-    host_parser.add_argument("--check", action="append", choices=CHECKS)
+    host_parser.add_argument("--check", action="append", choices=CHECKS + LONG_CHECKS)
     args = parser.parse_args()
     if args.command == "build":
         build(args)
