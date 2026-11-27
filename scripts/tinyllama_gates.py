@@ -1006,6 +1006,9 @@ TRANSIENT_FAILURES = (
     "Timeout receiving Unity response",
     "MCP request timed out",
     "tests did not start within timeout",
+    # MCP for Unity's run_tests refusal while an earlier job of the same
+    # session (one reported as never started) still runs in the Editor.
+    "tests_running",
     "Sharing violation on path",
     # The project copy could not be restored after the Editor exited (even
     # after passing tests); the retry runs on a rebuilt copy.

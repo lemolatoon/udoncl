@@ -431,6 +431,17 @@ precommit.UnityCleanupError: Unity cleanup failed: could not remove C:\\g\\Asset
 after 9 attempts; C:\\g\\Assets\\udoncl-generated\\lfm2_chat\\a.bin is locked: [WinError 32] in use
 """
 assert gates.is_transient_failure(CLEANUP)
+# MCP for Unity refuses run_tests while the Editor still runs an earlier test
+# job of this session (one it reported as never started); a fresh Editor
+# has none.
+TESTS_RUNNING = """\
+unity_mcp_tests=retry reason=transient_test_start_timeout
+Traceback (most recent call last):
+  File "precommit.py", line 619, in start_unity_tests
+RuntimeError: MCP tool run_tests failed: {'success': False, 'error': 'tests_running', \
+'data': {'reason': 'tests_running', 'retry_after_ms': 5000}}
+"""
+assert gates.is_transient_failure(TESTS_RUNNING)
 
 # Leftover Editors are matched by the exact project path only.
 project_path = Path(tempfile.gettempdir()) / "gates-project"
