@@ -1,5 +1,4 @@
 // RUN: %vrc-opt --split-input-file --vrc-specialize-static-dispatch-functions --vrc-resolve-static-kernel-bindings %s | %FileCheck %s
-// XFAIL: *
 
 // A Host helper takes the input buffer of a launch as a parameter, and run()
 // calls it with two allocations. The launch inside the helper calls the
