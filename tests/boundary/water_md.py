@@ -7,7 +7,11 @@ with the rgba32_float texel format on Windows and rgba8_unorm elsewhere, so
 every kernel goes through the gather proof and the HLSL emitter. `kernels`
 runs each kernel's artifact shader on the native fragment renderer (D3D11
 WARP or Lavapipe) through tests/boundary/water_md_runner.cpp and compares
-its output with the reference.
+its output with the reference. `dynamics` runs the Host's dispatch sequence
+(drift A -> B, forces, kick B -> A, a neighbor rebuild every 10 steps) on
+the 4096-molecule ice block: NVE energy conservation, the Langevin bath
+reaching its target, and the melting of heated cells. WATER_MD_TEXEL_FORMAT
+overrides the texel format.
 """
 
 import argparse
@@ -481,10 +485,221 @@ CHECKS = {
 }
 
 
+# ---------------------------------------------------------------- dynamics
+
+REBUILD_INTERVAL = 10
+
+
+class Simulation:
+    """Queues the Host's dispatch sequence on a Device: per step a drift
+    (state A -> B), the forces of B and a kick (B -> A); every
+    REBUILD_INTERVAL steps first a neighbor-list rebuild from state A."""
+
+    def __init__(self, device, state, temperature, gravity=0.0, friction=0.0, seed=1, dt=DT):
+        self.device = device
+        self.gravity = gravity
+        self.dt = dt
+        self.friction = friction
+        self.seed = seed
+        self.step = 0
+        device.load("state_a", state.view(np.float32))
+        self.set_temperature(temperature)
+        rebuild(device, "state_a")
+        device.dispatch("water_force", "force", ["state_a", "mutual"])
+
+    def set_temperature(self, kelvin):
+        self.device.load("temperature", temperature_grid(kelvin))
+
+    def advance(self, steps):
+        device = self.device
+        for _ in range(steps):
+            if self.step and self.step % REBUILD_INTERVAL == 0:
+                rebuild(device, "state_a")
+            device.dispatch("water_drift", "state_b", ["state_a", "force"], [self.dt, self.gravity])
+            device.dispatch("water_force", "force", ["state_b", "mutual"])
+            device.dispatch(
+                "water_kick", "state_a", ["state_b", "force", "temperature"],
+                [self.dt, self.gravity, self.friction, self.step, self.seed],
+            )
+            self.step += 1
+
+    def sample(self):
+        """Queue readbacks of state A and its forces; call after execute."""
+        state = self.device.save("state_a")
+        force = self.device.save("force")
+        return lambda: (
+            state(np.float32).reshape(-1, ref.STATE_WORDS).astype(np.float64),
+            force(np.float32).reshape(-1, ref.FORCE_WORDS).astype(np.float64),
+        )
+
+    def order(self):
+        """Queue the order and liquid-fraction dispatches on state A (with a
+        fresh list) and their readbacks."""
+        rebuild(self.device, "state_a", "order_list")
+        self.device.dispatch("water_order", "order", ["state_a", "order_list"])
+        self.device.dispatch("water_liquid_fraction", "fraction", ["state_a", "order"])
+        order = self.device.save("order")
+        fraction = self.device.save("fraction")
+        return lambda: (
+            order(np.float32).reshape(-1, ref.ORDER_WORDS)[:, 0].astype(np.float64),
+            fraction(np.uint32).reshape(-1, ref.FRACTION_WORDS),
+        )
+
+
+def total_energy(state, force):
+    return ref.kinetic_energy(state) + force[:, 3].sum()
+
+
+# NVE: the energy per molecule may wander by at most this much (kcal/mol;
+# kT at the 160 K the block settles to is 0.32) over 400 steps of 10 fs.
+NVE_DRIFT_BOUND = 0.02
+# Langevin: the mean kinetic temperature of the second half of each run must
+# lie within this fraction of the target.
+TEMPERATURE_TOLERANCE = 0.02
+
+
+def ice_block_state(temperature, seed):
+    positions, _ = ref.ice_ih_block()
+    velocities = ref.maxwell_velocities(len(positions), temperature, seed) if temperature else np.zeros_like(positions)
+    return ref.pack_state(positions, velocities)
+
+
+def check_nve(device):
+    """Velocity Verlet without thermostat or gravity conserves the energy;
+    halving dt shrinks the error about four-fold (a second-order integrator
+    of forces that are the gradient of the energy)."""
+    state = ice_block_state(250.0, 3)
+    runs = {}
+    for dt, steps in [(DT, 400), (0.5 * DT, 800)]:
+        simulation = Simulation(device, state, 250.0, dt=dt)
+        every = int(round(100.0 / dt))
+        samples = [simulation.sample()]
+        for _ in range(steps // every):
+            simulation.advance(every)
+            samples.append(simulation.sample())
+        runs[dt] = samples
+    device.execute()
+    deviations = {}
+    for dt, samples in runs.items():
+        values = [sample() for sample in samples]
+        energy = np.array([total_energy(*value) for value in values]) / ref.PARTICLES
+        assert np.all(np.isfinite(energy)), dt
+        deviations[dt] = np.abs(energy - energy[0]).max()
+        temperature = ref.kinetic_temperature(values[-1][0])
+        print(
+            f"nve[dt={dt:g}fs] steps={len(samples) * int(round(100.0 / dt)) - int(round(100.0 / dt))} "
+            f"E0={energy[0]:.4f} max_drift={deviations[dt]:.4f} final_drift={energy[-1] - energy[0]:+.4f} "
+            f"kcal/mol/molecule T_final={temperature:.1f}K"
+        )
+    assert deviations[DT] < NVE_DRIFT_BOUND, deviations
+    assert deviations[DT] > 3.0 * deviations[0.5 * DT], deviations
+
+
+def check_langevin(device):
+    """From rest, the bath drives a uniform grid to 250 K, then to 150 K."""
+    simulation = Simulation(device, ice_block_state(0.0, 0), 250.0, friction=0.01, seed=7)
+    phases = []
+    for kelvin in [250.0, 150.0]:
+        simulation.set_temperature(kelvin)
+        samples = []
+        for _ in range(60):
+            simulation.advance(10)
+            samples.append(simulation.sample())
+        phases.append((kelvin, samples))
+    device.execute()
+    for kelvin, samples in phases:
+        temperatures = np.array([ref.kinetic_temperature(sample()[0]) for sample in samples])
+        settled = temperatures[30:].mean()
+        print(
+            f"langevin[{kelvin:g}K] friction=0.01/fs steps=600 T(1ps)={temperatures[9]:.1f} "
+            f"mean_T(3-6ps)={settled:.1f} spread={temperatures[30:].std():.1f}"
+        )
+        assert abs(settled - kelvin) < TEMPERATURE_TOLERANCE * kelvin, (kelvin, settled)
+
+
+def melting_readings(device, heated):
+    """Queue an ice block run: 1000 steps at 250 K, then 2000 steps with the
+    cells of x < 28 A at 450 K (`heated`) or still at 250 K."""
+    cell_x = np.arange(ref.CELLS) % ref.GRID
+    simulation = Simulation(device, ice_block_state(250.0, 5), 250.0, friction=0.01, seed=11)
+    readings = [(0, simulation.order(), simulation.sample())]
+    simulation.advance(1000)
+    readings.append((1000, simulation.order(), simulation.sample()))
+    if heated:
+        simulation.set_temperature(np.where(cell_x < 4, 450.0, 250.0))
+    simulation.advance(2000)
+    readings.append((3000, simulation.order(), simulation.sample()))
+    return readings
+
+
+def check_melting(device):
+    """A 250 K grid keeps ice Ih (order stays high); heating the cells of
+    x < 28 A (ix < 4) to 450 K melts them by liquid fraction, while the
+    250 K cells stay as ice as in the unheated run (surface premelting of
+    the free block faces is the same in both)."""
+    cell_x = np.arange(ref.CELLS) % ref.GRID
+    runs = {"250K": melting_readings(device, False), "heated": melting_readings(device, True)}
+    device.execute()
+    summary = {}
+    for run_name, readings in runs.items():
+        for step, order, sample in readings:
+            q, words = order()
+            state, _ = sample()
+            fraction, population, liquid = words[:, 0], words[:, 1], words[:, 2]
+            expected = ref.liquid_fraction(state[:, 0:3].astype(np.float32), q.astype(np.float32))
+            assert all(np.array_equal(a, b) for a, b in zip((fraction, population, liquid), expected))
+            hot = state[:, 0] < 0.5 * ref.BOX[0]
+            occupied = population >= 10
+            regions = {"hot": occupied & (cell_x < 4), "cold": occupied & (cell_x >= 5)}
+            aggregate = {key: liquid[mask].sum() / population[mask].sum() for key, mask in regions.items()}
+            columns = [
+                liquid[occupied & (cell_x == x)].sum() / max(1, population[occupied & (cell_x == x)].sum())
+                for x in range(ref.GRID)
+            ]
+            summary[run_name, step] = dict(
+                state=state, q=q, hot=hot, aggregate=aggregate, fraction=fraction, regions=regions
+            )
+            print(
+                f"melting[{run_name} step={step}] T_hot={ref.kinetic_temperature(state[hot]):.1f} "
+                f"T_cold={ref.kinetic_temperature(state[~hot]):.1f} q_hot={q[hot].mean():.3f} "
+                f"q_cold={q[~hot].mean():.3f} liquid_hot={aggregate['hot']:.3f} "
+                f"liquid_cold={aggregate['cold']:.3f} liquid_by_ix=[{' '.join(f'{c:.2f}' for c in columns)}]"
+            )
+    # Both runs are the same trajectory until the grid changes.
+    assert np.array_equal(summary["250K", 1000]["state"], summary["heated", 1000]["state"])
+    control, heated = summary["250K", 3000], summary["heated", 3000]
+    # 250 K keeps ice Ih.
+    assert control["q"].mean() > 0.88, control["q"].mean()
+    assert max(control["aggregate"].values()) < 0.2, control["aggregate"]
+    # The heated cells melt ...
+    hot_cells = heated["fraction"][heated["regions"]["hot"]]
+    assert heated["q"][heated["hot"]].mean() < 0.75
+    assert heated["aggregate"]["hot"] > 0.5 and np.median(hot_cells) > 500, heated["aggregate"]
+    assert (hot_cells > 300).mean() > 0.95
+    assert heated["aggregate"]["hot"] > control["aggregate"]["hot"] + 0.4
+    # ... while the cells kept at 250 K, one cell away from them, stay ice.
+    assert heated["aggregate"]["cold"] < control["aggregate"]["cold"] + 0.1, (heated["aggregate"], control["aggregate"])
+    assert heated["q"][~heated["hot"]].mean() > 0.85
+    print(
+        f"melting N={ref.PARTICLES} steps=1000+2000 dt={DT:g}fs friction=0.01/fs "
+        f"hot_cells={int(heated['regions']['hot'].sum())} median_hot_cell={np.median(hot_cells):.0f} "
+        f"hot_cells_above_300={(hot_cells > 300).mean():.2f}"
+    )
+
+
+DYNAMICS = {"nve": check_nve, "langevin": check_langevin, "melting": check_melting}
+
+
 def kernels(args):
     device = Device(args.output, args.runner)
     for name in args.check or CHECKS:
         CHECKS[name](device)
+
+
+def dynamics(args):
+    device = Device(args.output, args.runner)
+    for name in args.check or DYNAMICS:
+        DYNAMICS[name](device)
 
 
 def main():
@@ -494,15 +709,18 @@ def main():
     for option in ["cmake", "generator", "make-program", "compiler", "clang", "llvm-link"]:
         build_parser.add_argument(f"--{option}", required=True)
     build_parser.add_argument("--output", required=True, type=Path)
-    kernels_parser = commands.add_parser("kernels")
-    kernels_parser.add_argument("--runner", required=True)
-    kernels_parser.add_argument("--output", required=True, type=Path)
-    kernels_parser.add_argument("--check", action="append", choices=sorted(CHECKS))
+    for command, checks in [("kernels", CHECKS), ("dynamics", DYNAMICS)]:
+        run_parser = commands.add_parser(command)
+        run_parser.add_argument("--runner", required=True)
+        run_parser.add_argument("--output", required=True, type=Path)
+        run_parser.add_argument("--check", action="append", choices=sorted(checks))
     args = parser.parse_args()
     if args.command == "build":
         build(args)
-    else:
+    elif args.command == "kernels":
         kernels(args)
+    else:
+        dynamics(args)
 
 
 if __name__ == "__main__":
