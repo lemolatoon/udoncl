@@ -430,6 +430,15 @@ mlir::LogicalResult vrc::udonhl::StringFromUtf16Op::verify() {
   return verifyObjectAddressSpace(*this, getResult().getType(),
                                   UDONCL_STRING_ADDRESS_SPACE);
 }
+mlir::LogicalResult vrc::udonhl::RawMemoryArrayOp::verify() {
+  return verifyObjectAddressSpace(*this, getResult().getType(),
+                                  UDONCL_INT32_ARRAY_ADDRESS_SPACE);
+}
+mlir::LogicalResult vrc::udonhl::RawWordIndexOp::verify() {
+  if (getPointer().getType().getAddressSpace() != 0)
+    return emitOpError("pointer must be a raw C pointer (address space 0)");
+  return mlir::success();
+}
 mlir::LogicalResult vrc::udonhl::Int32ArrayLengthOp::verify() {
   return verifyObjectAddressSpace(*this, getArray().getType(),
                                   UDONCL_INT32_ARRAY_ADDRESS_SPACE);

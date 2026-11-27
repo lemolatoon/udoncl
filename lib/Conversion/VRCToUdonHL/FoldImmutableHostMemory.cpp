@@ -484,6 +484,16 @@ private:
         info = Info::lost();
       return info;
     }
+    if (isa<host::RawMemoryArrayOp>(operation)) {
+      // The raw heap array reaches every raw object: an extern handed it may
+      // read and write any of them.
+      for (const std::unique_ptr<Object> &object : storage)
+        if (!object->exposed) {
+          object->exposed = true;
+          changed = true;
+        }
+      return Info::lost();
+    }
     if (isa<host::AllocaOp>(operation)) {
       Info info;
       info.join(objectFor(operation), Congruence::exact(0));

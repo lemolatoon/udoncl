@@ -1,6 +1,7 @@
 """Compile Host C that uses C library names and check the Udon assembly."""
 
 import argparse
+import json
 from pathlib import Path
 import re
 import shutil
@@ -181,6 +182,43 @@ module {
 }
 '''
 
+# udoncl/raw_memory.h hands the raw heap to a bulk extern: a link library
+# stub sorts a range of int32 words of it in place.
+RAW_SORT_HOST = '''\
+#include <stdint.h>
+#include <udoncl/array.h>
+#include <udoncl/export.h>
+#include <udoncl/raw_memory.h>
+
+UDONCL_PROGRAM("host_libc_raw_sort");
+
+void sortInt32Range(udon_int32_array_t array, int32_t index, int32_t length);
+
+static int32_t values[4] = {3, 1, 4, 2};
+
+UDONCL_EXPORT int32_t heap_words(void) {
+  return udonInt32ArrayLength(udonRawMemoryArray());
+}
+
+UDONCL_EXPORT int32_t sort_values(int32_t count) {
+  sortInt32Range(udonRawMemoryArray(), udonRawMemoryWordIndex(values), count);
+  return values[0] + values[3];
+}
+'''
+
+RAW_SORT_STUBS = '''\
+module {
+  llvm.func @sortInt32Range(%array: !llvm.ptr<201>, %index: i32, %length: i32) {
+    udonhl.extern_call "SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__SystemVoid"(%array, %index, %length) : (!llvm.ptr<201>, i32, i32) -> ()
+    llvm.return
+  }
+}
+'''
+
+SORT_EXTERN = ('EXTERN, '
+               '"SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__'
+               'SystemVoid"')
+
 # A Host MLIR export next to the C Host.
 HOST_MLIR = '''\
 module attributes {udoncl.program = "host_libc_with_mlir"} {
@@ -353,6 +391,58 @@ def main():
     harness.rejected('host-mlir-only',
                      '--host-link-library requires --host-llvm',
                      '--host-mlir', host_mlir, '--host-link-library', stubs)
+
+    # The raw heap is one SystemInt32Array that holds every raw global, one
+    # int32 per word. udonRawMemoryArray is that variable itself and
+    # udonRawMemoryWordIndex the byte address shifted right by two, so the
+    # stub sorts the words of values in place.
+    raw_sort_host = harness.host('raw-sort', RAW_SORT_HOST)
+    raw_sort_stubs = harness.output / 'raw-sort-stubs.mlir'
+    raw_sort_stubs.write_text(RAW_SORT_STUBS, encoding='utf-8')
+    artifact, result = harness.compile('raw-sort', '--host-llvm',
+                                       raw_sort_host, '--host-link-library',
+                                       raw_sort_stubs)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
+    lines = [line.strip() for line in uasm.splitlines()]
+    assert lines.count(SORT_EXTERN) == 1, uasm
+    sort = lines.index(SORT_EXTERN)
+    # Every raw access indexes the one raw heap variable.
+    heap = re.search(r'^\s*(\S+): %SystemInt32Array, null$', uasm, re.M)
+    assert heap and heap.group(1) == '__vrc_raw_heap', uasm
+    gets = [index for index, line in enumerate(lines)
+            if line == 'EXTERN, "SystemInt32Array.__Get__SystemInt32__'
+            'SystemInt32"']
+    assert gets and all(lines[index - 3] == 'PUSH, __vrc_raw_heap'
+                        for index in gets), uasm
+    # The extern gets the raw heap variable, the word index and the count.
+    assert lines[sort - 3] == 'PUSH, __vrc_raw_heap', lines[sort - 4:sort + 1]
+    word = lines[sort - 2].removeprefix('PUSH, ')
+    shift = next(index for index in range(sort, 0, -1)
+                 if lines[index] == f'PUSH, {word}' and lines[index + 1] ==
+                 'EXTERN, "SystemInt32.__op_RightShift__SystemInt32_'
+                 'SystemInt32__SystemInt32"')
+    two = lines[shift - 1].removeprefix('PUSH, ')
+    assert re.search(rf'^\s*{re.escape(two)}: %SystemInt32, 2$', uasm,
+                     re.M), uasm
+    # The shifted address is the byte address of values in the raw heap.
+    report = json.loads((artifact / 'storage-report.json').read_text(
+        encoding='utf-8'))
+    objects = {entry['name']: entry
+               for entry in report['raw_objects']}
+    assert objects['values']['base'] % 4 == 0, objects
+    address = lines[shift - 2].removeprefix('PUSH, ')
+    sources = {address} | {
+        lines[index - 1].removeprefix('PUSH, ')
+        for index in range(1, len(lines) - 1)
+        if lines[index] == f'PUSH, {address}' and lines[index + 1] == 'COPY'}
+    assert any(re.search(rf'^\s*{re.escape(source)}: %SystemInt32, '
+                         rf'{objects["values"]["base"]}$', uasm, re.M)
+               for source in sources), (sources, uasm)
+    # The length of the array is the length of the raw heap.
+    length = lines.index('EXTERN, "SystemInt32Array.__get_Length__'
+                         'SystemInt32"')
+    assert lines[length - 2] == 'PUSH, __vrc_raw_heap', uasm
 
 
 if __name__ == '__main__':

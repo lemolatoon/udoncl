@@ -281,6 +281,33 @@ name-recognized Host intrinsics (`vrc-lower-host-object-intrinsics`, like
   links the Host defines them (a test driver can return a descriptor of the
   caller's units and record the messages).
 
+Bulk externs such as `System.Array.Sort(Array, int, int)` work on C memory
+through `udoncl/raw_memory.h`. The raw heap is one `SystemInt32Array`
+(`__vrc_raw_heap`) that holds every raw global, raw alloca and the constant
+pool; a C pointer is a byte offset into it, and every raw load and store
+indexes that one variable. Element `i` holds bytes `4i` to `4i + 3`
+little-endian: an aligned `int32_t` is one element, a `float` is one
+element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
+`int8_t`/`int16_t` values are packed bytes of an element.
+
+- `udon_int32_array_t udonRawMemoryArray(void)` becomes
+  `udonhl.raw_memory_array`, whose value is the `__vrc_raw_heap` variable
+  itself (no copy), so an extern that writes elements writes the C objects.
+  The raw heap is created also when no raw object is planned.
+- `int32_t udonRawMemoryWordIndex(const void *p)` becomes
+  `udonhl.raw_word_index`, the byte address shifted right by two. `p` must
+  be 4-byte aligned for the element to start at it.
+- An extern may only touch elements of non-const objects the caller owns.
+  Sorting a range of `int32_t` sorts those values; a `float` range would be
+  ordered by its bit patterns, which is wrong for negative values, so a
+  float sort copies through a `SystemSingleArray` or maps the bits.
+- `vrc-fold-immutable-host-memory` treats the raw heap array as an address
+  of every raw object, so loads after an extern that was handed it are not
+  folded.
+- The functions exist only in the Udon (SPIR) build; a native build has no
+  raw heap, and a helper that uses them provides a native implementation of
+  its own operation.
+
 ## Stages
 
 1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number

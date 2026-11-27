@@ -172,3 +172,23 @@ func.func @writers(%buffer: !vrc.buffer) -> i32 attributes {vrc.async_effect = "
   %total = arith.addi %sum, %private : i32
   return %total : i32
 }
+
+// -----
+
+// The raw heap array reaches every raw object: an extern handed it may sort
+// or overwrite any of them, so no load of a raw global is folded.
+"udonhl.global"() <{sym_name = "ranked", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 2, 0, 0, 0, 1, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+
+// CHECK-LABEL: func.func @sorted_in_place() -> i32
+// CHECK: udonhl.extern_call "SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__SystemVoid"
+// CHECK: %[[FIRST:.*]] = "udonhl.load"
+// CHECK-NEXT: return %[[FIRST]]
+func.func @sorted_in_place() -> i32 {
+  %heap = udonhl.raw_memory_array : !udonhl.ptr<201>
+  %start = arith.constant 1 : i32
+  %count = arith.constant 2 : i32
+  udonhl.extern_call "SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__SystemVoid"(%heap, %start, %count) : (!udonhl.ptr<201>, i32, i32) -> ()
+  %ranked = udonhl.address_of @ranked : !udonhl.ptr<0>
+  %first = "udonhl.load"(%ranked) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  return %first : i32
+}

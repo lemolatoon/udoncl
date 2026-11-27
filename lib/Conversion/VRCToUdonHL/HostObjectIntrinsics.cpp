@@ -58,6 +58,14 @@ std::optional<Intrinsic> intrinsic(StringRef name) {
                      {},
                      {Kind::Int32Array, Kind::I32, Kind::I32},
                      {}};
+  if (name == "udonRawMemoryArray")
+    return Intrinsic{
+        host::RawMemoryArrayOp::getOperationName(), {}, {}, {Kind::Int32Array}};
+  if (name == "udonRawMemoryWordIndex")
+    return Intrinsic{host::RawWordIndexOp::getOperationName(),
+                     {},
+                     {Kind::RawPointer},
+                     {Kind::I32}};
   // The message is a System.String passed as the System.Object parameter.
   if (name == "udonDebugLog")
     return Intrinsic{{},

@@ -104,6 +104,7 @@ install(FILES
   include/udoncl/array.h
   include/udoncl/string.h
   include/udoncl/debug.h
+  include/udoncl/raw_memory.h
   include/udoncl/udon_abi_layout.h
   include/udoncl/device_memory.h
   include/udoncl/onnx_types.h

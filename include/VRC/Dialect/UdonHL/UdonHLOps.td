@@ -193,6 +193,29 @@ def UdonHL_StringFromUtf16Op : Op<UdonHL_Dialect, "string_from_utf16",
   let assemblyFormat = "$units `,` $count attr-dict `:` qualified(type($units)) `->` qualified(type($result))";
   let hasVerifier = 1;
 }
+def UdonHL_RawMemoryArrayOp : Op<UdonHL_Dialect, "raw_memory_array", [Pure]> {
+  let summary = "The raw heap as an Udon int array";
+  let description = [{
+    Returns the `SystemInt32Array` (address space 201) that holds the raw C
+    memory: the array itself, so an extern that writes its elements writes
+    the C objects. Element `i` holds the bytes `4 * i` to `4 * i + 3`.
+  }];
+  let results = (outs UdonHL_PtrType:$result);
+  let assemblyFormat = "attr-dict `:` qualified(type($result))";
+  let hasVerifier = 1;
+}
+def UdonHL_RawWordIndexOp : Op<UdonHL_Dialect, "raw_word_index", [Pure]> {
+  let summary = "The raw heap element that holds a C address";
+  let description = [{
+    Returns the index of the `udonhl.raw_memory_array` element that holds
+    the byte at the raw C pointer `pointer`: the byte address divided by
+    four. The pointer is 4-byte aligned for the element to start at it.
+  }];
+  let arguments = (ins UdonHL_PtrType:$pointer);
+  let results = (outs I32:$result);
+  let assemblyFormat = "$pointer attr-dict `:` qualified(type($pointer))";
+  let hasVerifier = 1;
+}
 def UdonHL_Int32ArrayLengthOp : Op<UdonHL_Dialect, "i32_array_length", [Pure]> {
   let summary = "Read the length of a caller-owned Udon int array";
   let arguments = (ins UdonHL_PtrType:$array);

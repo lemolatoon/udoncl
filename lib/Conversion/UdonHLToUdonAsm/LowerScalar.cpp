@@ -2125,11 +2125,14 @@ private:
       if (result.wasInterrupted())
         return failure();
     }
-    // An operation that reads C memory through a pointer it was given needs
-    // the heap although no global or alloca is planned: the pointer may be
-    // null or come from a caller in another unit.
+    // An operation that reads C memory through a pointer it was given, or
+    // hands the raw heap out, needs the heap although no global or alloca is
+    // planned.
     bool readsRawHeap = false;
-    module.walk([&](host::StringFromUtf16Op) { readsRawHeap = true; });
+    module.walk([&](Operation *operation) {
+      if (isa<host::StringFromUtf16Op, host::RawMemoryArrayOp>(operation))
+        readsRawHeap = true;
+    });
     if (readsRawHeap && cursor == 4)
       cursor = 8;
     if (cursor > 4) {
@@ -2520,6 +2523,12 @@ private:
             return allocation.emitError("raw alloca has no static heap plan");
           std::string name = coloredSlot(allocation.getResult());
           valueSlots[allocation.getResult()] = name;
+          continue;
+        }
+        // The raw heap array is the raw heap variable itself, which every
+        // raw load and store indexes.
+        if (auto heap = dyn_cast<host::RawMemoryArrayOp>(operation)) {
+          valueSlots[heap.getResult()] = rawHeapSlot.str();
           continue;
         }
         if (auto addressOf = dyn_cast<host::AddressOfOp>(operation)) {
@@ -4035,6 +4044,17 @@ private:
             return string.emitError(
                 "string_from_utf16 operand has no Udon heap slot");
           emitStringFromUtf16(string.getLoc(), units, count, result);
+          continue;
+        }
+        if (isa<host::RawMemoryArrayOp>(operation))
+          continue;
+        if (auto word = dyn_cast<host::RawWordIndexOp>(operation)) {
+          std::string pointer = valueSlots.lookup(word.getPointer());
+          std::string result = valueSlots.lookup(word.getResult());
+          if (pointer.empty() || result.empty())
+            return word.emitError("raw_word_index operand has no Udon heap "
+                                  "slot");
+          emitRawWordIndex(word.getLoc(), pointer, result);
           continue;
         }
         if (auto length = dyn_cast<host::Int32ArrayLengthOp>(operation)) {

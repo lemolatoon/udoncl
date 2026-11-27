@@ -49,6 +49,23 @@ func.func @log(%units: !udonhl.ptr<0>, %count: i32) -> !udonhl.ptr<200> {
   return %message : !udonhl.ptr<200>
 }
 
+// udoncl/raw_memory.h hands the raw heap to externs as an int array and
+// names the word of it that holds a 4-byte aligned C address.
+// CHECK-LABEL: func.func @raw_memory(
+// CHECK-SAME: %[[POINTER:[^:]+]]: !udonhl.ptr<0>
+// CHECK-NEXT: %[[HEAP:.+]] = udonhl.raw_memory_array : !udonhl.ptr<201>
+// CHECK-NEXT: %[[WORD:.+]] = udonhl.raw_word_index %[[POINTER]] : !udonhl.ptr<0>
+// CHECK-NEXT: %[[LENGTH:.+]] = "udonhl.i32_array_length"(%[[HEAP]])
+func.func private @udonRawMemoryArray() -> !udonhl.ptr<201>
+func.func private @udonRawMemoryWordIndex(!udonhl.ptr<0>) -> i32
+func.func @raw_memory(%pointer: !udonhl.ptr<0>) -> i32 {
+  %heap = func.call @udonRawMemoryArray() : () -> !udonhl.ptr<201>
+  %word = func.call @udonRawMemoryWordIndex(%pointer) : (!udonhl.ptr<0>) -> i32
+  %length = func.call @udonInt32ArrayLength(%heap) : (!udonhl.ptr<201>) -> i32
+  %sum = arith.addi %word, %length : i32
+  return %sum : i32
+}
+
 // CHECK-NOT: func.func private @udon
 
 // -----
@@ -76,4 +93,13 @@ func.func @extra_operand(%text: !udonhl.ptr<200>, %value: i32) {
   // expected-error @+1 {{malformed Udon Host object intrinsic signature}}
   func.call @udonDebugLog(%text, %value) : (!udonhl.ptr<200>, i32) -> ()
   return
+}
+
+// -----
+
+func.func private @udonRawMemoryWordIndex(!udonhl.ptr<201>) -> i32
+func.func @object_word(%array: !udonhl.ptr<201>) -> i32 {
+  // expected-error @+1 {{Udon Host object intrinsic has incompatible types}}
+  %word = func.call @udonRawMemoryWordIndex(%array) : (!udonhl.ptr<201>) -> i32
+  return %word : i32
 }
