@@ -24,8 +24,8 @@ LINKED = [
     # <math.h>: Udon extern stubs (MATH_EXTERNS) and C implementations.
     'sqrtf', 'expf', 'logf', 'log10f', 'powf', 'sinf', 'cosf', 'tanf',
     'asinf', 'acosf', 'atanf', 'atan2f', 'floorf', 'ceilf', 'rintf', 'exp2f',
-    'log2f', 'truncf', 'roundf', 'fminf', 'fmaxf', 'copysignf', 'fmaf',
-    'fmodf', 'ldexpf', 'frexpf', '__fpclassifyf',
+    'log2f', 'truncf', 'roundf', 'modff', 'fminf', 'fmaxf', 'copysignf',
+    'fmaf', 'fmodf', 'ldexpf', 'frexpf', '__fpclassifyf',
 ]
 # The UnityEngineMathf externs of the math.h stubs the Host calls. fabsf is
 # expanded natively. Mathf.Round rounds halfway cases to even, so it is rintf;

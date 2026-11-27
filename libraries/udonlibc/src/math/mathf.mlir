@@ -65,6 +65,12 @@ module {
     %r = udonhl.extern_call "UnityEngineMathf.__Round__SystemSingle__SystemSingle"(%x) : (f32) -> f32
     llvm.return %r : f32
   }
+  // nearbyintf differs from rintf only in not raising the inexact
+  // exception, and the Host has no floating-point environment.
+  llvm.func @nearbyintf(%x: f32) -> f32 {
+    %r = udonhl.extern_call "UnityEngineMathf.__Round__SystemSingle__SystemSingle"(%x) : (f32) -> f32
+    llvm.return %r : f32
+  }
   llvm.func @atan2f(%x: f32, %y: f32) -> f32 {
     %r = udonhl.extern_call "UnityEngineMathf.__Atan2__SystemSingle_SystemSingle__SystemSingle"(%x, %y) : (f32, f32) -> f32
     llvm.return %r : f32

@@ -7,14 +7,16 @@
 UDONCL_EXPORT float externs(float x, float y) {
   return sqrtf(x) + expf(x) + logf(x) + log10f(x) + powf(x, y) + sinf(x) +
          cosf(x) + tanf(x) + asinf(x) + acosf(x) + atanf(x) + atan2f(x, y) +
-         floorf(x) + ceilf(x) + rintf(x) + exp2f(x) + log2f(x);
+         floorf(x) + ceilf(x) + rintf(x) + nearbyintf(x) + exp2f(x) + log2f(x);
 }
 
 UDONCL_EXPORT float implemented(float x, float y) {
   int exponent;
+  float integral;
   return truncf(x) + roundf(x) + fabsf(x) + fminf(x, y) + fmaxf(x, y) +
          copysignf(x, y) + fmaf(x, y, x) + fmodf(x, y) + ldexpf(x, 3) +
-         frexpf(y, &exponent) + (float)exponent;
+         frexpf(y, &exponent) + (float)exponent + modff(x, &integral) +
+         integral;
 }
 
 UDONCL_EXPORT int classify_float(float x) {

@@ -153,8 +153,8 @@ operation.
   `sqrt` instead of `sqrtf` fails in Clang rather than in the Udon backend.
   - `UnityEngineMathf` extern stubs (`udonlibc-mathf.mlirbc`): `sqrtf`,
     `expf`, `logf`, `log10f`, `powf`, `sinf`, `cosf`, `tanf`, `asinf`,
-    `acosf`, `atanf`, `atan2f`, `floorf`, `ceilf`, `fabsf`, `rintf`
-    (`Mathf.Round`), `exp2f` (`Mathf.Pow(2, x)`) and `log2f`
+    `acosf`, `atanf`, `atan2f`, `floorf`, `ceilf`, `fabsf`, `rintf` and
+    `nearbyintf` (`Mathf.Round`), `exp2f` (`Mathf.Pow(2, x)`) and `log2f`
     (`Mathf.Log(x, 2)`). Mathf computes in `System.Math` double precision
     and rounds to `float`. `Mathf.Round` is `(float)Math.Round(x)`, which
     rounds halfway cases to even: that is `rintf` (round to nearest without
@@ -174,10 +174,11 @@ operation.
     predicates (`ult`, `uge`, `ueq`, ...), which the Host does not lower:
     `fmodf` compares the bits of non-negative floats and `roundf` truncates
     twice the fraction.
-  - Not provided: `nearbyintf` (`llvm.nearbyint` has no libcall rewrite).
-    A Host call of `modff` compiled with builtins is the intrinsic
-    `llvm.modf`, which returns a structure and has no libcall rewrite yet.
-    No function sets `errno` or raises floating-point exceptions
+  - Clang emits `nearbyintf` as `llvm.nearbyint`, which the libcall
+    rewrite turns into `rintf` (nothing observes the inexact exception
+    that only `rint` raises), and `modff` as `llvm.modf`, which returns a
+    structure and becomes a call of `modff` with a stack slot for the
+    integral part. No function sets `errno` or raises floating-point exceptions
     (`math_errhandling` is 0).
 
 ## Linking at the MLIR level

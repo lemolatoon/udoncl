@@ -88,8 +88,9 @@ float sqrtf(float);
 float ceilf(float);
 float floorf(float);
 float fabsf(float);
-/* Mathf.Round rounds halfway cases to even, as rintf does. */
+/* Mathf.Round rounds halfway cases to even, as rintf and nearbyintf do. */
 float rintf(float);
+float nearbyintf(float);
 
 /* Implemented in C. */
 float truncf(float);
