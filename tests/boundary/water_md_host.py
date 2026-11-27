@@ -38,6 +38,7 @@ UNITY_TEXEL_FORMAT = "rgba32_float"
 TARGET = "water-md-unity-library"
 
 CL_SUCCESS = 0
+CL_BUILD_PROGRAM_FAILURE = -11
 CL_INVALID_VALUE = -30
 CL_INVALID_OPERATION = -59
 
@@ -277,7 +278,10 @@ class Host:
         calls = []
         for line in lines[:-1]:
             if line.startswith("live "):
-                calls.append(("live", int(line.split("=")[1]), 0))
+                # ("live", objects not yet released, releases of a handle
+                # that was not live).
+                objects, stale = line.split()[1:]
+                calls.append(("live", int(objects.split("=")[1]), int(stale.split("=")[1])))
                 continue
             name, status, dispatches = line.split()
             calls.append((name, int(status.split("=")[1]), int(dispatches.split("=")[1])))
@@ -459,6 +463,42 @@ def check_lifecycle(host, device):
         f"T={ref.kinetic_temperature(actual):.1f}K"
     )
     return state
+
+
+def check_failed_initialize(host):
+    """An initialize that fails releases what it created, and only that: the
+    kernels of an earlier initialize, released by its dispose, are not
+    released again (the Host clears every handle it releases). Initialize
+    then succeeds again."""
+    host.call("initialize 3")
+    host.call("dispose")
+    host.call("live")
+    host.call("fail build")
+    host.call("initialize 4")
+    host.call("live")
+    host.call("step 1")
+    host.call("dispose")
+    host.call("initialize 5")
+    host.call("step 1")
+    host.call("dispose")
+    host.call("live")
+    expect(
+        host.execute(),
+        [
+            ("initialize", CL_SUCCESS, 4),
+            ("dispose", CL_SUCCESS, 0),
+            ("live", 0, 0),
+            ("initialize", CL_BUILD_PROGRAM_FAILURE, 0),
+            ("live", 0, 0),
+            ("step", CL_INVALID_OPERATION, 0),
+            ("dispose", CL_INVALID_OPERATION, 0),
+            ("initialize", CL_SUCCESS, 4),
+            ("step", CL_SUCCESS, 3),
+            ("dispose", CL_SUCCESS, 0),
+            ("live", 0, 0),
+        ],
+    )
+    print("failed_initialize status=CL_BUILD_PROGRAM_FAILURE live=0 stale_releases=0")
 
 
 def int_file(host, values):
@@ -741,7 +781,7 @@ def check_premelt(host, device):
     assert cold_liquid < 0.2 and cold_q > 0.85, (cold_liquid, cold_q)
 
 
-CHECKS = ["lifecycle", "temperature", "liquid_fraction", "premelt"]
+CHECKS = ["lifecycle", "failed_initialize", "temperature", "liquid_fraction", "premelt"]
 
 
 def host_checks(args):
@@ -756,6 +796,8 @@ def host_checks(args):
     selected = args.check or CHECKS
     if "lifecycle" in selected:
         check_lifecycle(host, device)
+    if "failed_initialize" in selected:
+        check_failed_initialize(host)
     if "temperature" in selected:
         check_temperature(host, device)
     if "liquid_fraction" in selected:

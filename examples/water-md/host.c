@@ -346,6 +346,8 @@ static cl_mem create_buffer(cl_mem_flags flags, size_t bytes, cl_int *status) {
   return clCreateBuffer(context, flags, bytes, 0, status);
 }
 
+/* Releases what exists and clears every handle, so a later failed
+ * initialize does not release them again. */
 static void release_objects(void) {
   if (fraction_kernel)
     clReleaseKernel(fraction_kernel);
@@ -389,6 +391,8 @@ static void release_objects(void) {
     clReleaseCommandQueue(queue);
   if (context)
     clReleaseContext(context);
+  fraction_kernel = order_kernel = kick_kernel = drift_kernel = force_kernel =
+      mutual_kernel = build_kernel = count_kernel = 0;
   program = 0;
   cell_fraction = order = temperature = forces = measured_neighbors =
       neighbors = candidates = counts = drifted = particles = 0;
