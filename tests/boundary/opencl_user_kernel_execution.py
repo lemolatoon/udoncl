@@ -5,7 +5,9 @@ DEVICE_LIBRARIES through the linked OpenCL runtime. This builds two such
 Unity libraries through the source-tree UdonCL package, the SAXPY example and
 tests/build/opencl_user_kernel, and runs the kernel shaders of their artifacts
 on the native fragment renderer, which must reproduce the Host reference
-bit for bit.
+bit for bit. A third library, tests/build/opencl_user_kernel_overflow,
+launches its kernel over more work items than its output buffer holds
+words, and its build must fail with that diagnostic.
 """
 
 import argparse
@@ -50,7 +52,7 @@ def run(command):
     return result
 
 
-def build(source, target, binary):
+def configure(source, binary):
     run(
         [
             args.cmake,
@@ -67,6 +69,10 @@ def build(source, target, binary):
             f"-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}",
         ]
     )
+
+
+def build(source, target, binary):
+    configure(source, binary)
     run([args.cmake, "--build", binary, "--target", target])
     artifact = binary / "udoncl" / target / "artifact"
     manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
@@ -89,6 +95,26 @@ assert {name: kernel[0] for name, kernel in user.items()} == {
     "user_saxpy": 1024,
     "user_scale": 1025,
 }
+
+# 8192 x 2 work items write 65536 bytes; the output cl_mem holds 16384.
+overflow = output / "opencl-user-kernel-overflow"
+configure(root / "tests/build/opencl_user_kernel_overflow", overflow)
+rejected = subprocess.run(
+    [args.cmake, "--build", overflow, "--target", "opencl-user-kernel-overflow"],
+    text=True,
+    capture_output=True,
+    env=environment,
+    timeout=600,
+)
+assert rejected.returncode != 0, rejected.stdout
+diagnostic = " ".join((rejected.stdout + rejected.stderr).split())
+assert (
+    "OpenCL kernel fill_rows (id 1024) writes 65536 bytes to output argument "
+    "1, one 4-byte word per work item of its NDRange, but a launch passes a "
+    "cl_mem of 16384 bytes; create that buffer with at least 65536 bytes or "
+    "launch at most 4096 work items"
+) in diagnostic, diagnostic
+assert not (overflow / "udoncl/opencl-user-kernel-overflow/artifact/manifest.json").exists()
 
 vertex = output / "fullscreen.hlsl"
 vertex.write_text(

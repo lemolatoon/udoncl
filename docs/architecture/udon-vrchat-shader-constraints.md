@@ -143,9 +143,14 @@ stay in the investigation section.
   format; the format is one per program.
 - A word-texel fragment computes the four words of its texel. The lowering
   keeps one-word pass semantics; the emitter classifies each value as equal in
-  all lanes, `base + lane`, or per lane, branches on `any`/`all` of a lane
-  condition and selects per lane, and runs a loop whose condition differs
-  while any lane is active with the carried values of finished lanes frozen.
+  all lanes, `base + lane`, or per lane, runs both regions of a conditional
+  on a lane condition for all four lanes and selects per lane (a region with
+  a loop runs only when `any` lane takes it), and runs a loop whose condition
+  differs while any lane is active with the carried values of finished lanes
+  frozen. No per-lane merge rests on `all()`: D3DCompile folds
+  `all((p ? 4u : 0u) >= 4u)` to `p.x`, which made a `!all(c)`-guarded else
+  region lose three lanes (`word-texel-lane-merge-execution` and
+  `tests/lit/HLSL/word-texel-lane-merge.mlir` cover it).
   A quotient or remainder of a lane-affine value by a run-time uniform is
   computed once when the four lanes do not straddle a multiple of the divisor;
   the shader checks that and recomputes the texel per lane where it fails, so

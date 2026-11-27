@@ -330,14 +330,8 @@ std::optional<int64_t> constantArgument(runtime::DispatchOp dispatch,
   return value.getSExtValue();
 }
 
-/// The words of each input buffer of user OpenCL C kernel `id` with the
-/// argument `kinds`: the largest capacity of the allocations its launches
-/// (`__vrc_enqueue_user_<id>_*` calls, whose operand i + 1 is kernel
-/// argument i) pass for it, by their static Device resource provenance and
-/// requirements. Empty when a launch passes an unknown buffer. The last
-/// buffer argument is the output.
-std::vector<int64_t> userKernelInputWords(ModuleOp module, int64_t id,
-                                          ArrayRef<Attribute> kinds) {
+/// The capacity in bytes of every static Device allocation, by resource id.
+std::map<int64_t, int64_t> allocationCapacities(ModuleOp module) {
   std::map<int64_t, int64_t> capacities;
   if (auto requirements = module->getAttrOfType<DictionaryAttr>(
           "vrc.static_device_resource_requirements"))
@@ -349,60 +343,118 @@ std::vector<int64_t> userKernelInputWords(ModuleOp module, int64_t id,
           if (resourceId && bytes)
             capacities[resourceId.getInt()] = bytes.getInt();
         }
-  SmallVector<unsigned> inputs;
+  return capacities;
+}
+
+/// The capacities of the allocations a user kernel launch (a
+/// `__vrc_enqueue_user_<id>_*` call, whose operand i + 1 is kernel argument
+/// i) may pass as buffer argument `argument`, by its static Device resource
+/// provenance. None when the launch may pass a buffer of unknown capacity.
+std::optional<SmallVector<int64_t>>
+launchedCapacities(func::CallOp call, unsigned argument,
+                   const std::map<int64_t, int64_t> &capacities) {
+  auto provenance =
+      call->getAttrOfType<ArrayAttr>("vrc.static_device_operand_provenance");
+  for (Attribute attribute : provenance ? provenance : ArrayAttr()) {
+    auto entry = dyn_cast<DictionaryAttr>(attribute);
+    auto index = entry ? entry.getAs<IntegerAttr>("index") : nullptr;
+    auto cases = entry ? entry.getAs<ArrayAttr>("cases") : nullptr;
+    if (!index || !cases || index.getInt() != argument + 1)
+      continue;
+    SmallVector<int64_t> result;
+    for (Attribute value : cases) {
+      auto item = dyn_cast<DictionaryAttr>(value);
+      auto ids = item ? item.getAs<ArrayAttr>("resource_ids") : nullptr;
+      auto unknown = item ? item.getAs<BoolAttr>("unknown") : nullptr;
+      if (!ids || ids.empty() || !unknown || unknown.getValue())
+        return std::nullopt;
+      for (Attribute resource : ids) {
+        auto capacity = capacities.find(cast<IntegerAttr>(resource).getInt());
+        if (capacity == capacities.end())
+          return std::nullopt;
+        result.push_back(capacity->second);
+      }
+    }
+    return result;
+  }
+  return std::nullopt;
+}
+
+/// The launches of user OpenCL C kernel `id`.
+SmallVector<func::CallOp> userKernelLaunches(ModuleOp module, int64_t id) {
+  std::string prefix = "__vrc_enqueue_user_" + std::to_string(id) + "_";
+  SmallVector<func::CallOp> launches;
+  module.walk([&](func::CallOp call) {
+    if (call.getCallee().starts_with(prefix))
+      launches.push_back(call);
+  });
+  return launches;
+}
+
+/// The indices of the buffer arguments among the argument `kinds`.
+SmallVector<unsigned> bufferArguments(ArrayRef<Attribute> kinds) {
+  SmallVector<unsigned> buffers;
   for (auto [index, kind] : llvm::enumerate(kinds))
     if (cast<StringAttr>(kind).getValue() == "buffer")
-      inputs.push_back(index);
+      buffers.push_back(index);
+  return buffers;
+}
+
+/// The words of each input buffer of user OpenCL C kernel `id` with the
+/// argument `kinds`: the largest capacity of the allocations its launches
+/// pass for it, by their static Device resource provenance and requirements.
+/// Empty when a launch passes an unknown buffer. The last buffer argument is
+/// the output.
+std::vector<int64_t> userKernelInputWords(ModuleOp module, int64_t id,
+                                          ArrayRef<Attribute> kinds) {
+  std::map<int64_t, int64_t> capacities = allocationCapacities(module);
+  SmallVector<unsigned> inputs = bufferArguments(kinds);
   if (inputs.empty())
     return {};
   inputs.pop_back();
-  std::string prefix = "__vrc_enqueue_user_" + std::to_string(id) + "_";
-  std::vector<int64_t> words(inputs.size(), 0);
-  bool launched = false, known = true;
-  module.walk([&](func::CallOp call) {
-    if (!known || !call.getCallee().starts_with(prefix))
-      return;
-    launched = true;
-    auto provenance =
-        call->getAttrOfType<ArrayAttr>("vrc.static_device_operand_provenance");
-    for (auto [input, argument] : llvm::enumerate(inputs)) {
-      bool found = false;
-      for (Attribute attribute : provenance ? provenance : ArrayAttr()) {
-        auto entry = dyn_cast<DictionaryAttr>(attribute);
-        auto index = entry ? entry.getAs<IntegerAttr>("index") : nullptr;
-        auto cases = entry ? entry.getAs<ArrayAttr>("cases") : nullptr;
-        if (!index || !cases || index.getInt() != argument + 1)
-          continue;
-        found = true;
-        for (Attribute value : cases) {
-          auto item = dyn_cast<DictionaryAttr>(value);
-          auto ids = item ? item.getAs<ArrayAttr>("resource_ids") : nullptr;
-          auto unknown = item ? item.getAs<BoolAttr>("unknown") : nullptr;
-          if (!ids || ids.empty() || !unknown || unknown.getValue()) {
-            known = false;
-            return;
-          }
-          for (Attribute resource : ids) {
-            auto capacity =
-                capacities.find(cast<IntegerAttr>(resource).getInt());
-            if (capacity == capacities.end()) {
-              known = false;
-              return;
-            }
-            words[input] =
-                std::max<int64_t>(words[input], (capacity->second + 3) / 4);
-          }
-        }
-      }
-      if (!found) {
-        known = false;
-        return;
-      }
-    }
-  });
-  if (!launched || !known)
+  SmallVector<func::CallOp> launches = userKernelLaunches(module, id);
+  if (launches.empty())
     return {};
+  std::vector<int64_t> words(inputs.size(), 0);
+  for (func::CallOp call : launches)
+    for (auto [input, argument] : llvm::enumerate(inputs)) {
+      std::optional<SmallVector<int64_t>> passed =
+          launchedCapacities(call, argument, capacities);
+      if (!passed)
+        return {};
+      for (int64_t capacity : *passed)
+        words[input] = std::max<int64_t>(words[input], (capacity + 3) / 4);
+    }
   return words;
+}
+
+/// Every launch of user OpenCL C kernel `id` passes an output buffer (the
+/// last buffer argument) that holds the `words` words its NDRange writes,
+/// one per work item. A launch that may pass a buffer of unknown capacity is
+/// not checked here.
+LogicalResult verifyUserKernelOutput(ModuleOp module, int64_t id,
+                                     StringRef kernel,
+                                     ArrayRef<Attribute> kinds, int64_t words) {
+  std::map<int64_t, int64_t> capacities = allocationCapacities(module);
+  SmallVector<unsigned> buffers = bufferArguments(kinds);
+  if (buffers.empty())
+    return success();
+  unsigned output = buffers.back();
+  for (func::CallOp call : userKernelLaunches(module, id)) {
+    std::optional<SmallVector<int64_t>> passed =
+        launchedCapacities(call, output, capacities);
+    for (int64_t capacity : passed ? *passed : SmallVector<int64_t>())
+      if (capacity < words * 4)
+        return call.emitError()
+               << "OpenCL kernel " << kernel << " (id " << id << ") writes "
+               << words * 4 << " bytes to output argument " << output
+               << ", one 4-byte word per work item of its NDRange, but a "
+                  "launch passes a cl_mem of "
+               << capacity << " bytes; create that buffer with at least "
+               << words * 4 << " bytes or launch at most " << capacity / 4
+               << " work items";
+  }
+  return success();
 }
 
 /// The dispatch sites of one kernel id, which must agree on its launch.
@@ -523,6 +575,10 @@ struct DescribeUnityDeviceKernelsPass
       int64_t words = 1;
       for (int32_t extent : first.getGlobalSize())
         words *= extent;
+      if (userContract && failed(verifyUserKernelOutput(
+                              module, id, contract->kernel,
+                              first.getArgumentKinds().getValue(), words)))
+        return failure();
       SmallVector<NamedAttribute> entry{
           builder.getNamedAttr("schema_version", integer(1)),
           builder.getNamedAttr("kernel",
