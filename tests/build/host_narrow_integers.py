@@ -5,7 +5,8 @@ the value, and an i8/i16 add, sub or mul does not wrap. This test compiles
 narrow C arithmetic whose result is extended to int, then evaluates the
 exported Udon assembly for several arguments with a small interpreter of the
 instructions and SystemInt32 externs it uses, and compares the results with
-the C semantics.
+the C semantics. The shifts and divisions of i8 and i16 values see the
+SystemInt32, so they must extend their operands first.
 """
 
 import argparse
@@ -37,6 +38,21 @@ unsigned short add_half(unsigned short c) {
   return (unsigned short)(c + 40000);
 }
 short triple_signed_half(short c) { return (short)(c * 3); }
+/* ashr i8, ashr i8 of an i8 add, sdiv i8, sdiv i8 of an i8 mul, ashr i16
+   and sdiv i16. Clang widens a variable shift amount or divisor and every
+   srem to i32. */
+signed char halve_signed_byte(signed char c) { return (signed char)(c >> 1); }
+signed char halve_signed_byte_sum(signed char c) {
+  return (signed char)((signed char)(c + 100) >> 1);
+}
+signed char divide_signed_byte(signed char c) {
+  return (signed char)(c / -3);
+}
+signed char divide_signed_byte_product(signed char c) {
+  return (signed char)((signed char)(c * 3) / 2);
+}
+short shift_signed_half(short c) { return (short)(c >> 3); }
+short divide_signed_half(short c) { return (short)(c / 7); }
 
 UDONCL_EXPORT int add_byte_word(int c) { return add_byte((unsigned char)c); }
 UDONCL_EXPORT int add_signed_byte_word(int c) {
@@ -51,12 +67,36 @@ UDONCL_EXPORT int add_half_word(int c) {
 UDONCL_EXPORT int triple_signed_half_word(int c) {
   return triple_signed_half((short)c);
 }
+UDONCL_EXPORT int halve_signed_byte_word(int c) {
+  return halve_signed_byte((signed char)c);
+}
+UDONCL_EXPORT int halve_signed_byte_sum_word(int c) {
+  return halve_signed_byte_sum((signed char)c);
+}
+UDONCL_EXPORT int divide_signed_byte_word(int c) {
+  return divide_signed_byte((signed char)c);
+}
+UDONCL_EXPORT int divide_signed_byte_product_word(int c) {
+  return divide_signed_byte_product((signed char)c);
+}
+UDONCL_EXPORT int shift_signed_half_word(int c) {
+  return shift_signed_half((short)c);
+}
+UDONCL_EXPORT int divide_signed_half_word(int c) {
+  return divide_signed_half((short)c);
+}
 '''
 
 
 def signed(value, bits):
     value &= (1 << bits) - 1
     return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def quotient(lhs, rhs):
+    """The C (and C#) quotient, rounded toward zero."""
+    magnitude = abs(lhs) // abs(rhs)
+    return magnitude if (lhs < 0) == (rhs < 0) else -magnitude
 
 
 # The C value of each export.
@@ -66,6 +106,13 @@ EXPECTED = {
     'triple_signed_byte_word': lambda c: signed(signed(c, 8) * 3, 8),
     'add_half_word': lambda c: (c + 40000) & 0xFFFF,
     'triple_signed_half_word': lambda c: signed(signed(c, 16) * 3, 16),
+    'halve_signed_byte_word': lambda c: signed(c, 8) >> 1,
+    'halve_signed_byte_sum_word': lambda c: signed(signed(c, 8) + 100, 8) >> 1,
+    'divide_signed_byte_word': lambda c: quotient(signed(c, 8), -3),
+    'divide_signed_byte_product_word':
+        lambda c: quotient(signed(signed(c, 8) * 3, 8), 2),
+    'shift_signed_half_word': lambda c: signed(c, 16) >> 3,
+    'divide_signed_half_word': lambda c: quotient(signed(c, 16), 7),
 }
 
 ARGUMENTS = [0, 1, 27, 100, 127, 128, 155, 156, 200, 255, 300, -1, -100,
@@ -85,6 +132,7 @@ WORD_OPERATORS = {
     'LogicalXor': lambda a, b: a ^ b,
     'LeftShift': lambda a, b: a << (b & 31),
     'RightShift': lambda a, b: a >> (b & 31),
+    'Division': quotient,
 }
 WORD_COMPARISONS = {
     'LessThan': lambda a, b: a < b,

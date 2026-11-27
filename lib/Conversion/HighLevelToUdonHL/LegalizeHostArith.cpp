@@ -25,14 +25,24 @@ bool narrow(Type type) {
 
 bool byteOrHalf(Type type) { return type.isInteger(8) || type.isInteger(16); }
 
+/// An arithmetic right shift, signed division or signed remainder of i8 or
+/// i16 values. The SystemInt32 externs see the SystemInt32 the Udon heap
+/// holds, which is not the sign-extended value.
+bool isSignedNarrowArithmetic(Operation *op) {
+  return isa<arith::ShRSIOp, arith::DivSIOp, arith::RemSIOp>(op) &&
+         byteOrHalf(op->getResult(0).getType());
+}
+
 /// The i8 and i16 values that the Udon heap holds as their zero-extended
 /// value: a SystemInt32 from 0 to 255 (65535). A raw load assembles its
 /// bytes and a truncation masks its low bits, as does every cast between i8
 /// and i16 once legalized. A constant is its signed value, so a
 /// non-negative one is. An AND with such a value, an OR, XOR or select of
-/// two, and a block argument that only such values reach are too. An add,
-/// sub or mul does not wrap, and a function argument or call result is
-/// unknown, so those are not.
+/// two, and a block argument that only such values reach are too, as is an
+/// i8/i16 arithmetic right shift, signed division or signed remainder, which
+/// is legalized to a truncation of the i32 operation. An add, sub or mul
+/// does not wrap, and a function argument or call result is unknown, so
+/// those are not.
 class ZeroExtendedNarrowValues {
 public:
   bool contains(Value value) { return holds(value, 0); }
@@ -55,7 +65,8 @@ private:
     if (matchPattern(value, m_ConstantInt(&constantValue)))
       return constantValue.isNonNegative();
     Operation *definition = value.getDefiningOp();
-    if (isa<udonhl::LoadOp, arith::TruncIOp>(definition))
+    if (isa<udonhl::LoadOp, arith::TruncIOp>(definition) ||
+        isSignedNarrowArithmetic(definition))
       return true;
     if (isa<arith::ExtUIOp, arith::ExtSIOp>(definition))
       return byteOrHalf(definition->getOperand(0).getType());
@@ -192,6 +203,36 @@ LogicalResult legalizeNarrowCompare(RewriterBase &rewriter,
   Value rhs = extend(compare.getRhs());
   rewriter.replaceOpWithNewOp<arith::CmpIOp>(compare, compare.getPredicate(),
                                              lhs, rhs);
+  return success();
+}
+
+/// An arithmetic right shift, signed division or signed remainder of i8 or
+/// i16 values operates on the operands sign-extended to i32 and truncates
+/// the result, which masks its low bits. The shift amount is unsigned, so it
+/// is zero-extended; an amount of the width or more is poison. The extended
+/// operands cannot overflow the i32 division: the i8 -128 / -1 (i16
+/// -32768 / -1), which is poison, is the truncated 128 (32768), and a zero
+/// divisor, which is undefined, throws as for i32.
+LogicalResult
+legalizeSignedNarrowArithmetic(RewriterBase &rewriter, Operation *op,
+                               ZeroExtendedNarrowValues &zeroExtended) {
+  Location location = op->getLoc();
+  Value lhs =
+      signExtendNarrow(rewriter, location, op->getOperand(0), zeroExtended);
+  Value rhs = op->getOperand(1);
+  Value result;
+  if (isa<arith::ShRSIOp>(op)) {
+    rhs = zeroExtendNarrow(rewriter, location, rhs, zeroExtended);
+    result = arith::ShRSIOp::create(rewriter, location, lhs, rhs);
+  } else if (isa<arith::DivSIOp>(op)) {
+    rhs = signExtendNarrow(rewriter, location, rhs, zeroExtended);
+    result = arith::DivSIOp::create(rewriter, location, lhs, rhs);
+  } else {
+    rhs = signExtendNarrow(rewriter, location, rhs, zeroExtended);
+    result = arith::RemSIOp::create(rewriter, location, lhs, rhs);
+  }
+  rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, op->getResult(0).getType(),
+                                               result);
   return success();
 }
 
@@ -474,6 +515,8 @@ bool needsLegalization(Operation *op) {
     return shift.getType().isInteger(64);
   if (auto compare = dyn_cast<arith::CmpIOp>(op))
     return byteOrHalf(compare.getLhs().getType());
+  if (isSignedNarrowArithmetic(op))
+    return true;
   if (isa<arith::ExtUIOp, arith::ExtSIOp, arith::TruncIOp>(op) &&
       byteOrHalf(op->getOperand(0).getType()) &&
       byteOrHalf(op->getResult(0).getType()))
@@ -509,6 +552,8 @@ void legalizeHostArith(ModuleOp module) {
       (void)legalizeFloatCompare(rewriter, compare);
     else if (auto compare = dyn_cast<arith::CmpIOp>(op))
       (void)legalizeNarrowCompare(rewriter, compare, zeroExtended);
+    else if (isSignedNarrowArithmetic(op))
+      (void)legalizeSignedNarrowArithmetic(rewriter, op, zeroExtended);
     else if (isa<arith::DivUIOp, arith::RemUIOp>(op))
       (void)legalizeDivision(rewriter, op);
     else
