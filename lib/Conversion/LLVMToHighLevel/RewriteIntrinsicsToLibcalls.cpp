@@ -1,6 +1,6 @@
 // Clang emits some C library functions as LLVM intrinsics: the f32 math
-// functions that cannot set errno (floorf, fmaxf, ...) and memmove. Udon has
-// no native lowering for them: they are implemented by the C library
+// functions that cannot set errno (floorf, fmaxf, modff, ...) and memmove. Udon
+// has no native lowering for them: they are implemented by the C library
 // (UdonLibC extern stubs or Picolibc code) that is linked into the Host with
 // LinkHostLibraries. This pass turns those intrinsics back into calls of
 // their C functions so that the linker resolves them like any other C call.
@@ -59,6 +59,27 @@ bool isScalarF32(Operation *op) {
          llvm::all_of(op->getOperandTypes(), isF32);
 }
 
+/// The extracts of the fraction (0) and the integral part (1) of an
+/// llvm.modf.f32, or failure when its structure has another user.
+FailureOr<SmallVector<LLVM::ExtractValueOp>>
+modfExtracts(LLVM::CallIntrinsicOp op) {
+  auto f32 = Float32Type::get(op.getContext());
+  if (op.getIntrin() != "llvm.modf.f32" || op.getNumResults() != 1 ||
+      op.getArgs().size() != 1 || !op.getArgs().front().getType().isF32() ||
+      op.getResult(0).getType() !=
+          LLVM::LLVMStructType::getLiteral(op.getContext(), {f32, f32}))
+    return failure();
+  SmallVector<LLVM::ExtractValueOp> extracts;
+  for (Operation *user : op.getResult(0).getUsers()) {
+    auto extract = dyn_cast<LLVM::ExtractValueOp>(user);
+    if (!extract || extract.getPosition().size() != 1 ||
+        extract.getPosition().front() > 1)
+      return failure();
+    extracts.push_back(extract);
+  }
+  return extracts;
+}
+
 struct RewriteIntrinsicsToLibcallsPass
     : impl::RewriteIntrinsicsToLibcallsPassBase<
           RewriteIntrinsicsToLibcallsPass> {
@@ -66,7 +87,18 @@ struct RewriteIntrinsicsToLibcallsPass
     ModuleOp module = getOperation();
     SmallVector<std::pair<Operation *, StringRef>> math;
     SmallVector<LLVM::MemmoveOp> moves;
+    SmallVector<
+        std::pair<LLVM::CallIntrinsicOp, SmallVector<LLVM::ExtractValueOp>>>
+        splits;
     module.walk([&](Operation *op) {
+      if (auto intrinsic = dyn_cast<LLVM::CallIntrinsicOp>(op)) {
+        // A structure with another user keeps the intrinsic, which the
+        // scalar recovery rejects.
+        auto extracts = modfExtracts(intrinsic);
+        if (succeeded(extracts))
+          splits.push_back({intrinsic, std::move(*extracts)});
+        return;
+      }
       if (auto move = dyn_cast<LLVM::MemmoveOp>(op)) {
         // A volatile memmove keeps its intrinsic and is rejected later.
         if (!move.getIsVolatile())
@@ -77,7 +109,7 @@ struct RewriteIntrinsicsToLibcallsPass
       if (!name.empty() && isScalarF32(op))
         math.push_back({op, name});
     });
-    if (math.empty() && moves.empty())
+    if (math.empty() && moves.empty() && splits.empty())
       return;
 
     SymbolTable symbols(module);
@@ -116,6 +148,35 @@ struct RewriteIntrinsicsToLibcallsPass
       createCall(builder, move.getLoc(), *function,
                  {move.getDst(), move.getSrc(), length});
       move.erase();
+    }
+    // float modff(float, float *): the integral part is stored through the
+    // pointer, here a stack slot in the entry block that is loaded after the
+    // call.
+    auto modffType = LLVM::LLVMFunctionType::get(f32, {f32, pointer});
+    for (auto &[split, extracts] : splits) {
+      FailureOr<LLVM::LLVMFuncOp> function =
+          getOrDeclare(split, "modff", modffType, symbols, builder);
+      if (failed(function))
+        return signalPassFailure();
+      Location loc = split.getLoc();
+      auto enclosing = split->getParentOfType<LLVM::LLVMFuncOp>();
+      builder.setInsertionPointToStart(&enclosing.getBody().front());
+      Value one = LLVM::ConstantOp::create(builder, loc, i32,
+                                           builder.getI32IntegerAttr(1));
+      Value slot = LLVM::AllocaOp::create(builder, loc, pointer, f32, one,
+                                          /*alignment=*/4);
+      builder.setInsertionPoint(split);
+      Value fraction =
+          createCall(builder, loc, *function, {split.getArgs().front(), slot})
+              .getResult();
+      Value integral = LLVM::LoadOp::create(builder, loc, f32, slot,
+                                            /*alignment=*/4);
+      for (LLVM::ExtractValueOp extract : extracts) {
+        extract.getResult().replaceAllUsesWith(
+            extract.getPosition().front() == 0 ? fraction : integral);
+        extract.erase();
+      }
+      split.erase();
     }
   }
 

@@ -159,3 +159,37 @@ module {
     llvm.return
   }
 }
+
+// -----
+
+// Clang emits modff as llvm.modf, which returns the fraction and the
+// integral part as a structure. It becomes a call of the C modff with a
+// stack slot for the integral part, which is loaded after the call. Only a
+// structure whose users extract its parts is rewritten.
+
+// CHECK-LABEL: module {
+// CHECK: llvm.func @modff(f32, !llvm.ptr) -> f32
+// CHECK-LABEL: llvm.func @split(
+// CHECK-SAME: %[[X:[^:]+]]: f32)
+// CHECK-NEXT: %[[ONE:.+]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-NEXT: %[[SLOT:.+]] = llvm.alloca %[[ONE]] x f32 {alignment = 4 : i64} : (i32) -> !llvm.ptr
+// CHECK: %[[FRACTION:.+]] = llvm.call @modff(%[[X]], %[[SLOT]]) : (f32, !llvm.ptr) -> f32
+// CHECK-NEXT: %[[INTEGRAL:.+]] = llvm.load %[[SLOT]] {alignment = 4 : i64} : !llvm.ptr -> f32
+// CHECK-NOT: llvm.extractvalue
+// CHECK: llvm.fadd %[[FRACTION]], %[[INTEGRAL]] : f32
+// CHECK: llvm.call_intrinsic "llvm.modf.f32"
+module {
+  llvm.func @split(%x: f32) -> f32 {
+    %zero = llvm.mlir.constant(0.0 : f32) : f32
+    %y = llvm.fadd %x, %zero : f32
+    %parts = llvm.call_intrinsic "llvm.modf.f32"(%x) : (f32) -> !llvm.struct<(f32, f32)>
+    %fraction = llvm.extractvalue %parts[0] : !llvm.struct<(f32, f32)>
+    %integral = llvm.extractvalue %parts[1] : !llvm.struct<(f32, f32)>
+    %sum = llvm.fadd %fraction, %integral : f32
+    llvm.return %sum : f32
+  }
+  llvm.func @escaping(%x: f32) -> !llvm.struct<(f32, f32)> {
+    %parts = llvm.call_intrinsic "llvm.modf.f32"(%x) : (f32) -> !llvm.struct<(f32, f32)>
+    llvm.return %parts : !llvm.struct<(f32, f32)>
+  }
+}

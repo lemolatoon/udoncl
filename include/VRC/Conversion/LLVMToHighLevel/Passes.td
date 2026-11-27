@@ -36,7 +36,10 @@ def RewriteIntrinsicsToLibcallsPass
     resolves it like any other C call. roundeven, rint and nearbyint
     become @rintf: without a floating-point environment the rounding mode
     is always to nearest, ties to even, and nothing observes the inexact
-    exception that only rint raises. Fast-math flags are dropped, and a
+    exception that only rint raises. `llvm.modf.f32`, whose users extract
+    the fraction and the integral part of its structure, becomes a call of
+    @modff with a stack slot in the entry block for the integral part,
+    which is loaded after the call. Fast-math flags are dropped, and a
     64-bit memmove length is truncated to the 32-bit size_t of the Udon ABI.
     llvm.intr.fabs (expanded natively), memcpy and memset (raised natively)
     and the f64 and vector forms are left alone. A name taken by a symbol
