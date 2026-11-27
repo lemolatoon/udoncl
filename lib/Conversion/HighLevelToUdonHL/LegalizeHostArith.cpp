@@ -126,7 +126,68 @@ LogicalResult legalizeShift(RewriterBase &rewriter, arith::ShRUIOp shift) {
   return success();
 }
 
+/// The unsigned quotient of i64 values from signed operations (Hacker's
+/// Delight, 9-3); Udon divides SystemInt64 values only as signed values.
+Value unsignedQuotient(OpBuilder &builder, Location location, Value dividend,
+                       Value divisor) {
+  Type type = dividend.getType();
+  Value zero = constant(builder, location, type, 0);
+  Value one = constant(builder, location, type, 1);
+  // A divisor of 2^63 or more, negative as a signed value, goes into the
+  // dividend at most once.
+  auto largeQuotient = [&] {
+    Value above = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::uge, dividend, divisor);
+    return arith::SelectOp::create(builder, location, above, one, zero)
+        .getResult();
+  };
+  llvm::APInt constantDivisor;
+  bool known = matchPattern(divisor, m_ConstantInt(&constantDivisor));
+  if (known && constantDivisor.isNegative())
+    return largeQuotient();
+  // A smaller divisor divides the halved dividend, which is non-negative, as
+  // a signed value. The doubled quotient is at most one below the exact
+  // quotient, and the remainder, which is then below twice the divisor,
+  // tells whether it is.
+  Value half = logicalShiftRight(builder, location, dividend, one);
+  Value halfQuotient = arith::DivSIOp::create(builder, location, half, divisor);
+  Value estimate = arith::ShLIOp::create(builder, location, halfQuotient, one);
+  Value product = arith::MulIOp::create(builder, location, estimate, divisor);
+  Value remainder = arith::SubIOp::create(builder, location, dividend, product);
+  Value isShort = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::uge, remainder, divisor);
+  Value correction =
+      arith::SelectOp::create(builder, location, isShort, one, zero);
+  Value smallQuotient =
+      arith::AddIOp::create(builder, location, estimate, correction);
+  if (known)
+    return smallQuotient;
+  // Both quotients are computed: the signed division by a negative divisor
+  // cannot overflow, and a zero divisor is undefined for udiv too.
+  Value large = largeQuotient();
+  Value negative = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::slt, divisor, zero);
+  return arith::SelectOp::create(builder, location, negative, large,
+                                 smallQuotient);
+}
+
+LogicalResult legalizeDivision(RewriterBase &rewriter, Operation *op) {
+  Location location = op->getLoc();
+  Value dividend = op->getOperand(0);
+  Value divisor = op->getOperand(1);
+  Value quotient = unsignedQuotient(rewriter, location, dividend, divisor);
+  if (isa<arith::DivUIOp>(op)) {
+    rewriter.replaceOp(op, quotient);
+    return success();
+  }
+  Value product = arith::MulIOp::create(rewriter, location, quotient, divisor);
+  rewriter.replaceOpWithNewOp<arith::SubIOp>(op, dividend, product);
+  return success();
+}
+
 bool needsLegalization(Operation *op) {
+  if (isa<arith::DivUIOp, arith::RemUIOp>(op))
+    return op->getResult(0).getType().isInteger(64);
   if (auto shift = dyn_cast<arith::ShRUIOp>(op))
     return shift.getType().isInteger(64);
   if (isa<arith::ExtUIOp, arith::ExtSIOp>(op)) {
@@ -155,6 +216,8 @@ void legalizeHostArith(ModuleOp module) {
     rewriter.setInsertionPoint(op);
     if (auto shift = dyn_cast<arith::ShRUIOp>(op))
       (void)legalizeShift(rewriter, shift);
+    else if (isa<arith::DivUIOp, arith::RemUIOp>(op))
+      (void)legalizeDivision(rewriter, op);
     else
       (void)legalizeCast(rewriter, op);
   }
