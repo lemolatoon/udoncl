@@ -255,6 +255,60 @@ namespace Lemolatoon.Udoncl.Editor
             return text.Split('\n');
         }
 
+        /// <summary>
+        /// Whether <paramref name="asset"/> is a stock SDK Udon Assembly
+        /// program asset, the type earlier imports gave a Host program.
+        /// </summary>
+        internal static bool IsStockProgram(UnityEngine.Object asset)
+        {
+            return asset != null && asset.GetType() == typeof(UdonAssemblyProgramAsset);
+        }
+
+        /// <summary>
+        /// Converts the stock Udon Assembly program asset at
+        /// <paramref name="assetPath"/> to this type in place, keeping its
+        /// GUID, source and serialized program. Returns the converted asset,
+        /// or null when Unity did not convert it.
+        /// </summary>
+        internal static UdonclHostProgramAsset ConvertInPlace(string assetPath)
+        {
+            UnityEngine.Object existing = AssetDatabase.LoadMainAssetAtPath(assetPath);
+            if (!IsStockProgram(existing))
+                throw new ArgumentException(
+                    "Not a stock Udon Assembly program asset: " + assetPath,
+                    nameof(assetPath)
+                );
+            UdonclHostProgramAsset template = CreateInstance<UdonclHostProgramAsset>();
+            MonoScript script;
+            try
+            {
+                script = MonoScript.FromScriptableObject(template);
+            }
+            finally
+            {
+                DestroyImmediate(template);
+            }
+            if (script == null)
+                return null;
+            SerializedObject serialized = new SerializedObject(existing);
+            SerializedProperty scriptProperty = serialized.FindProperty("m_Script");
+            if (scriptProperty == null)
+                return null;
+            scriptProperty.objectReferenceValue = script;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            // Unity recreates the object as the new type; save that object.
+            UnityEngine.Object converted = AssetDatabase.LoadMainAssetAtPath(assetPath);
+            if (converted == null)
+                return null;
+            EditorUtility.SetDirty(converted);
+            AssetDatabase.SaveAssetIfDirty(converted);
+            AssetDatabase.ImportAsset(
+                assetPath,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate
+            );
+            return AssetDatabase.LoadAssetAtPath<UdonclHostProgramAsset>(assetPath);
+        }
+
         /// <summary>A long text drawn one page of lines at a time.</summary>
         private sealed class PagedText
         {

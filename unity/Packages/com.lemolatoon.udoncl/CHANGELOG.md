@@ -35,7 +35,9 @@ All notable changes to this package are recorded here.
 - `UdonclHostProgramAsset`, the Udon Assembly program asset type of a Host
   program. Its Inspector shows a summary and draws the read-only source, the
   disassembly and the public variables only on request; a refresh assembles
-  with the package's heap-sized assembler.
+  with the package's heap-sized assembler. Imports create Host programs of
+  this type, and the reload finalizer and the next import convert the stock
+  `UdonAssemblyProgramAsset` of an earlier import in place, keeping its GUID.
 
 ### Changed
 

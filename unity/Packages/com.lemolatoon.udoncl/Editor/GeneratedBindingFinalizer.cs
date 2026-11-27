@@ -124,6 +124,8 @@ namespace Lemolatoon.Udoncl.Editor
                 EnsureFolders(prefabDirectory);
                 using (AssetImportTransaction transaction = new AssetImportTransaction())
                 {
+                    if (UdonclHostProgramAsset.IsStockProgram(programAsset))
+                        programAsset = MigrateProgramAsset(transaction, programPath);
                     CreateBindingPrefab(
                         transaction,
                         prefabPath,
@@ -144,6 +146,35 @@ namespace Lemolatoon.Udoncl.Editor
                 finalized++;
             }
             return finalized;
+        }
+
+        /// <summary>
+        /// Converts the stock SDK Host program asset of an earlier import to an
+        /// <see cref="UdonclHostProgramAsset"/> in place, keeping its GUID. If
+        /// Unity cannot convert it, the stock asset is kept, and importing the
+        /// artifact again replaces it.
+        /// </summary>
+        private static UdonAssemblyProgramAsset MigrateProgramAsset(
+            AssetImportTransaction transaction,
+            string programPath
+        )
+        {
+            transaction.Track(programPath);
+            UdonclHostProgramAsset converted = UdonclHostProgramAsset.ConvertInPlace(programPath);
+            if (converted != null)
+                return converted;
+            Debug.LogWarning(
+                "Unity could not convert the Host program "
+                    + programPath
+                    + " to an UdonCL Host program asset; import the artifact again to replace it."
+            );
+            UdonAssemblyProgramAsset programAsset =
+                AssetDatabase.LoadAssetAtPath<UdonAssemblyProgramAsset>(programPath);
+            if (programAsset == null)
+                throw new InvalidDataException(
+                    "Generated Udon program asset is missing: " + programPath
+                );
+            return programAsset;
         }
 
         private static void RunScheduled()

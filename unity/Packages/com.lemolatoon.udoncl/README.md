@@ -93,6 +93,28 @@ GameObject `Host`, so selecting the binding root does not draw the inspector
 of the Host's large program source. The wrapper's serialized `program` field
 is wired to that Host behaviour automatically.
 
+The Host program asset, `Programs/host_program.asset`, is an
+`UdonclHostProgramAsset`, a subclass of the SDK `UdonAssemblyProgramAsset`.
+A Host program has hundreds of thousands of instructions, so its Inspector
+shows a summary (instructions, heap symbols, exported symbols, entry points
+and the size of the Udon Assembly) instead of the SDK's editable source and
+disassembly, which the SDK rebuilds on every Inspector event. The source,
+the disassembly and the public variables appear only on request (**Show
+source** or **Copy assembly**, **Show disassembly** or **Copy disassembly**,
+the **Public variables** foldout), each computed once and shown one page of
+lines at a time. The source is read-only; import the artifact again to change
+it. Refreshing the program, for example with **VRChat SDK → Utilities →
+Re-compile All Program Sources**, assembles it with the package's heap-sized
+assembler instead of the SDK's 512-slot one.
+
+Earlier imports created the Host program as a stock SDK
+`UdonAssemblyProgramAsset`. The reload finalizer and the next import convert
+such an asset in place by changing its script reference, so it keeps its
+GUID, source and serialized program, and every prefab or scene reference to
+it stays valid. If Unity cannot convert it, the finalizer keeps it and the
+next import replaces it, together with its serialized program, by a new
+asset. An import still refuses any other kind of asset at that path.
+
 Synchronous scalar and one-dimensional primitive-array wrappers return an OpenCL-style integer status and expose
 named `Status*` constants on the generated class. They use the pinned UdonSharp
 SetProgramVariable → SendCustomEvent → GetProgramVariable ABI. Import waits for
@@ -110,8 +132,9 @@ binding from `udonclc`, so its artifact is rejected at import.
 
 ## Udon Assembly and prefab
 
-The package preserves the emitted `.uasm` text under `Sources`, then creates a
-public SDK `UdonAssemblyProgramAsset` outside Unity's scripted-import callback.
+The package preserves the emitted `.uasm` text under `Sources`, then creates an
+`UdonclHostProgramAsset` (a subclass of the public SDK
+`UdonAssemblyProgramAsset`) outside Unity's scripted-import callback.
 It calls `RefreshProgram`, checks `AssemblyError`, retrieves the serialized
 program, then binds it to a generated `LennardJonesDemo.prefab` through the
 public `UdonBehaviour` and variable-table APIs. Keeping assembly outside the
