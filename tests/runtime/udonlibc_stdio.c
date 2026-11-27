@@ -1,7 +1,7 @@
 // Behavior of the UdonLibC <stdio.h> functions over the link-time I/O hooks
-// udonlibc_write and udonlibc_read. This file defines the hooks: they record
-// what each stream writes, can accept fewer bytes or fail, and read a
-// scripted input.
+// udonlibc_write, udonlibc_read and udonlibc_flush. This file defines the
+// hooks: they record what each stream writes and which streams are flushed,
+// can accept fewer bytes or fail, and read a scripted input.
 
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +23,11 @@ static int read_fails;
 static int read_calls;
 static const char *input;
 static int input_size;
+// The file descriptors udonlibc_flush was called with, in order.
+static int flushed[4];
+static int flush_calls;
+// udonlibc_flush fails with -1.
+static int flush_fails;
 
 int udonlibc_write(int fd, const void *buf, size_t n) {
   ++write_calls;
@@ -51,12 +56,20 @@ int udonlibc_read(int fd, void *buf, size_t n) {
   return count;
 }
 
+int udonlibc_flush(int fd) {
+  if (flush_calls < 4)
+    flushed[flush_calls] = fd;
+  ++flush_calls;
+  return flush_fails ? -1 : 0;
+}
+
 static void reset(void) {
   memset(written, 0, sizeof written);
   written_size[0] = written_size[1] = written_size[2] = 0;
   write_calls = read_calls = 0;
   write_chunk = write_space = -1;
   write_fails = read_fails = 0;
+  flush_calls = flush_fails = 0;
   input = "";
   input_size = 0;
   clearerr(stdin);
@@ -110,11 +123,22 @@ static void check_output(void) {
   CHECK(write_calls == 0);
   CHECK(!ferror(stdout));
 
-  // Output is not buffered: fflush has nothing to write.
+  // UdonLibC buffers nothing: fflush asks the backend to flush the stream
+  // with udonlibc_flush, and a null stream flushes stdout and stderr.
   CHECK(fflush(stdout) == 0);
   CHECK(fflush(stderr) == 0);
+  CHECK(flush_calls == 2 && flushed[0] == 1 && flushed[1] == 2);
+  flush_calls = 0;
   CHECK(fflush(NULL) == 0);
+  CHECK(flush_calls == 2 && flushed[0] == 1 && flushed[1] == 2);
   CHECK(wrote(1, "abcdef"));
+  CHECK(!ferror(stdout) && !ferror(stderr));
+  // A failed flush returns EOF and sets the error indicator of the stream.
+  flush_fails = 1;
+  CHECK(fflush(stderr) == EOF);
+  CHECK(ferror(stderr) && !ferror(stdout));
+  CHECK(fflush(NULL) == EOF);
+  CHECK(ferror(stdout));
 }
 
 static void check_short_writes(void) {

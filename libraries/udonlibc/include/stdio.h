@@ -17,7 +17,8 @@
  * Every function reads and writes through the link-time hooks
  * udonlibc_write and udonlibc_read (<udonlibc/stdio_hooks.h>), which exactly
  * one provider defines: a bundled backend such as UdonLibC::stdio_buffer, or
- * the Host itself. Output is not buffered, so fflush has nothing to write.
+ * the Host itself. UdonLibC buffers no output: fflush calls the optional
+ * hook udonlibc_flush, which a backend that buffers lines defines.
  * The end-of-file indicator is sticky: after fgetc returns EOF, new input
  * is read only after clearerr.
  *

@@ -58,13 +58,16 @@ EXPORTS = [
 ]
 
 # <stdio.h> over the Host's own udonlibc_write and udonlibc_read
-# (stdio_hook.c). Only the stdio functions the Host calls are linked.
+# (stdio_hook.c). Only the stdio functions the Host calls are linked. The
+# Host defines no udonlibc_flush, so fflush calls the default of the link
+# library.
 STDIO_EXPORTS = ['Print', 'Echo', 'SinkByte']
 # puts writes its newline with fputc.
 STDIO_LINKED = ['puts', 'fputs', 'fputc', 'fwrite', 'fgets', 'clearerr',
-                'udonlibc_write', 'udonlibc_read', 'strlen', 'strncpy']
+                'fflush', 'udonlibc_write', 'udonlibc_read', 'udonlibc_flush',
+                'strlen', 'strncpy']
 STDIO_UNUSED = ['fread', 'fgetc', 'putc', 'putchar', 'getc', 'getchar',
-                'fflush', 'feof', 'ferror']
+                'feof', 'ferror']
 # malloc, free, calloc and realloc over the arena of UdonLibC::heap, whose
 # sbrk (host/heap.c) is Host C; nano-malloc comes from the link library.
 MALLOC_EXPORTS = ['Allocate', 'Zeroed', 'Grow', 'Sum']

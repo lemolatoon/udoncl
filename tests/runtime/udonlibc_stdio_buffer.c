@@ -55,6 +55,12 @@ static void check_output(void) {
   CHECK(drained(1, 16, "c\n"));
   CHECK(drained(1, 16, ""));
   CHECK(drained(2, 16, "e"));
+  // The backend writes every byte at once and defines no udonlibc_flush:
+  // the default of the library flushes nothing.
+  CHECK(fputs("ab", stdout) >= 0);
+  CHECK(fflush(stdout) == 0 && fflush(NULL) == 0);
+  CHECK(!ferror(stdout));
+  CHECK(drained(1, 16, "ab"));
   // A byte is an element from 0 to 255.
   CHECK(putchar(0xe3) == 0xe3);
   CHECK(drained(1, 16, "\xe3"));

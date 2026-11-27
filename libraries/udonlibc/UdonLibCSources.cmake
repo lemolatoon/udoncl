@@ -70,7 +70,8 @@ set(UDONLIBC_PICOLIBC_SOURCES
 
 # UdonLibC's own C sources, relative to libraries/udonlibc: the <math.h>
 # functions that have no UnityEngineMathf extern and __fpclassifyf, the
-# stage-1 <stdio.h> over the link-time hooks udonlibc_write and udonlibc_read,
+# stage-1 <stdio.h> over the link-time hooks udonlibc_write, udonlibc_read and
+# udonlibc_flush (whose weak default is src/stdio/flush.c),
 # which a backend or the Host defines, and Picolibc's nano-malloc
 # (libc/stdlib/{malloc,free,calloc,realloc}.c), included unmodified by
 # src/malloc without LLVM aliases. They are built into udonlibc.mlirbc with
@@ -86,6 +87,7 @@ set(UDONLIBC_SOURCES
   src/math/fmodf.c
   src/math/rounding.c
   src/math/sign.c
+  src/stdio/flush.c
   src/stdio/read.c
   src/stdio/stream.c
   src/stdio/write.c)

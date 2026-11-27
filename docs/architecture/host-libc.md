@@ -278,12 +278,19 @@ operation.
     definitions. A Host that calls a stdio function without a provider fails
     to compile with "Unity library helper requires a definition:
     udonlibc_write".
-  - Nothing is buffered. `fwrite`, `fputs` and `fputc` call `udonlibc_write`
-    again for the rest of a partial write; a return of 0 or -1 ends the
-    write and sets the error indicator, and `fwrite` returns the complete
-    elements written. `fflush` has nothing to write and returns 0. `fgetc`
-    and `fgets` read one byte per `udonlibc_read` call, so no byte after a
-    newline is consumed.
+  - UdonLibC buffers nothing. `fwrite`, `fputs` and `fputc` call
+    `udonlibc_write` again for the rest of a partial write; a return of 0 or
+    -1 ends the write and sets the error indicator, and `fwrite` returns the
+    complete elements written. `fgetc` and `fgets` read one byte per
+    `udonlibc_read` call, so no byte after a newline is consumed.
+  - `fflush(stream)` calls a third, optional hook, `int udonlibc_flush(int
+    fd)`, for a backend that buffers; `fflush(NULL)` flushes stdout and
+    stderr. A return of -1 makes `fflush` return `EOF` and sets the error
+    indicator. The link library defines a weak `udonlibc_flush` that
+    returns 0 (`src/stdio/flush.c`): a backend or Host definition replaces
+    it, because `LinkHostLibraries` resolves only the references the
+    program does not define, and a native linker prefers the strong
+    definition.
   - The end-of-file indicator is sticky (C11 7.21.7.1): once `udonlibc_read`
     returned 0, every read returns `EOF` without calling the hook until
     `clearerr`. A Host that waits for U# to supply more input calls
@@ -575,11 +582,12 @@ library functions.
   counterpart. The `stdio.h` functions are renamed with
   `#pragma redefine_extname`, because the Picolibc `strto*` sources include
   Picolibc's tinystdio `<stdio.h>`, whose `FILE` differs. The stdio test
-  defines `udonlibc_write` and `udonlibc_read` itself: they record the
-  output of each stream, can accept fewer bytes or fail, and read a
-  scripted input. The stdio buffer backend defines the hooks too, so its
-  test (with `UDONLIBC_STDIO_BUFFER_BYTES=8`) is a second executable,
-  `udonlibc-native-stdio-buffer`, that links the backend instead. The
+  defines `udonlibc_write`, `udonlibc_read` and `udonlibc_flush` itself:
+  they record the output of each stream and the flushed streams, can accept
+  fewer bytes or fail, and read a scripted input. The stdio buffer backend
+  defines the hooks too, so its test (with `UDONLIBC_STDIO_BUFFER_BYTES=8`)
+  is a second executable, `udonlibc-native-stdio-buffer`, that links the
+  backend instead and uses the default `udonlibc_flush`. The
   malloc test runs nano-malloc over `host/heap.c` with
   `UDONLIBC_HEAP_BYTES=4096`: block reuse, `calloc` zeroing and overflow,
   `realloc` growing, shrinking, `NULL` and 0, and exhaustion of the arena
@@ -592,8 +600,8 @@ library functions.
   exactly the called library functions were linked, that the `math.h` stubs
   call the expected `UnityEngineMathf` externs, and that a Host library
   without `UdonLibC::libc` does not find the UdonLibC headers. A Host that
-  uses `stdio.h` with its own hooks links only the stdio functions it calls;
-  one without a provider of the hooks fails with "requires a definition:
+  uses `stdio.h` with its own hooks links only the stdio functions it calls
+  (and the default `udonlibc_flush` for its `fflush`); one without a provider of the hooks fails with "requires a definition:
   udonlibc_write". A Host that links `UdonLibC::stdio_buffer` with a
   capacity of 1024 has the backend's exports next to its own and calls the
   `SystemInt32Array` externs; one that also defines the hooks fails to

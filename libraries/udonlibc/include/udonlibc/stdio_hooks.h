@@ -1,7 +1,8 @@
 /*
  * The link-time I/O hooks of the UdonLibC <stdio.h>.
  *
- * Every stdio function reads and writes through these two functions.
+ * Every stdio function reads and writes through udonlibc_write and
+ * udonlibc_read, and fflush calls udonlibc_flush.
  * Exactly one provider defines them: a bundled backend that the Host links
  * (UdonLibC::stdio_buffer) or the Host's own definitions. A Host that calls
  * a stdio function without a provider fails to compile ("Unity library
@@ -18,6 +19,12 @@
  *
  * udonlibc_read reads up to n bytes into buf and returns how many it read,
  * 0 when no input is available (the end of the file), or -1 on an error.
+ *
+ * udonlibc_flush(fd) writes out what a backend buffers for stdout (1) or
+ * stderr (2) and returns 0, or -1 on an error, which fflush reports as EOF
+ * with the error indicator of the stream set; fflush(NULL) flushes both.
+ * It is optional: the link library defines a weak udonlibc_flush that
+ * returns 0, and a backend or Host definition replaces it.
  */
 #ifndef _UDONLIBC_STDIO_HOOKS_H_
 #define _UDONLIBC_STDIO_HOOKS_H_
@@ -31,6 +38,7 @@ _BEGIN_STD_C
 
 int udonlibc_write(int fd, const void *buf, size_t n);
 int udonlibc_read(int fd, void *buf, size_t n);
+int udonlibc_flush(int fd);
 
 _END_STD_C
 
