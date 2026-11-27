@@ -118,6 +118,33 @@ def status(line):
     return name, int(result.split("=")[1]), int(dispatches.split("=")[1])
 
 
+def material_input_entries(uasm):
+    """The buffer pool entries the Udon Host binds as `_input_0` of each
+    dispatch material: every `SetTexture` of the material's first input takes
+    the texture that the closest preceding buffer pool `Get` read."""
+    lines = [line.strip() for line in uasm.read_text(encoding="utf-8").splitlines()]
+    constants = {}
+    for line in lines:
+        name, _, rest = line.partition(": %SystemInt32, ")
+        if rest and name.startswith("__vrc_constant_"):
+            constants[name] = int(rest)
+    entries = {}
+    for index, line in enumerate(lines):
+        if not (
+            line.startswith("PUSH, __udoncl_dispatch_material_")
+            and lines[index + 1] == "PUSH, __udoncl_material_input_0"
+            and "SetTexture" in lines[index + 3]
+        ):
+            continue
+        texture = lines[index + 2]
+        get = max(
+            at for at in range(index) if lines[at] == texture and lines[at - 2] == "PUSH, __udoncl_buffer_pool"
+        )
+        material = line.split(", ")[1]
+        entries.setdefault(material, []).append(constants[lines[get - 1].split(", ")[1]])
+    return entries
+
+
 def words(line):
     assert line.startswith("result "), line
     return [int(word, 16) for word in line.split()[1].split(",")]
@@ -138,6 +165,11 @@ def check_two_buffers(args):
     materials = manifest["dispatch_materials"]
     assert len(sites) == 2 and len(materials) == 2, (sites, materials)
     assert {material["kernel_id"] for material in materials} == {kernel["id"]}, materials
+    # The Udon Host binds the input texture of each material from the buffer
+    # pool entry of its own site: `first` (entry 0) and `second` (entry 1),
+    # the buffers in creation order.
+    inputs = material_input_entries(artifact / "host.uasm")
+    assert inputs == {material["slot"]: [entry] for material, entry in zip(materials, [0, 1])}, inputs
 
     host = Host(args, artifact, manifest)
     factor = 3

@@ -2980,6 +2980,10 @@ int main(int argc, char **argv) {
       // transfer bindings were first resolved. Recompute them so their
       // summary describes only the transfers that survive into the artifact.
       kernelBindings.addPass(::vrc::createResolveStaticTransferBindingsPass());
+      // A kernel launched from sites with different static buffers gets one
+      // dispatch site, and one material, per combination of buffers.
+      kernelBindings.addPass(
+          ::vrc::createSpecializeStaticDispatchFunctionsPass());
       kernelBindings.addPass(::vrc::createResolveStaticKernelBindingsPass());
       if (failed(kernelBindings.run(*module)) || failed(verify(*module)))
         return 1;

@@ -1314,9 +1314,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         --output "${PROJECT_BINARY_DIR}/tests/${name}")
     set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
   endforeach()
-  # Not fixed yet: one kernel launched on two static buffers is rejected
-  # ("static dispatch function argument identity is ambiguous").
-  set_tests_properties(host-lowering-two-buffers PROPERTIES WILL_FAIL TRUE)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)

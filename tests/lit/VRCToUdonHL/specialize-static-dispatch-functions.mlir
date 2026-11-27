@@ -1,21 +1,20 @@
 // RUN: %vrc-opt --split-input-file --vrc-specialize-static-dispatch-functions --vrc-resolve-static-kernel-bindings %s | %FileCheck %s
-// XFAIL: *
 
 // One kernel launched from two sites with different static buffers: the
 // OpenCL runtime's enqueue entry point dispatches the buffers it is passed,
 // and its two callers pass two allocations. The entry point is cloned for the
 // second caller, so each dispatch site binds the buffers of its own caller.
 
+// CHECK: vrc.static_kernel_bindings = {candidate_count = 2 : i32, schema_version = 1 : i32, snapshot_count = 2 : i32, unresolved_count = 0 : i32}
 // CHECK-LABEL: func.func @run
 // CHECK: call @enqueue(%{{.*}}, %{{.*}}, %{{.*}})
 // CHECK: call @enqueue.__udoncl_dispatch_site_1(%{{.*}}, %{{.*}}, %{{.*}})
 // CHECK-LABEL: func.func private @enqueue(
-// CHECK: vrc.dispatch
+// CHECK: = vrc.dispatch %
 // CHECK-SAME: vrc.static_kernel_binding_snapshot = {kernel_id = 1024 : i32, resources = [{access = "read", kind = "allocation", operand_index = 0 : i32, resource_id = 1 : i32}, {access = "write", kind = "allocation", operand_index = 1 : i32, resource_id = 3 : i32}]
 // CHECK-LABEL: func.func private @enqueue.__udoncl_dispatch_site_1(
-// CHECK: vrc.dispatch
+// CHECK: = vrc.dispatch %
 // CHECK-SAME: vrc.static_kernel_binding_snapshot = {kernel_id = 1024 : i32, resources = [{access = "read", kind = "allocation", operand_index = 0 : i32, resource_id = 2 : i32}, {access = "write", kind = "allocation", operand_index = 1 : i32, resource_id = 3 : i32}]
-// CHECK: vrc.static_kernel_bindings = {candidate_count = 2 : i32, schema_version = 1 : i32, snapshot_count = 2 : i32, unresolved_count = 0 : i32}
 module attributes {
   vrc.static_device_resource_provenance = {
     discovery_schema_version = 1 : i32,
@@ -61,11 +60,11 @@ module attributes {
 
 // Both callers pass the same allocations: the entry point is not cloned.
 
+// CHECK: vrc.static_kernel_bindings = {candidate_count = 1 : i32, schema_version = 1 : i32, snapshot_count = 1 : i32, unresolved_count = 0 : i32}
 // CHECK-LABEL: func.func @same
 // CHECK: call @enqueue(
 // CHECK: call @enqueue(
 // CHECK-NOT: __udoncl_dispatch_site
-// CHECK: vrc.static_kernel_bindings = {candidate_count = 1 : i32, schema_version = 1 : i32, snapshot_count = 1 : i32, unresolved_count = 0 : i32}
 module attributes {
   vrc.static_device_resource_provenance = {
     discovery_schema_version = 1 : i32,
@@ -112,11 +111,11 @@ module attributes {
 // A caller whose buffer is not one known allocation leaves the entry point
 // alone; the binding resolution reports the dispatch as unresolved.
 
+// CHECK: vrc.static_kernel_bindings = {candidate_count = 1 : i32, schema_version = 1 : i32, snapshot_count = 0 : i32, unresolved_count = 1 : i32}
 // CHECK-LABEL: func.func @unknown
 // CHECK: call @enqueue(
 // CHECK: call @enqueue(
 // CHECK-NOT: __udoncl_dispatch_site
-// CHECK: vrc.static_kernel_bindings = {candidate_count = 1 : i32, schema_version = 1 : i32, snapshot_count = 0 : i32, unresolved_count = 1 : i32}
 module attributes {
   vrc.static_device_resource_provenance = {
     discovery_schema_version = 1 : i32,
