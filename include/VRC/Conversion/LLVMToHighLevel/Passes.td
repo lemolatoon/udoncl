@@ -43,6 +43,20 @@ def RewriteIntrinsicsToLibcallsPass
     an error.
   }];
 }
+def ExpandScalarIntrinsicsPass
+    : Pass<"vrc-expand-scalar-intrinsics", "mlir::ModuleOp"> {
+  let summary = "Expand LLVM integer intrinsics without an Udon extern into scalar LLVM operations";
+  let description = [{
+    Clang emits some integer operations of C as LLVM intrinsics that have
+    no Udon extern. This pass expands them into scalar LLVM operations that
+    the Host recovery raises like any other C arithmetic:
+    `llvm.intr.umul.with.overflow` on i32, whose structure result the
+    scalar recovery would reject, becomes the product of the zero-extended
+    operands in i64, its truncation and an unsigned comparison with
+    UINT32_MAX, when every user of the structure is an `llvm.extractvalue`
+    of the result or the overflow bit. Other forms are left alone.
+  }];
+}
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
   let summary = "Raise proven scalar LLVM functions and CFG to func/arith/cf";
   let description = [{

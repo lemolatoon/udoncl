@@ -3,6 +3,7 @@ add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   FrontendMetadata.cpp
   LinkHostLibraries.cpp
   RewriteIntrinsicsToLibcalls.cpp
+  ExpandScalarIntrinsics.cpp
   RaiseLLVMToScalar.cpp
   RaiseLLVMMemory.cpp
   RaiseLLVMRawMemory.cpp

@@ -97,7 +97,6 @@ bool isUnityHostCCompatibleConvention(llvm::CallingConv::ID convention) {
 }
 
 void normalizeUnityHostCallingConventions(llvm::Module &module) {
-  SmallVector<llvm::CallInst *> unsignedMultiplyOverflowCalls;
   SmallVector<llvm::CallInst *> unsignedMaximumCalls;
   SmallVector<llvm::CallInst *> unsignedMinimumCalls;
   SmallVector<llvm::CallInst *> signedMaximumCalls;
@@ -129,8 +128,6 @@ void normalizeUnityHostCallingConventions(llvm::Module &module) {
           call->setTailCallKind(llvm::CallInst::TCK_None);
         auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
         llvm::Function *callee = call ? call->getCalledFunction() : nullptr;
-        if (callee && callee->getName() == "llvm.umul.with.overflow.i32")
-          unsignedMultiplyOverflowCalls.push_back(call);
         if (callee && callee->getName() == "llvm.umax.i32")
           unsignedMaximumCalls.push_back(call);
         if (callee && callee->getName() == "llvm.umin.i32")
@@ -155,45 +152,7 @@ void normalizeUnityHostCallingConventions(llvm::Module &module) {
     freeze->eraseFromParent();
   }
 
-  // Clang uses this intrinsic for checked allocation-size arithmetic at O1.
-  // MLIR imports its aggregate result as an LLVM struct, which cannot cross
-  // the scalar Host recovery boundary. Preserve the exact unsigned semantics
-  // using a widened product before importing the module.
   SmallVector<llvm::Function *> deadIntrinsics;
-  for (llvm::CallInst *call : unsignedMultiplyOverflowCalls) {
-    llvm::IRBuilder<> builder(call);
-    llvm::Type *wideType = builder.getInt64Ty();
-    llvm::Value *lhs = builder.CreateZExt(call->getArgOperand(0), wideType);
-    llvm::Value *rhs = builder.CreateZExt(call->getArgOperand(1), wideType);
-    llvm::Value *wideProduct = builder.CreateMul(lhs, rhs);
-    llvm::Value *product =
-        builder.CreateTrunc(wideProduct, builder.getInt32Ty());
-    llvm::Value *overflow = builder.CreateICmpUGT(
-        wideProduct, llvm::ConstantInt::get(wideType, UINT32_MAX));
-
-    SmallVector<llvm::ExtractValueInst *> extracts;
-    for (llvm::User *user : call->users())
-      if (auto *extract = llvm::dyn_cast<llvm::ExtractValueInst>(user))
-        extracts.push_back(extract);
-    for (llvm::ExtractValueInst *extract : extracts) {
-      ArrayRef<unsigned> indices = extract->getIndices();
-      if (indices.size() != 1 || indices.front() > 1)
-        continue;
-      extract->replaceAllUsesWith(indices.front() == 0 ? product : overflow);
-      extract->eraseFromParent();
-    }
-    if (!call->use_empty())
-      continue;
-    llvm::Function *callee = call->getCalledFunction();
-    call->eraseFromParent();
-    if (callee && callee->use_empty())
-      deadIntrinsics.push_back(callee);
-  }
-  for (llvm::Function *function : deadIntrinsics)
-    if (function->use_empty())
-      function->eraseFromParent();
-
-  deadIntrinsics.clear();
   for (llvm::CallInst *call : unsignedMaximumCalls) {
     llvm::IRBuilder<> builder(call);
     llvm::Value *lhs = call->getArgOperand(0);
@@ -1886,6 +1845,7 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
     function->setAttr("udoncl.export", UnitAttr::get(&context));
   }
   PassManager cleanup(&context);
+  cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
   cleanup.addPass(createSROA());
   cleanup.addPass(createMem2Reg());
   cleanup.addPass(createCanonicalizerPass());
@@ -2894,6 +2854,7 @@ int main(int argc, char **argv) {
           failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;
       PassManager cleanup(&context);
+      cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
       cleanup.addPass(createSROA());
       cleanup.addPass(createMem2Reg());
       cleanup.addPass(createCanonicalizerPass());

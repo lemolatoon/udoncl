@@ -464,6 +464,7 @@ void registerHighLevelRecoveryPipeline() {
       "vrc-recover-high-level",
       "Recover proven LLVM memory/scalars and structure the recovered CFG",
       [](OpPassManager &manager) {
+        manager.addPass(createExpandScalarIntrinsicsPass());
         manager.addPass(mlir::createMem2Reg());
         RaiseLLVMMemoryPassOptions memoryOptions;
         memoryOptions.allowRawFallback = true;
