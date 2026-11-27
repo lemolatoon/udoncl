@@ -567,6 +567,21 @@ def AnalyzeStaticDeviceResourcePersistencePass : Pass<"vrc-analyze-static-device
 def BuildStaticDeviceResourceInventoryPass : Pass<"vrc-build-static-device-resource-inventory", "mlir::ModuleOp"> {
   let summary = "Merge keyed allocation requirements, persistence and optional public bindings";
 }
+def SpecializeStaticDispatchFunctionsPass : Pass<"vrc-specialize-static-dispatch-functions", "mlir::ModuleOp"> {
+  let summary = "Clone a dispatching function per static buffers of its callers";
+  let description = [{
+    A Device dispatch whose buffers are arguments of its function (the
+    enqueue entry point of an OpenCL user kernel) binds the buffers its
+    callers pass. When its direct callers pass different static buffers
+    (one kernel launched on two buffers), the function is cloned for every
+    further combination of buffers, and the callers of that combination call
+    the clone, so every dispatch site has one static binding and its own
+    dispatch material. The resource provenance of every caller must name one
+    allocation for each dispatched argument; otherwise the function is left
+    alone and vrc-resolve-static-kernel-bindings reports it.
+  }];
+  let dependentDialects = ["mlir::func::FuncDialect"];
+}
 def ResolveStaticKernelBindingsPass : Pass<"vrc-resolve-static-kernel-bindings", "mlir::ModuleOp"> {
   let summary = "Capture immutable call-by-value Device dispatch bindings";
   let description = [{

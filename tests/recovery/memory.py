@@ -440,8 +440,10 @@ cases = [
     ('out-of-bounds', allocation + '%p = getelementptr [4 x i32], ptr %a, i32 0, i32 5\n', 'outside the allocation'),
     ('one-past-dereference', allocation + '%p = getelementptr [4 x i32], ptr %a, i32 0, i32 4\n%v = load i32, ptr %p, align 4\n', 'load/store bounds'),
     ('mixed-load', allocation + '%v = load float, ptr %a, align 4\n', 'mixed access types'),
-    ('mixed-gep', allocation + '%p = getelementptr i8, ptr %a, i32 0\n', 'reinterpretation'),
-    ('nonintegral-byte-stride', allocation + '%p = getelementptr [3 x i8], ptr %a, i32 0\n', 'reinterpretation'),
+    # A constant i8 step that is a whole number of elements is that many
+    # elements; one that is not reinterprets the allocation.
+    ('mixed-gep', allocation + '%p = getelementptr i8, ptr %a, i32 1\n', 'reinterpretation'),
+    ('nonintegral-byte-stride', allocation + '%i = and i32 %index, 3\n%p = getelementptr [3 x i8], ptr %a, i32 %i\n', 'reinterpretation'),
     ('volatile', allocation + '%v = load volatile i32, ptr %a, align 4\n', 'volatile and atomic'),
     ('atomic', allocation + '%v = load atomic i32, ptr %a monotonic, align 4\n', 'volatile and atomic'),
     ('alignment', allocation + '%p = getelementptr [4 x i32], ptr %a, i32 0, i32 1\n%v = load i32, ptr %p, align 8\n', 'access alignment'),

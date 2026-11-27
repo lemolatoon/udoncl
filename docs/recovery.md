@@ -145,8 +145,12 @@ inner-array boundary while staying in the same allocation. Each intermediate
 GEP offset must be proven within `[0,N]`; load/store must be within `[0,N)`.
 One-past pointers are accepted only as intermediates; escaping them or
 reading/writing through them is rejected. The supported GEP flags are none and
-inbounds. Type reinterpretation and padded layouts require future raw-memory
-recovery rather than silently changing stride or element type.
+inbounds. A constant GEP index may step any dense type: clang adds constant
+offsets as i8 GEPs, so `table[4 + i]` of a float table ends in a GEP of 16
+bytes, which is four elements. The constant step must be a whole number of
+allocation elements, and a run-time index must step whole elements. Other type
+reinterpretation and padded layouts require future raw-memory recovery rather
+than silently changing stride or element type.
 
 Dynamic bounds are proven for constants, nonnegative constant bit masks,
 widening integer casts and simple guarded induction variables. A counted-loop
@@ -155,6 +159,12 @@ an `iv + 1` backedge, a constant `iv < bound` signed/unsigned header comparison,
 and a true-edge body dominating the use and backedge. The true destination
 must have a unique predecessor. Unit steps cannot wrap in the supported range.
 No annotation or nearby comparison is accepted without those CFG checks.
+A rotated loop whose `nuw` increment takes the backedge is bounded by its latch
+comparison: an unsigned ordering comparison, or clang's latch of
+`while (++i != n)` that exits on `i + 1 == n` (or continues on `i != n`). An
+equality exit bounds the index only when the bound is loop invariant and the
+constant start does not pass its smallest value, so the index, stepping by
+one, must meet it.
 Other induction forms and arbitrary runtime bounds remain unsupported.
 
 Every loaded element must be definitely initialized by either a dominating store

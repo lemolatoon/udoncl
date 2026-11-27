@@ -1102,16 +1102,27 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   kernels it leaves out the dispatch paths of the UdonCL libraries the Device
   libraries define no kernel of. A kernel's arguments must be its `__global`
   buffers (inputs, then the output) followed by int, uint or float scalars.
-- **Launch binding.** Before the Host C is raised, every
-  `clEnqueueNDRangeKernel` of a user kernel becomes a call of its entry
+- **Launch binding.** Right after the Host C is imported, and before it is
+  raised, `vrc-bind-opencl-user-kernel-launches` turns every
+  `clEnqueueNDRangeKernel` of a user kernel into a call of its entry
   point with the values the last dominating `clSetKernelArg` of each
   argument set, so the static Device resource analysis sees the buffers of
   the launch; a `cl_mem` passed by address must live in a Host global or a
   singleton local cell. A launch that may run more than one kernel, a global
   work offset, or an argument without a dominating four-byte
-  `clSetKernelArg` fails the build with the kernel and function.
+  `clSetKernelArg` fails the build with the kernel and function. A 0 the
+  Host clears a kernel object with (after `clReleaseKernel`) is no kernel:
+  the bound call of a launch whose kernel object may be 0 runs only for a
+  kernel, and the launch returns `CL_INVALID_KERNEL` for 0, as
+  `clEnqueueNDRangeKernel` does. Launches of one kernel may pass different
+  static buffers: right before the kernel
+  bindings are resolved, `vrc-specialize-static-dispatch-functions` clones
+  the entry point for every further combination of buffers its callers
+  pass, so each combination is its own dispatch site with its own material
+  (section 7b).
 - **Entry.** The NDRange is the constant global work size every
-  `clEnqueueNDRangeKernel` of the kernel passes; `vrc.device_dispatch` on
+  `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
+  records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on
   the dispatch intrinsic hands it to `LowerOpenCLAOTIntrinsics`, and the
   derived Device kernel entry has the gather profile when the kernel
   reads a buffer (otherwise one invocation) and no further access contract.

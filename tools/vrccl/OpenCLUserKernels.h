@@ -1,6 +1,8 @@
 #ifndef UDONCL_TOOLS_VRCCL_OPENCLUSERKERNELS_H
 #define UDONCL_TOOLS_VRCCL_OPENCLUSERKERNELS_H
 
+#include "HostAnnotations.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -65,34 +67,26 @@ writeOpenCLUserKernelHeaders(const OpenCLUserKernelSet &set,
                              llvm::StringRef directory,
                              llvm::raw_ostream &diagnostics);
 
-/// Binds every clEnqueueNDRangeKernel of a user kernel in the Host C `host`
-/// to the runtime entry point `__vrc_enqueue_user_<id>_<bufferCount>_<name>`
-/// with the values the last dominating clSetKernelArg of each argument set,
-/// so the static Device resource analysis sees every buffer the launch
-/// reads and writes. Fails, naming the kernel and the function, when a launch
-/// may run more than one kernel, has a global work offset, or an argument is
-/// not set by a dominating four-byte clSetKernelArg in its function.
-mlir::LogicalResult
-bindOpenCLUserKernelLaunches(llvm::Module &host,
-                             llvm::ArrayRef<OpenCLUserKernel> kernels,
-                             llvm::raw_ostream &diagnostics);
-
-/// Rejects a UDONCL_PUBLIC variable a bound user kernel launch of `host`
-/// (bindOpenCLUserKernelLaunches) passes, by its address, to a buffer argument
-/// whose element type differs from the annotated one. `publicGlobals` maps a
-/// variable to its element type ("float32", "int32" or "int64").
-mlir::LogicalResult checkPublicKernelArgumentTypes(
-    const llvm::Module &host, llvm::ArrayRef<OpenCLUserKernel> kernels,
-    const std::map<std::string, std::string> &publicGlobals,
-    llvm::raw_ostream &diagnostics);
+/// The `udoncl.opencl_user_kernels` attribute with which
+/// vrc-bind-opencl-user-kernel-launches binds every clEnqueueNDRangeKernel of
+/// a user kernel in the imported Host C to its runtime entry point
+/// `__vrc_enqueue_user_<id>_<bufferCount>_<name>` and checks the element
+/// types of the UDONCL_PUBLIC variables it passes.
+mlir::DictionaryAttr
+describeOpenCLUserKernels(mlir::MLIRContext *context,
+                          llvm::ArrayRef<OpenCLUserKernel> kernels,
+                          llvm::ArrayRef<PublicGlobal> publicGlobals);
 
 /// Describes every user kernel dispatch intrinsic of the linked Unity Host
 /// `host` with `vrc.device_dispatch`, so LowerOpenCLAOTIntrinsics lowers it
 /// like a library kernel. The NDRange is the constant global work size
-/// every `clEnqueueNDRangeKernel` of the kernel in the Host C module
-/// `hostLLVMPath` passes. Returns the user kernel names by id.
+/// every `clEnqueueNDRangeKernel` of the kernel in the Host C passes, as
+/// vrc-bind-opencl-user-kernel-launches recorded it in `launchSizes`
+/// (`udoncl.opencl_user_launch_sizes`; null without a Host C). Returns the
+/// user kernel names by id.
 mlir::FailureOr<std::map<int64_t, std::string>>
-describeOpenCLUserDispatches(mlir::ModuleOp host, llvm::StringRef hostLLVMPath,
+describeOpenCLUserDispatches(mlir::ModuleOp host,
+                             mlir::DictionaryAttr launchSizes,
                              llvm::raw_ostream &diagnostics);
 
 } // namespace udoncl
