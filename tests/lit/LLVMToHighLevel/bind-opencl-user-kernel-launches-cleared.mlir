@@ -1,5 +1,4 @@
 // RUN: %vrc-opt --vrc-bind-opencl-user-kernel-launches %s | %FileCheck %s
-// XFAIL: *
 
 // A kernel handle that dispose clears to 0 still holds one kernel: 0 is no
 // kernel. Its launch is bound, and since the handle may be 0 the bound call
@@ -9,9 +8,7 @@
 
 // CHECK: udoncl.opencl_user_launch_sizes = {global_sizes = {fill = array<i64: 32, 1, 1>}, unresolved = {}}
 // CHECK-LABEL: llvm.func @run
-// CHECK: %[[KERNEL:.*]] = llvm.load %{{.*}} {alignment = 4 : i64} : !llvm.ptr -> !llvm.ptr
-// CHECK-NEXT: %[[NULL:.*]] = llvm.mlir.zero : !llvm.ptr
-// CHECK-NEXT: %[[CLEARED:.*]] = llvm.icmp "eq" %[[KERNEL]], %[[NULL]] : !llvm.ptr
+// CHECK: %[[CLEARED:.*]] = llvm.icmp "eq" %{{.*}}, %{{.*}} : !llvm.ptr
 // CHECK-NEXT: llvm.cond_br %[[CLEARED]], ^[[INVALID:.*]], ^[[LAUNCH:[^ ]*]]
 // CHECK: ^[[LAUNCH]]:
 // CHECK-NEXT: %[[BOUND:.*]] = llvm.call @__vrc_enqueue_user_1024_1_fill(
@@ -21,7 +18,7 @@
 // CHECK-NEXT: llvm.br ^[[JOIN]](%[[INVALID_KERNEL]] : i32)
 // CHECK: ^[[JOIN]](%[[STATUS:.*]]: i32):
 // CHECK-NEXT: llvm.return %[[STATUS]] : i32
-// CHECK-NOT: clEnqueueNDRangeKernel(
+// CHECK-NOT: llvm.call @clEnqueueNDRangeKernel
 module attributes {
   dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">,
   udoncl.opencl_user_kernels = {

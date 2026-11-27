@@ -13,6 +13,8 @@
 // CHECK-NEXT: %[[BUFFER1:.*]] = llvm.load %[[OUTPUT]] {alignment = 4 : i64} : !llvm.ptr -> !llvm.ptr
 // CHECK: llvm.call @clSetKernelArg(%{{.*}}, %{{.*}}, %{{.*}}, %[[FACTOR:.*]]) :
 // CHECK-NEXT: %[[SCALAR:.*]] = llvm.load %[[FACTOR]] {alignment = 4 : i64} : !llvm.ptr -> f32
+// A handle the Host never clears to 0 needs no check.
+// CHECK-NOT: llvm.icmp
 // CHECK: %[[STATUS:.*]] = llvm.call @__vrc_enqueue_user_1024_2_scale(%{{.*}}, %[[BUFFER0]], %[[BUFFER1]], %[[SCALAR]], %{{.*}}, %{{.*}}, %{{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, f32, i32, !llvm.ptr, !llvm.ptr) -> i32
 // CHECK-NOT: clEnqueueNDRangeKernel(
 // CHECK: llvm.return %[[STATUS]]

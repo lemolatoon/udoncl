@@ -28,6 +28,8 @@ namespace {
 constexpr StringLiteral kernelsAttribute = "udoncl.opencl_user_kernels";
 constexpr StringLiteral sizesAttribute = "udoncl.opencl_user_launch_sizes";
 constexpr StringLiteral enqueuePrefix = "__vrc_enqueue_user_";
+/// What clEnqueueNDRangeKernel returns for a kernel object that is not one.
+constexpr int32_t invalidKernel = -48; // CL_INVALID_KERNEL
 
 /// A user kernel as udonclc discovered it (OpenCLUserKernels.h).
 struct UserKernel {
@@ -174,12 +176,18 @@ public:
 
   /// The kernel names a cl_kernel value may hold: the constant name of the
   /// clCreateKernel that made it, through loads of the slots and the call
-  /// sites of the arguments it was stored to or passed through.
+  /// sites of the arguments it was stored to or passed through. A 0 the Host
+  /// clears the handle with is no kernel; `null` tells it may hold one.
   void kernelNames(Value value, std::set<std::string> &names,
-                   llvm::SmallPtrSetImpl<void *> &visited, bool &unknown) {
+                   llvm::SmallPtrSetImpl<void *> &visited, bool &unknown,
+                   bool &null) {
     value = stripPointerCasts(value);
     if (!visited.insert(value.getAsOpaquePointer()).second)
       return;
+    if (value.getDefiningOp<LLVM::ZeroOp>()) {
+      null = true;
+      return;
+    }
     if (auto call = value.getDefiningOp<LLVM::CallOp>()) {
       std::optional<std::string> name =
           calls(call, "clCreateKernel") && call.getArgOperands().size() >= 2
@@ -197,7 +205,7 @@ public:
       for (LLVM::StoreOp store : stores)
         if (slotOf(store.getAddr(), layout) == slot) {
           stored = true;
-          kernelNames(store.getValue(), names, visited, unknown);
+          kernelNames(store.getValue(), names, visited, unknown, null);
         }
       if (!stored)
         unknown = true;
@@ -213,7 +221,7 @@ public:
               argument.getArgNumber() < call.getArgOperands().size()) {
             called = true;
             kernelNames(call.getArgOperands()[argument.getArgNumber()], names,
-                        visited, unknown);
+                        visited, unknown, null);
           }
         });
         if (!called)
@@ -239,7 +247,7 @@ public:
             continue;
           }
           merged = true;
-          kernelNames(incoming, names, visited, unknown);
+          kernelNames(incoming, names, visited, unknown, null);
         }
       }
       if (!merged)
@@ -247,8 +255,8 @@ public:
       return;
     }
     if (auto select = value.getDefiningOp<LLVM::SelectOp>()) {
-      kernelNames(select.getTrueValue(), names, visited, unknown);
-      kernelNames(select.getFalseValue(), names, visited, unknown);
+      kernelNames(select.getTrueValue(), names, visited, unknown, null);
+      kernelNames(select.getFalseValue(), names, visited, unknown, null);
       return;
     }
     unknown = true;
@@ -522,8 +530,9 @@ struct BindOpenCLUserKernelLaunchesPass
       auto function = call->getParentOfType<LLVM::LLVMFuncOp>();
       std::set<std::string> kernels;
       llvm::SmallPtrSet<void *, 16> visited;
-      bool unknown = false;
-      binder.kernelNames(call.getArgOperands()[1], kernels, visited, unknown);
+      bool unknown = false, null = false;
+      binder.kernelNames(call.getArgOperands()[1], kernels, visited, unknown,
+                         null);
       // A launch of named library kernels only is no user launch, even when
       // its kernel slot may also hold an unknown value (a library that
       // clears it with 0).
@@ -603,8 +612,9 @@ struct BindOpenCLUserKernelLaunchesPass
       auto function = launch->getParentOfType<LLVM::LLVMFuncOp>();
       std::set<std::string> names;
       llvm::SmallPtrSet<void *, 16> visited;
-      bool unknown = false;
-      binder.kernelNames(launch.getArgOperands()[1], names, visited, unknown);
+      bool unknown = false, null = false;
+      binder.kernelNames(launch.getArgOperands()[1], names, visited, unknown,
+                         null);
       std::set<std::string> user;
       for (const std::string &name : names)
         if (userNames.count(name))
@@ -701,11 +711,44 @@ struct BindOpenCLUserKernelLaunchesPass
             LLVM::LLVMFuncOp::create(builder, module.getLoc(), entryName,
                                      LLVM::LLVMFunctionType::get(i32, types));
       }
-      OpBuilder builder(launch);
-      auto bound =
-          LLVM::CallOp::create(builder, launch.getLoc(), entry, operands);
-      launch.getResult().replaceAllUsesWith(bound.getResult());
+      if (!null) {
+        OpBuilder builder(launch);
+        auto bound =
+            LLVM::CallOp::create(builder, launch.getLoc(), entry, operands);
+        launch.getResult().replaceAllUsesWith(bound.getResult());
+        launch.erase();
+        continue;
+      }
+      // The Host may have cleared the kernel object to 0: launch only a
+      // kernel, and return CL_INVALID_KERNEL for 0, as
+      // clEnqueueNDRangeKernel does.
+      Location location = launch.getLoc();
+      Block *before = launch->getBlock();
+      Block *join = before->splitBlock(std::next(Block::iterator(launch)));
+      Value status = join->addArgument(i32, location);
+      auto *launching = new Block();
+      auto *invalid = new Block();
+      before->getParent()->getBlocks().insertAfter(Region::iterator(before),
+                                                   launching);
+      before->getParent()->getBlocks().insertAfter(Region::iterator(launching),
+                                                   invalid);
+      OpBuilder builder = OpBuilder::atBlockEnd(before);
+      Value zero = LLVM::ZeroOp::create(builder, location, pointer);
+      Value cleared =
+          LLVM::ICmpOp::create(builder, location, LLVM::ICmpPredicate::eq,
+                               launch.getArgOperands()[1], zero);
+      LLVM::CondBrOp::create(builder, location, cleared, invalid, launching);
+      builder.setInsertionPointToEnd(launching);
+      auto bound = LLVM::CallOp::create(builder, location, entry, operands);
+      LLVM::BrOp::create(builder, location, bound.getResult(), join);
+      builder.setInsertionPointToEnd(invalid);
+      Value code = LLVM::ConstantOp::create(
+          builder, location, i32, builder.getI32IntegerAttr(invalidKernel));
+      LLVM::BrOp::create(builder, location, code, join);
+      launch.getResult().replaceAllUsesWith(status);
       launch.erase();
+      // The function has new blocks.
+      dominance.erase(function);
     }
     return success();
   }

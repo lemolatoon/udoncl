@@ -16,7 +16,11 @@ def BindOpenCLUserKernelLaunchesPass : Pass<"vrc-bind-opencl-user-kernel-launche
     becomes a call of `__vrc_enqueue_user_<id>_<buffers>_<name>` with the
     values the last dominating clSetKernelArg of each argument set, loaded
     right after that call, so the static Device resource analysis sees every
-    buffer the launch reads and writes. A launch that may run more than one
+    buffer the launch reads and writes. A 0 the Host clears a kernel object
+    with is no kernel; when the kernel object of a launch may be 0, the
+    bound call runs only for a kernel and the launch returns
+    CL_INVALID_KERNEL for 0, as clEnqueueNDRangeKernel does. A launch that
+    may run more than one
     kernel, has a global work offset, or has an argument without a
     dominating four-byte clSetKernelArg in its function fails, naming the
     kernel and the function, and so does a UDONCL_PUBLIC variable passed to

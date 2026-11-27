@@ -1110,8 +1110,12 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   the launch; a `cl_mem` passed by address must live in a Host global or a
   singleton local cell. A launch that may run more than one kernel, a global
   work offset, or an argument without a dominating four-byte
-  `clSetKernelArg` fails the build with the kernel and function. Launches
-  of one kernel may pass different static buffers: right before the kernel
+  `clSetKernelArg` fails the build with the kernel and function. A 0 the
+  Host clears a kernel object with (after `clReleaseKernel`) is no kernel:
+  the bound call of a launch whose kernel object may be 0 runs only for a
+  kernel, and the launch returns `CL_INVALID_KERNEL` for 0, as
+  `clEnqueueNDRangeKernel` does. Launches of one kernel may pass different
+  static buffers: right before the kernel
   bindings are resolved, `vrc-specialize-static-dispatch-functions` clones
   the entry point for every further combination of buffers its callers
   pass, so each combination is its own dispatch site with its own material
