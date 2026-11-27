@@ -1,0 +1,395 @@
+using System;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using VRC.Udon;
+using VRC.Udon.Common.Interfaces;
+using VRC.Udon.Editor;
+using VRC.Udon.Editor.ProgramSources;
+
+namespace Lemolatoon.Udoncl.Editor
+{
+    /// <summary>
+    /// The Udon Assembly program asset of a generated UdonCL Host
+    /// (<c>Programs/host_program.asset</c>).
+    /// </summary>
+    /// <remarks>
+    /// A Host program has hundreds of thousands of instructions, so its
+    /// Inspector shows a summary instead of the SDK's editable source and its
+    /// disassembly, which the SDK rebuilds on every IMGUI event. The source,
+    /// the disassembly and the public variables appear only on request, the
+    /// source is read-only (an import replaces it), and a refresh assembles
+    /// with the package's heap-sized assembler (<see cref="UdonAssemblyCompiler"/>)
+    /// instead of the SDK's 512-slot one.
+    /// </remarks>
+    public sealed class UdonclHostProgramAsset : UdonAssemblyProgramAsset
+    {
+        private const int LinesPerPage = 400;
+
+        [NonSerialized]
+        private IUdonProgram summarizedProgram;
+
+        [NonSerialized]
+        private string summarizedAssembly;
+
+        [NonSerialized]
+        private UdonclHostProgramSummary summary;
+
+        [NonSerialized]
+        private bool showPublicVariables;
+
+        [NonSerialized]
+        private PagedText sourceView;
+
+        [NonSerialized]
+        private PagedText disassemblyView;
+
+        [NonSerialized]
+        private IUdonProgram disassembledProgram;
+
+        [NonSerialized]
+        private string[] disassembly;
+
+        /// <summary>The Udon Assembly source of the Host.</summary>
+        internal string Assembly => udonAssembly;
+
+        /// <summary>
+        /// The summary of the assembled program, computed once per program.
+        /// Null until the program is loaded or assembled.
+        /// </summary>
+        internal UdonclHostProgramSummary Summary
+        {
+            get
+            {
+                if (program == null)
+                    return null;
+                if (
+                    summary == null
+                    || !ReferenceEquals(summarizedProgram, program)
+                    || !ReferenceEquals(summarizedAssembly, udonAssembly)
+                )
+                {
+                    summary = UdonclHostProgramSummary.Compute(program, udonAssembly);
+                    summarizedProgram = program;
+                    summarizedAssembly = udonAssembly;
+                }
+                return summary;
+            }
+        }
+
+        /// <summary>
+        /// The disassembly of the program, one instruction per line,
+        /// computed on the first request after the program changes.
+        /// </summary>
+        internal string[] Disassembly
+        {
+            get
+            {
+                if (program == null)
+                    return null;
+                if (disassembly == null || !ReferenceEquals(disassembledProgram, program))
+                {
+                    disassembly = UdonEditorManager.Instance.DisassembleProgram(program);
+                    disassembledProgram = program;
+                    disassemblyView = null;
+                }
+                return disassembly;
+            }
+        }
+
+        /// <summary>
+        /// Loads the program from its serialized program asset when it has
+        /// not been loaded yet, as the SDK Inspector does before drawing.
+        /// </summary>
+        internal IUdonProgram LoadProgram()
+        {
+            if (program == null && serializedUdonProgramAsset != null)
+                program = serializedUdonProgramAsset.RetrieveProgram();
+            return program;
+        }
+
+        protected override void RefreshProgramImpl()
+        {
+            // The SDK's AssembleProgram uses a 512-slot heap, which a Host
+            // program exceeds; the package's assembler sizes the heap.
+            try
+            {
+                program = UdonAssemblyCompiler.Assemble(udonAssembly);
+                assemblyError = null;
+            }
+            catch (Exception exception)
+            {
+                program = null;
+                assemblyError = exception.Message;
+                Debug.LogException(exception);
+            }
+        }
+
+        protected override void DrawProgramSourceGUI(UdonBehaviour udonBehaviour, ref bool dirty)
+        {
+            DrawAssemblyErrorTextArea();
+            DrawSummary();
+            DrawPublicVariableSection(udonBehaviour, ref dirty);
+            DrawAssemblyTextArea(false, ref dirty);
+            DrawDisassemblySection();
+        }
+
+        /// <summary>
+        /// The source, read-only whatever the caller allows: an import
+        /// replaces it, and editing it would reassemble the whole Host.
+        /// </summary>
+        protected override void DrawAssemblyTextArea(bool allowEditing, ref bool dirty)
+        {
+            EditorGUILayout.LabelField("Assembly Code", EditorStyles.boldLabel);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("Copy assembly"))
+                    EditorGUIUtility.systemCopyBuffer = udonAssembly;
+                if (sourceView == null)
+                {
+                    if (GUILayout.Button("Show source"))
+                        sourceView = new PagedText(SplitLines(udonAssembly ?? ""));
+                }
+                else if (GUILayout.Button("Hide source"))
+                    sourceView = null;
+            }
+            sourceView?.Draw();
+        }
+
+        private void DrawSummary()
+        {
+            EditorGUILayout.LabelField("UdonCL Host program", EditorStyles.boldLabel);
+            EditorGUILayout.HelpBox(
+                "Generated by the UdonCL importer and read-only: import the artifact "
+                    + "again to change it.",
+                MessageType.None
+            );
+            UdonclHostProgramSummary current = Summary;
+            if (current == null)
+            {
+                EditorGUILayout.LabelField("The program is not assembled.");
+                return;
+            }
+            using (new EditorGUI.IndentLevelScope())
+            {
+                EditorGUILayout.LabelField(
+                    "Instructions",
+                    current.Instructions.ToString("N0")
+                        + " ("
+                        + current.ByteCodeBytes.ToString("N0")
+                        + " bytes)"
+                );
+                EditorGUILayout.LabelField(
+                    "Heap symbols",
+                    current.HeapSymbols.ToString("N0")
+                        + " (capacity "
+                        + current.HeapCapacity.ToString("N0")
+                        + ")"
+                );
+                EditorGUILayout.LabelField(
+                    "Exported symbols",
+                    current.ExportedSymbols.ToString("N0")
+                );
+                EditorGUILayout.LabelField("Entry points", current.EntryPoints.ToString("N0"));
+                EditorGUILayout.LabelField(
+                    "Udon Assembly",
+                    FormatBytes(current.AssemblyBytes)
+                        + " ("
+                        + current.AssemblyLines.ToString("N0")
+                        + " lines)"
+                );
+            }
+        }
+
+        private void DrawPublicVariableSection(UdonBehaviour udonBehaviour, ref bool dirty)
+        {
+            UdonclHostProgramSummary current = Summary;
+            string label =
+                "Public variables"
+                + (current == null ? "" : " (" + current.ExportedSymbols.ToString("N0") + ")");
+            showPublicVariables = EditorGUILayout.Foldout(showPublicVariables, label, true);
+            // The SDK draws one row per exported symbol; draw them only on
+            // request.
+            if (showPublicVariables)
+                DrawPublicVariables(udonBehaviour, ref dirty);
+        }
+
+        private void DrawDisassemblySection()
+        {
+            EditorGUILayout.LabelField("Disassembled Program", EditorStyles.boldLabel);
+            using (new EditorGUI.DisabledScope(program == null))
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("Copy disassembly"))
+                {
+                    string[] lines = Disassembly;
+                    if (lines != null)
+                        EditorGUIUtility.systemCopyBuffer = string.Join("\n", lines);
+                }
+                if (disassemblyView == null || !ReferenceEquals(disassembledProgram, program))
+                {
+                    if (GUILayout.Button("Show disassembly"))
+                    {
+                        string[] lines = Disassembly;
+                        disassemblyView = lines == null ? null : new PagedText(lines);
+                    }
+                }
+                else if (GUILayout.Button("Hide disassembly"))
+                    disassemblyView = null;
+            }
+            if (ReferenceEquals(disassembledProgram, program))
+                disassemblyView?.Draw();
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            if (bytes < 1024)
+                return bytes.ToString("N0") + " bytes";
+            if (bytes < 1024 * 1024)
+                return (bytes / 1024.0).ToString("N1") + " KiB";
+            return (bytes / (1024.0 * 1024.0)).ToString("N1") + " MiB";
+        }
+
+        private static string[] SplitLines(string text)
+        {
+            return text.Split('\n');
+        }
+
+        /// <summary>A long text drawn one page of lines at a time.</summary>
+        private sealed class PagedText
+        {
+            private readonly string[] lines;
+            private int page;
+            private int shownPage = -1;
+            private string shownText;
+            private Vector2 scroll;
+
+            internal PagedText(string[] lines)
+            {
+                this.lines = lines;
+            }
+
+            internal void Draw()
+            {
+                int pages = Math.Max(1, (lines.Length + LinesPerPage - 1) / LinesPerPage);
+                page = Mathf.Clamp(page, 0, pages - 1);
+                int first = page * LinesPerPage;
+                int count = Math.Min(LinesPerPage, lines.Length - first);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    using (new EditorGUI.DisabledScope(page == 0))
+                        if (GUILayout.Button("Previous", GUILayout.ExpandWidth(false)))
+                            --page;
+                    EditorGUILayout.LabelField(
+                        "Lines "
+                            + (first + 1).ToString("N0")
+                            + "-"
+                            + (first + count).ToString("N0")
+                            + " of "
+                            + lines.Length.ToString("N0"),
+                        GUILayout.ExpandWidth(true)
+                    );
+                    using (new EditorGUI.DisabledScope(page + 1 >= pages))
+                        if (GUILayout.Button("Next", GUILayout.ExpandWidth(false)))
+                            ++page;
+                }
+                if (shownPage != page)
+                {
+                    shownText = string.Join("\n", lines, first, Math.Max(0, count));
+                    shownPage = page;
+                    scroll = Vector2.zero;
+                }
+                scroll = EditorGUILayout.BeginScrollView(scroll, GUILayout.Height(320));
+                using (new EditorGUI.DisabledScope(true))
+                    EditorGUILayout.TextArea(shownText);
+                EditorGUILayout.EndScrollView();
+            }
+        }
+    }
+
+    /// <summary>The figures an UdonCL Host program Inspector shows.</summary>
+    internal sealed class UdonclHostProgramSummary
+    {
+        internal int Instructions;
+        internal int ByteCodeBytes;
+        internal int HeapSymbols;
+        internal long HeapCapacity;
+        internal int ExportedSymbols;
+        internal int EntryPoints;
+        internal long AssemblyBytes;
+        internal int AssemblyLines;
+
+        internal static UdonclHostProgramSummary Compute(IUdonProgram program, string assembly)
+        {
+            if (program == null)
+                throw new ArgumentNullException(nameof(program));
+            UdonclHostProgramSummary summary = new UdonclHostProgramSummary();
+            byte[] byteCode = program.ByteCode ?? Array.Empty<byte>();
+            summary.ByteCodeBytes = byteCode.Length;
+            summary.Instructions = CountInstructions(byteCode);
+            if (program.SymbolTable != null)
+            {
+                summary.HeapSymbols = program.SymbolTable.GetSymbols().Length;
+                summary.ExportedSymbols = program.SymbolTable.GetExportedSymbols().Length;
+            }
+            if (program.EntryPoints != null)
+                summary.EntryPoints = program.EntryPoints.GetExportedSymbols().Length;
+            if (program.Heap != null)
+                summary.HeapCapacity = program.Heap.GetHeapCapacity();
+            assembly = assembly ?? "";
+            summary.AssemblyBytes = Encoding.UTF8.GetByteCount(assembly);
+            int lines = assembly.Length == 0 ? 0 : 1;
+            foreach (char character in assembly)
+                if (character == '\n')
+                    ++lines;
+            summary.AssemblyLines = lines;
+            return summary;
+        }
+
+        /// <summary>
+        /// Counts the instructions of Udon byte code: big-endian 32-bit
+        /// opcodes, of which PUSH, JUMP_IF_FALSE, JUMP, EXTERN, ANNOTATION and
+        /// JUMP_INDIRECT take one 32-bit operand.
+        /// </summary>
+        internal static int CountInstructions(byte[] byteCode)
+        {
+            int instructions = 0;
+            int offset = 0;
+            while (offset + 4 <= byteCode.Length)
+            {
+                uint opcode =
+                    ((uint)byteCode[offset] << 24)
+                    | ((uint)byteCode[offset + 1] << 16)
+                    | ((uint)byteCode[offset + 2] << 8)
+                    | byteCode[offset + 3];
+                offset += HasOperand(opcode) ? 8 : 4;
+                ++instructions;
+            }
+            return instructions;
+        }
+
+        private static bool HasOperand(uint opcode)
+        {
+            switch (opcode)
+            {
+                case 1: // PUSH
+                case 4: // JUMP_IF_FALSE
+                case 5: // JUMP
+                case 6: // EXTERN
+                case 7: // ANNOTATION
+                case 8: // JUMP_INDIRECT
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The asset Inspector of an UdonCL Host program: the SDK program asset
+    /// Inspector, which draws the program's own summary GUI. Without it Unity
+    /// would draw the default Inspector and its multi-megabyte source field.
+    /// </summary>
+    [CustomEditor(typeof(UdonclHostProgramAsset))]
+    internal sealed class UdonclHostProgramAssetEditor : UdonProgramAssetEditor { }
+}

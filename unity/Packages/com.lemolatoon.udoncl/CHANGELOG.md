@@ -32,6 +32,11 @@ All notable changes to this package are recorded here.
   serialization always carries every token; the oldest log text is dropped
   to stay within VRChat's 280,496-byte limit.
 
+- `UdonclHostProgramAsset`, the Udon Assembly program asset type of a Host
+  program. Its Inspector shows a summary and draws the read-only source, the
+  disassembly and the public variables only on request; a refresh assembles
+  with the package's heap-sized assembler.
+
 ### Changed
 
 - A binding prefab keeps its Host program's `UdonBehaviour` on the child
