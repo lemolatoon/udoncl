@@ -2394,7 +2394,21 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def make_console_safe():
+    """Never fail on a character the console cannot encode.
+
+    A Windows console, or a stream redirected to a file, uses the ANSI code
+    page (cp932 on a Japanese system), which cannot encode every character
+    of a model reply. Such characters are printed as '?'; the files this
+    script writes stay UTF-8.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if getattr(stream, "errors", None) == "strict" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def main(argv=None) -> int:
+    make_console_safe()
     args = parser().parse_args(argv)
     try:
         return args.main(args)

@@ -625,6 +625,34 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates run ") as temporary:
     assert lines[2].split()[:2] == ["chat", "FAIL"], lines[2]
     assert lines[-1].startswith("chat: RuntimeError: Unity tests did not succeed"), lines[-1]
 
+    # A Windows console (cp932) cannot encode every character of an LFM2
+    # reply. The table is still printed, with the characters replaced, and
+    # summary.txt keeps them exactly.
+    japanese = run / "lfm2chat" / "attempt-1"
+    japanese.mkdir(parents=True)
+    reply = "こんにちは�\U0001f600"
+    (japanese / "driver.log").write_text(
+        f"Traceback (most recent call last):\nRuntimeError: LFM2 reply {reply!r} differs\n",
+        encoding="utf-8",
+    )
+    gates.write_manifest(
+        run, {"kind": "run", "settings": {"gates": ["conv", "lfm2chat"]}, "heavy": []}
+    )
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp932", newline="")
+    saved_stdout = sys.stdout
+    sys.stdout = console
+    try:
+        code = gates.main(["summarize", "--out", str(run)])
+    finally:
+        sys.stdout = saved_stdout
+    console.flush()
+    printed = console.buffer.getvalue().decode("cp932")
+    assert code == 0
+    table = (run / "summary.txt").read_text(encoding="utf-8")
+    assert f"lfm2chat: RuntimeError: LFM2 reply {reply!r} differs" in table, table
+    assert "lfm2chat: RuntimeError: LFM2 reply 'こんにちは??' differs" in printed, printed
+    assert printed.replace("??", "�\U0001f600") == table
+
 # A never-opened project copy is warmed up first: an MCP session started on
 # an empty Library never compiled the focused test assembly and ran 0 tests.
 with tempfile.TemporaryDirectory(prefix="udoncl gates warm ") as temporary:
