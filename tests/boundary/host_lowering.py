@@ -154,9 +154,9 @@ def words(line):
 # ------------------------------------------------------------------ cases
 
 
-def check_two_buffers(args):
+def check_two_buffers(args, case="two_buffers"):
     """One kernel launched from two sites on two different static buffers."""
-    artifact, manifest = build(args, "two_buffers")
+    artifact, manifest = build(args, case)
     kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
     assert set(kernels) == {"host_lowering_scale"}, sorted(kernels)
     kernel = kernels["host_lowering_scale"]
@@ -184,7 +184,7 @@ def check_two_buffers(args):
     assert lines[3] == "trace host_lowering_scale:1->3,host_lowering_scale:2->3", lines[3]
     assert status(lines[4]) == ("dispose", CL_SUCCESS, 0), lines[4]
     assert lines[5] == "live objects=0", lines[5]
-    print(f"two_buffers dispatch_sites={len(sites)} materials={len(materials)} results=64/64")
+    print(f"{case} dispatch_sites={len(sites)} materials={len(materials)} results=64/64")
 
 
 def check_constant_table(args, case="constant_table"):
@@ -226,6 +226,27 @@ def check_equality_latch(args):
     print(f"equality_latch seeds={len(seeds)}")
 
 
+def check_two_rows(args):
+    """A two-iteration loop over the rows of a constant table, whose latch
+    continues while the row equals its start."""
+    artifact, manifest = build(args, "two_rows")
+    assert not manifest.get("device", {}).get("kernels"), manifest.get("device")
+    table = [[0.5, 1.5, 2.5, 3.5], [10.5, 11.5, 12.5, 13.5]]
+    columns = [0, 1, 2, 3, 6, -1]
+    commands = ["initialize"]
+    for column in columns:
+        commands += [f"run {column}", "result 2"]
+    host = Host(args, artifact, manifest)
+    lines = host.execute(commands + ["dispose"])
+    assert status(lines[0]) == ("initialize", CL_SUCCESS, 0), lines[0]
+    for index, column in enumerate(columns):
+        assert status(lines[1 + 2 * index]) == ("run", CL_SUCCESS, 0), lines[1 + 2 * index]
+        expected = [f32_bits(table[row][column & 3] * float(column)) for row in range(2)]
+        assert words(lines[2 + 2 * index]) == expected, (column, lines[2 + 2 * index])
+    assert status(lines[-1]) == ("dispose", CL_SUCCESS, 0), lines[-1]
+    print(f"two_rows columns={len(columns)}")
+
+
 def check_clear_kernel(args):
     """A kernel handle that dispose releases and clears to 0."""
     artifact, manifest = build(args, "clear_kernel")
@@ -264,6 +285,10 @@ CASES = {
     "constant_rows": lambda args: check_constant_table(args, "constant_rows"),
     "equality_latch": check_equality_latch,
     "clear_kernel": check_clear_kernel,
+    # The two launches of two_buffers through a Host helper that takes the
+    # input buffer as a cl_mem parameter.
+    "buffer_helper": lambda args: check_two_buffers(args, "buffer_helper"),
+    "two_rows": check_two_rows,
 }
 
 

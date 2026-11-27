@@ -579,6 +579,15 @@ def SpecializeStaticDispatchFunctionsPass : Pass<"vrc-specialize-static-dispatch
     dispatch material. The resource provenance of every caller must name one
     allocation for each dispatched argument; otherwise the function is left
     alone and vrc-resolve-static-kernel-bindings reports it.
+
+    A launch inside a Host helper on a buffer the helper is passed
+    (`void f(cl_mem m) { ... launch on m ... }`) names a different buffer on
+    every call path through the helper. Before the dispatching functions,
+    the private functions between such launches and the roots are visited
+    callers first: a function is cloned for every further combination of
+    allocations its call sites give those launches, and the resource
+    provenance inside each copy keeps only the cases of the call paths
+    through the call sites that call it.
   }];
   let dependentDialects = ["mlir::func::FuncDialect"];
 }

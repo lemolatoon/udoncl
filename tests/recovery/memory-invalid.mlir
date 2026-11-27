@@ -167,3 +167,25 @@ module {
     llvm.return
   }
 }
+
+// -----
+// A loop that continues while the index equals a bound of unknown range
+// bounds nothing either.
+module {
+  llvm.mlir.global internal @runtime(dense<0> : tensor<4xi32>) {addr_space = 0 : i32, alignment = 4 : i64} : !llvm.array<4 x i32>
+  llvm.func @continue_on_runtime_bound(%seed: i32, %bound: i32) {
+    %c0 = llvm.mlir.constant(0 : i32) : i32
+    %c1 = llvm.mlir.constant(1 : i32) : i32
+    %values = llvm.mlir.addressof @runtime : !llvm.ptr
+    llvm.br ^store(%c0 : i32)
+  ^store(%index: i32):
+    // expected-error @below {{GEP index bounds are not proven without signed overflow}}
+    %slot = llvm.getelementptr %values[%index] : (!llvm.ptr, i32) -> !llvm.ptr, i32
+    llvm.store %seed, %slot {alignment = 4 : i64} : i32, !llvm.ptr
+    %next = llvm.add %index, %c1 overflow<nsw, nuw> : i32
+    %again = llvm.icmp "eq" %index, %bound : i32
+    llvm.cond_br %again, ^store(%next : i32), ^exit
+  ^exit:
+    llvm.return
+  }
+}

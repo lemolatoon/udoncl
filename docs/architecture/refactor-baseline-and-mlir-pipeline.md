@@ -1119,7 +1119,12 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   bindings are resolved, `vrc-specialize-static-dispatch-functions` clones
   the entry point for every further combination of buffers its callers
   pass, so each combination is its own dispatch site with its own material
-  (section 7b).
+  (section 7b). A launch inside a Host helper on a `cl_mem` the helper is
+  passed names one buffer per call site of the helper: the pass first
+  clones the helpers between such launches and the exports, callers first,
+  for every further combination of buffers their call sites give the
+  launches, and the resource provenance inside each copy keeps only the
+  call paths through the call sites that call it.
 - **Entry.** The NDRange is the constant global work size every
   `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
   records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on

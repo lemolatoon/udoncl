@@ -729,7 +729,7 @@ add_test(NAME llvm-memory-diagnostics
 )
 # One recovered LLVM fixture each, run natively against its original.
 foreach(fixture IN ITEMS byte-offset-table two-dimensional-table
-                        equality-latch)
+                        equality-latch start-latch)
   add_test(NAME llvm-recovery-${fixture}
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/recovery/differential.py"
@@ -1310,7 +1310,7 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   # linked natively, runs over an OpenCL API that draws the artifact's kernel
   # shaders on the native renderer.
   foreach(case IN ITEMS two_buffers constant_table constant_rows
-                        equality_latch clear_kernel)
+                        equality_latch clear_kernel buffer_helper two_rows)
     string(REPLACE "_" "-" name "host-lowering-${case}")
     add_executable(${name}-runner boundary/host_lowering_runner.cpp
       "${CMAKE_CURRENT_SOURCE_DIR}/build/host_lowering/${case}.c")
