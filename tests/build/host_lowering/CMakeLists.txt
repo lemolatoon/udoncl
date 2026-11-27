@@ -11,7 +11,7 @@ find_package(UdonCL 0.1 REQUIRED CONFIG)
 udoncl_add_device_library(host_lowering_device kernels.cl)
 
 # Hosts that launch the OpenCL C kernel of kernels.cl.
-foreach(case IN ITEMS two_buffers)
+foreach(case IN ITEMS two_buffers clear_kernel)
   udoncl_add_host_library(host_lowering_${case}_host ${case}.c)
   string(REPLACE "_" "-" target "host-lowering-${case}")
   udoncl_add_unity_library(${target}

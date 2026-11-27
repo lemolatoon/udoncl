@@ -1303,7 +1303,7 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   # linked natively, runs over an OpenCL API that draws the artifact's kernel
   # shaders on the native renderer.
   foreach(case IN ITEMS two_buffers constant_table constant_rows
-                        equality_latch)
+                        equality_latch clear_kernel)
     string(REPLACE "_" "-" name "host-lowering-${case}")
     add_executable(${name}-runner boundary/host_lowering_runner.cpp
       "${CMAKE_CURRENT_SOURCE_DIR}/build/host_lowering/${case}.c")
@@ -1327,6 +1327,9 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         --output "${PROJECT_BINARY_DIR}/tests/${name}")
     set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
   endforeach()
+  # Not fixed yet: clearing a kernel handle to 0 makes its launch "may launch
+  # more than one kernel".
+  set_tests_properties(host-lowering-clear-kernel PROPERTIES WILL_FAIL TRUE)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)

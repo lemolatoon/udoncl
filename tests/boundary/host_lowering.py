@@ -25,6 +25,7 @@ if sys.platform != "win32":
     environment["VK_DRIVER_FILES"] = environment["VK_ICD_FILENAMES"] = str(icds[0])
 
 CL_SUCCESS = 0
+CL_INVALID_OPERATION = -59
 WORDS = 32
 
 
@@ -225,12 +226,44 @@ def check_equality_latch(args):
     print(f"equality_latch seeds={len(seeds)}")
 
 
+def check_clear_kernel(args):
+    """A kernel handle that dispose releases and clears to 0."""
+    artifact, manifest = build(args, "clear_kernel")
+    kernels = {kernel["name"] for kernel in manifest["device"]["kernels"]}
+    assert kernels == {"host_lowering_scale"}, sorted(kernels)
+    assert len(manifest["dispatch_sites"]) == 1, manifest["dispatch_sites"]
+    host = Host(args, artifact, manifest)
+    lines = host.execute(
+        [
+            "initialize", "run 3", f"result {WORDS}", "dispose", "live",
+            # Disposed: the cleared handle tells the exports the kernel is gone.
+            "run 3", "dispose",
+            # initialize creates the kernel again.
+            "initialize", "run 5", f"result {WORDS}", "dispose", "live",
+        ]
+    )
+    assert status(lines[0]) == ("initialize", CL_SUCCESS, 0), lines[0]
+    assert status(lines[1]) == ("run", CL_SUCCESS, 1), lines[1]
+    assert words(lines[2]) == [f32_bits(float(3 * index + 1)) for index in range(WORDS)], lines[2]
+    assert status(lines[3]) == ("dispose", CL_SUCCESS, 0), lines[3]
+    assert lines[4] == "live objects=0", lines[4]
+    assert status(lines[5]) == ("run", CL_INVALID_OPERATION, 0), lines[5]
+    assert status(lines[6]) == ("dispose", CL_INVALID_OPERATION, 0), lines[6]
+    assert status(lines[7]) == ("initialize", CL_SUCCESS, 0), lines[7]
+    assert status(lines[8]) == ("run", CL_SUCCESS, 1), lines[8]
+    assert words(lines[9]) == [f32_bits(float(5 * index + 1)) for index in range(WORDS)], lines[9]
+    assert status(lines[10]) == ("dispose", CL_SUCCESS, 0), lines[10]
+    assert lines[11] == "live objects=0", lines[11]
+    print("clear_kernel cycles=2")
+
+
 CASES = {
     "two_buffers": check_two_buffers,
     "constant_table": check_constant_table,
     # The same sites as a two-dimensional table.
     "constant_rows": lambda args: check_constant_table(args, "constant_rows"),
     "equality_latch": check_equality_latch,
+    "clear_kernel": check_clear_kernel,
 }
 
 
