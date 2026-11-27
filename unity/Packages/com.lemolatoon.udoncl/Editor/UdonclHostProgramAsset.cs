@@ -24,8 +24,6 @@ namespace Lemolatoon.Udoncl.Editor
     /// </remarks>
     public sealed class UdonclHostProgramAsset : UdonAssemblyProgramAsset
     {
-        private const int LinesPerPage = 400;
-
         [NonSerialized]
         private IUdonProgram summarizedProgram;
 
@@ -40,6 +38,12 @@ namespace Lemolatoon.Udoncl.Editor
 
         [NonSerialized]
         private PagedText sourceView;
+
+        [NonSerialized]
+        private string[] sourceLines;
+
+        [NonSerialized]
+        private string sourceLinesAssembly;
 
         [NonSerialized]
         private PagedText disassemblyView;
@@ -97,6 +101,61 @@ namespace Lemolatoon.Udoncl.Editor
             }
         }
 
+        /// <summary>The source view, or null while the source is hidden.</summary>
+        internal PagedText SourceView => sourceView;
+
+        /// <summary>
+        /// The disassembly view, or null while the disassembly is hidden.
+        /// </summary>
+        internal PagedText DisassemblyView =>
+            ReferenceEquals(disassembledProgram, program) ? disassemblyView : null;
+
+        /// <summary>Whether the program's disassembly has been computed.</summary>
+        internal bool HasDisassembly =>
+            disassembly != null && ReferenceEquals(disassembledProgram, program);
+
+        /// <summary>Whether the public variables foldout is expanded.</summary>
+        internal bool ShowsPublicVariables => showPublicVariables;
+
+        /// <summary>Shows the source, split into lines once per source.</summary>
+        internal PagedText ShowSource()
+        {
+            if (sourceView == null)
+            {
+                if (sourceLines == null || !ReferenceEquals(sourceLinesAssembly, udonAssembly))
+                {
+                    sourceLines = (udonAssembly ?? "").Split('\n');
+                    sourceLinesAssembly = udonAssembly;
+                }
+                sourceView = new PagedText(sourceLines);
+            }
+            return sourceView;
+        }
+
+        internal void HideSource()
+        {
+            sourceView = null;
+        }
+
+        /// <summary>
+        /// Shows the disassembly, computed once per program; null when the
+        /// program is not assembled.
+        /// </summary>
+        internal PagedText ShowDisassembly()
+        {
+            string[] lines = Disassembly;
+            if (lines == null)
+                return null;
+            if (disassemblyView == null)
+                disassemblyView = new PagedText(lines);
+            return disassemblyView;
+        }
+
+        internal void HideDisassembly()
+        {
+            disassemblyView = null;
+        }
+
         protected override void RefreshProgramImpl()
         {
             // The SDK's AssembleProgram uses a 512-slot heap, which a Host
@@ -138,14 +197,14 @@ namespace Lemolatoon.Udoncl.Editor
                 {
                     if (GUILayout.Button("Show source"))
                     {
-                        sourceView = new PagedText(SplitLines(udonAssembly ?? ""));
+                        ShowSource();
                         // The view changes the layout: end this event.
                         GUIUtility.ExitGUI();
                     }
                 }
                 else if (GUILayout.Button("Hide source"))
                 {
-                    sourceView = null;
+                    HideSource();
                     GUIUtility.ExitGUI();
                 }
             }
@@ -222,23 +281,21 @@ namespace Lemolatoon.Udoncl.Editor
                     if (lines != null)
                         EditorGUIUtility.systemCopyBuffer = string.Join("\n", lines);
                 }
-                if (disassemblyView == null || !ReferenceEquals(disassembledProgram, program))
+                if (DisassemblyView == null)
                 {
                     if (GUILayout.Button("Show disassembly"))
                     {
-                        string[] lines = Disassembly;
-                        disassemblyView = lines == null ? null : new PagedText(lines);
+                        ShowDisassembly();
                         GUIUtility.ExitGUI();
                     }
                 }
                 else if (GUILayout.Button("Hide disassembly"))
                 {
-                    disassemblyView = null;
+                    HideDisassembly();
                     GUIUtility.ExitGUI();
                 }
             }
-            if (ReferenceEquals(disassembledProgram, program))
-                disassemblyView?.Draw();
+            DisassemblyView?.Draw();
         }
 
         private static string FormatBytes(long bytes)
@@ -248,11 +305,6 @@ namespace Lemolatoon.Udoncl.Editor
             if (bytes < 1024 * 1024)
                 return (bytes / 1024.0).ToString("N1") + " KiB";
             return (bytes / (1024.0 * 1024.0)).ToString("N1") + " MiB";
-        }
-
-        private static string[] SplitLines(string text)
-        {
-            return text.Split('\n');
         }
 
         /// <summary>
@@ -310,8 +362,10 @@ namespace Lemolatoon.Udoncl.Editor
         }
 
         /// <summary>A long text drawn one page of lines at a time.</summary>
-        private sealed class PagedText
+        internal sealed class PagedText
         {
+            internal const int LinesPerPage = 400;
+
             private readonly string[] lines;
             private int page;
             private int shownPage = -1;
@@ -320,42 +374,64 @@ namespace Lemolatoon.Udoncl.Editor
 
             internal PagedText(string[] lines)
             {
-                this.lines = lines;
+                this.lines = lines ?? throw new ArgumentNullException(nameof(lines));
+            }
+
+            internal string[] Lines => lines;
+            internal int LineCount => lines.Length;
+            internal int PageCount => Math.Max(1, (lines.Length + LinesPerPage - 1) / LinesPerPage);
+            internal int Page => page;
+            internal int FirstLine => page * LinesPerPage;
+            internal int LinesOnPage =>
+                Math.Max(0, Math.Min(LinesPerPage, lines.Length - FirstLine));
+
+            /// <summary>The lines of the current page, built once per page.</summary>
+            internal string PageText
+            {
+                get
+                {
+                    if (shownPage != page)
+                    {
+                        shownText = string.Join("\n", lines, FirstLine, LinesOnPage);
+                        shownPage = page;
+                    }
+                    return shownText;
+                }
+            }
+
+            /// <summary>Turns to <paramref name="value"/>, clamped to the pages.</summary>
+            internal void SetPage(int value)
+            {
+                int clamped = Mathf.Clamp(value, 0, PageCount - 1);
+                if (clamped != page)
+                    scroll = Vector2.zero;
+                page = clamped;
             }
 
             internal void Draw()
             {
-                int pages = Math.Max(1, (lines.Length + LinesPerPage - 1) / LinesPerPage);
-                page = Mathf.Clamp(page, 0, pages - 1);
-                int first = page * LinesPerPage;
-                int count = Math.Min(LinesPerPage, lines.Length - first);
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(page == 0))
                         if (GUILayout.Button("Previous", GUILayout.ExpandWidth(false)))
-                            --page;
+                            SetPage(page - 1);
                     EditorGUILayout.LabelField(
                         "Lines "
-                            + (first + 1).ToString("N0")
+                            + (FirstLine + 1).ToString("N0")
                             + "-"
-                            + (first + count).ToString("N0")
+                            + (FirstLine + LinesOnPage).ToString("N0")
                             + " of "
                             + lines.Length.ToString("N0"),
                         GUILayout.ExpandWidth(true)
                     );
-                    using (new EditorGUI.DisabledScope(page + 1 >= pages))
+                    using (new EditorGUI.DisabledScope(page + 1 >= PageCount))
                         if (GUILayout.Button("Next", GUILayout.ExpandWidth(false)))
-                            ++page;
+                            SetPage(page + 1);
                 }
-                if (shownPage != page)
-                {
-                    shownText = string.Join("\n", lines, first, Math.Max(0, count));
-                    shownPage = page;
-                    scroll = Vector2.zero;
-                }
+                string text = PageText;
                 scroll = EditorGUILayout.BeginScrollView(scroll, GUILayout.Height(320));
                 using (new EditorGUI.DisabledScope(true))
-                    EditorGUILayout.TextArea(shownText);
+                    EditorGUILayout.TextArea(text);
                 EditorGUILayout.EndScrollView();
             }
         }
