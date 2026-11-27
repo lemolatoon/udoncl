@@ -53,6 +53,34 @@ signed char divide_signed_byte_product(signed char c) {
 }
 short shift_signed_half(short c) { return (short)(c >> 3); }
 short divide_signed_half(short c) { return (short)(c / 7); }
+/* lshr i8, lshr i8 of an i8 add, udiv i8, udiv i8 of an i8 add, urem i8,
+   urem i8 of an i8 mul, lshr i16, udiv i16 and urem i16. Clang widens a
+   variable shift amount to i32. */
+unsigned char halve_byte(unsigned char c) { return (unsigned char)(c >> 1); }
+unsigned char halve_byte_sum(unsigned char c) {
+  return (unsigned char)((unsigned char)(c + 100) >> 1);
+}
+unsigned char divide_byte(unsigned char a, unsigned char b) {
+  return (unsigned char)(a / b);
+}
+unsigned char divide_byte_sum(unsigned char a, unsigned char b) {
+  return (unsigned char)((unsigned char)(a + 100) / b);
+}
+unsigned char remainder_byte(unsigned char c) {
+  return (unsigned char)(c % 3);
+}
+unsigned char remainder_byte_product(unsigned char a, unsigned char b) {
+  return (unsigned char)((unsigned char)(a * 3) % b);
+}
+unsigned short shift_half(unsigned short c) {
+  return (unsigned short)(c >> 5);
+}
+unsigned short divide_half(unsigned short a, unsigned short b) {
+  return (unsigned short)(a / b);
+}
+unsigned short remainder_half(unsigned short a, unsigned short b) {
+  return (unsigned short)(a % b);
+}
 
 UDONCL_EXPORT int add_byte_word(int c) { return add_byte((unsigned char)c); }
 UDONCL_EXPORT int add_signed_byte_word(int c) {
@@ -85,6 +113,33 @@ UDONCL_EXPORT int shift_signed_half_word(int c) {
 UDONCL_EXPORT int divide_signed_half_word(int c) {
   return divide_signed_half((short)c);
 }
+UDONCL_EXPORT int halve_byte_word(int c) {
+  return halve_byte((unsigned char)c);
+}
+UDONCL_EXPORT int halve_byte_sum_word(int c) {
+  return halve_byte_sum((unsigned char)c);
+}
+UDONCL_EXPORT int divide_byte_word(int a, int b) {
+  return divide_byte((unsigned char)a, (unsigned char)b);
+}
+UDONCL_EXPORT int divide_byte_sum_word(int a, int b) {
+  return divide_byte_sum((unsigned char)a, (unsigned char)b);
+}
+UDONCL_EXPORT int remainder_byte_word(int c) {
+  return remainder_byte((unsigned char)c);
+}
+UDONCL_EXPORT int remainder_byte_product_word(int a, int b) {
+  return remainder_byte_product((unsigned char)a, (unsigned char)b);
+}
+UDONCL_EXPORT int shift_half_word(int c) {
+  return shift_half((unsigned short)c);
+}
+UDONCL_EXPORT int divide_half_word(int a, int b) {
+  return divide_half((unsigned short)a, (unsigned short)b);
+}
+UDONCL_EXPORT int remainder_half_word(int a, int b) {
+  return remainder_half((unsigned short)a, (unsigned short)b);
+}
 '''
 
 
@@ -113,10 +168,23 @@ EXPECTED = {
         lambda c: quotient(signed(signed(c, 8) * 3, 8), 2),
     'shift_signed_half_word': lambda c: signed(c, 16) >> 3,
     'divide_signed_half_word': lambda c: quotient(signed(c, 16), 7),
+    'halve_byte_word': lambda c: (c & 0xFF) >> 1,
+    'halve_byte_sum_word': lambda c: ((c + 100) & 0xFF) >> 1,
+    'divide_byte_word': lambda a, b: (a & 0xFF) // (b & 0xFF),
+    'divide_byte_sum_word': lambda a, b: ((a + 100) & 0xFF) // (b & 0xFF),
+    'remainder_byte_word': lambda c: (c & 0xFF) % 3,
+    'remainder_byte_product_word': lambda a, b: ((a * 3) & 0xFF) % (b & 0xFF),
+    'shift_half_word': lambda c: (c & 0xFFFF) >> 5,
+    'divide_half_word': lambda a, b: (a & 0xFFFF) // (b & 0xFFFF),
+    'remainder_half_word': lambda a, b: (a & 0xFFFF) % (b & 0xFFFF),
 }
 
 ARGUMENTS = [0, 1, 27, 100, 127, 128, 155, 156, 200, 255, 300, -1, -100,
              25535, 32767, 40000, 65535, -40000]
+# The second arguments of the two-argument exports. None is zero in its low
+# byte, so each divides.
+SECOND_ARGUMENTS = [1, 2, 3, 7, 100, 127, 128, 200, 255, 259, 1000, -1, -3,
+                    -100]
 
 # Instruction sizes in bytes; a jump to 0xFFFFFFFC returns.
 SIZES = {'NOP': 4, 'POP': 4, 'COPY': 4, 'PUSH': 8, 'JUMP_IF_FALSE': 8,
@@ -270,16 +338,23 @@ def main():
     failures = []
     for symbol, expected in EXPECTED.items():
         export = exports[symbol]
-        (parameter,) = export['parameters']
-        for argument in ARGUMENTS:
+        parameters = export['parameters']
+        if len(parameters) == 1:
+            calls = [(argument,) for argument in ARGUMENTS]
+        else:
+            calls = [(argument, second) for argument in ARGUMENTS
+                     for second in SECOND_ARGUMENTS]
+        for arguments in calls:
             heap = dict(program.data)
-            heap[parameter['heap_slot']] = argument
+            for parameter, argument in zip(parameters, arguments):
+                heap[parameter['heap_slot']] = argument
             program.run(export['udon_event'], heap)
             actual = heap[export['result']['heap_slot']]
-            if actual != expected(argument):
+            if actual != expected(*arguments):
+                call = ', '.join(str(argument) for argument in arguments)
                 failures.append(
-                    f'{symbol}({argument}) = {actual}, '
-                    f'expected {expected(argument)}')
+                    f'{symbol}({call}) = {actual}, '
+                    f'expected {expected(*arguments)}')
     assert not failures, '\n'.join(failures)
     print('host_narrow_integers=valid')
 

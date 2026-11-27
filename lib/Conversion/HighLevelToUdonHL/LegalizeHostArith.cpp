@@ -33,16 +33,23 @@ bool isSignedNarrowArithmetic(Operation *op) {
          byteOrHalf(op->getResult(0).getType());
 }
 
+/// A logical right shift, unsigned division or unsigned remainder of i8 or
+/// i16 values, which the Udon lowering has only for i32 (and i64) values.
+bool isUnsignedNarrowArithmetic(Operation *op) {
+  return isa<arith::ShRUIOp, arith::DivUIOp, arith::RemUIOp>(op) &&
+         byteOrHalf(op->getResult(0).getType());
+}
+
 /// The i8 and i16 values that the Udon heap holds as their zero-extended
 /// value: a SystemInt32 from 0 to 255 (65535). A raw load assembles its
 /// bytes and a truncation masks its low bits, as does every cast between i8
 /// and i16 once legalized. A constant is its signed value, so a
 /// non-negative one is. An AND with such a value, an OR, XOR or select of
 /// two, and a block argument that only such values reach are too, as is an
-/// i8/i16 arithmetic right shift, signed division or signed remainder, which
-/// is legalized to a truncation of the i32 operation. An add, sub or mul
-/// does not wrap, and a function argument or call result is unknown, so
-/// those are not.
+/// i8/i16 right shift, division or remainder, signed or unsigned, which is
+/// legalized to a truncation of the i32 operation. An add, sub or mul does
+/// not wrap, and a function argument or call result is unknown, so those
+/// are not.
 class ZeroExtendedNarrowValues {
 public:
   bool contains(Value value) { return holds(value, 0); }
@@ -66,7 +73,8 @@ private:
       return constantValue.isNonNegative();
     Operation *definition = value.getDefiningOp();
     if (isa<udonhl::LoadOp, arith::TruncIOp>(definition) ||
-        isSignedNarrowArithmetic(definition))
+        isSignedNarrowArithmetic(definition) ||
+        isUnsignedNarrowArithmetic(definition))
       return true;
     if (isa<arith::ExtUIOp, arith::ExtSIOp>(definition))
       return byteOrHalf(definition->getOperand(0).getType());
@@ -231,6 +239,33 @@ legalizeSignedNarrowArithmetic(RewriterBase &rewriter, Operation *op,
     rhs = signExtendNarrow(rewriter, location, rhs, zeroExtended);
     result = arith::RemSIOp::create(rewriter, location, lhs, rhs);
   }
+  rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, op->getResult(0).getType(),
+                                               result);
+  return success();
+}
+
+/// A logical right shift, unsigned division or unsigned remainder of i8 or
+/// i16 values operates on the operands zero-extended to i32 and truncates
+/// the result. The zero-extended operands are non-negative i32 values, so
+/// the arithmetic shift and the signed division and remainder, which are
+/// SystemInt32 externs, give the unsigned results; the Udon lowering of the
+/// unsigned i32 division goes through SystemInt64 and SystemUInt32 values.
+/// An amount of the width or more is poison and a zero divisor undefined.
+LogicalResult
+legalizeUnsignedNarrowArithmetic(RewriterBase &rewriter, Operation *op,
+                                 ZeroExtendedNarrowValues &zeroExtended) {
+  Location location = op->getLoc();
+  Value lhs =
+      zeroExtendNarrow(rewriter, location, op->getOperand(0), zeroExtended);
+  Value rhs =
+      zeroExtendNarrow(rewriter, location, op->getOperand(1), zeroExtended);
+  Value result;
+  if (isa<arith::ShRUIOp>(op))
+    result = arith::ShRSIOp::create(rewriter, location, lhs, rhs);
+  else if (isa<arith::DivUIOp>(op))
+    result = arith::DivSIOp::create(rewriter, location, lhs, rhs);
+  else
+    result = arith::RemSIOp::create(rewriter, location, lhs, rhs);
   rewriter.replaceOpWithNewOp<arith::TruncIOp>(op, op->getResult(0).getType(),
                                                result);
   return success();
@@ -509,6 +544,8 @@ bool needsLegalization(Operation *op) {
       return true;
     }
   }
+  if (isUnsignedNarrowArithmetic(op))
+    return true;
   if (isa<arith::DivUIOp, arith::RemUIOp>(op))
     return op->getResult(0).getType().isInteger(64);
   if (auto shift = dyn_cast<arith::ShRUIOp>(op))
@@ -546,7 +583,9 @@ void legalizeHostArith(ModuleOp module) {
   ZeroExtendedNarrowValues zeroExtended;
   for (Operation *op : candidates) {
     rewriter.setInsertionPoint(op);
-    if (auto shift = dyn_cast<arith::ShRUIOp>(op))
+    if (isUnsignedNarrowArithmetic(op))
+      (void)legalizeUnsignedNarrowArithmetic(rewriter, op, zeroExtended);
+    else if (auto shift = dyn_cast<arith::ShRUIOp>(op))
       (void)legalizeShift(rewriter, shift);
     else if (auto compare = dyn_cast<arith::CmpFOp>(op))
       (void)legalizeFloatCompare(rewriter, compare);
