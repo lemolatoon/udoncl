@@ -170,8 +170,12 @@ public class WaterMd : UdonSharpBehaviour
 
         // Initialize builds the ice block at rest at 250 K everywhere.
         int status = binding.StartInitialize(seed, this, nameof(OnWaterInitialized));
-        if (!Started("StartInitialize", status))
+        if (status == UdonclWaterMdBinding.StatusBusy)
+        {
+            SendCustomEventDelayedFrames(nameof(InitializeWater), 1);
             return;
+        }
+        Started("StartInitialize", status);
     }
 
     public void OnWaterInitialized()
@@ -227,8 +231,8 @@ public class WaterMd : UdonSharpBehaviour
         material = meshRenderer.material;
         material.SetTexture("_Particles", binding.GetParticlesTexture());
         material.SetTexture("_Order", binding.GetOrderTexture());
-        material.SetFloat("_ParticlesWidth", UdonclWaterMdBinding.ParticlesTextureWidth);
-        material.SetFloat("_OrderWidth", UdonclWaterMdBinding.OrderTextureWidth);
+        material.SetFloat("_ParticlesWidth", (float)UdonclWaterMdBinding.ParticlesTextureWidth);
+        material.SetFloat("_OrderWidth", (float)UdonclWaterMdBinding.OrderTextureWidth);
         material.SetFloat("_AngstromScale", metresPerAngstrom);
         material.SetFloat("_OrderValid", 0.0f);
     }
