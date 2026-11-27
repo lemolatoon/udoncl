@@ -180,6 +180,19 @@ def UdonHL_StringCodeUnitOp : Op<UdonHL_Dialect, "string_code_unit", [Pure]> {
   let results = (outs I32:$result);
   let hasVerifier = 1;
 }
+def UdonHL_StringFromUtf16Op : Op<UdonHL_Dialect, "string_from_utf16",
+    [MemoryEffects<[MemRead]>]> {
+  let summary = "Create an Udon string from UTF-16 code units in C memory";
+  let description = [{
+    Reads `count` little-endian 16-bit code units starting at the raw C
+    pointer `units` and returns a new `System.String` (address space 200)
+    holding a copy of them. `count` must not be negative.
+  }];
+  let arguments = (ins UdonHL_PtrType:$units, I32:$count);
+  let results = (outs UdonHL_PtrType:$result);
+  let assemblyFormat = "$units `,` $count attr-dict `:` qualified(type($units)) `->` qualified(type($result))";
+  let hasVerifier = 1;
+}
 def UdonHL_Int32ArrayLengthOp : Op<UdonHL_Dialect, "i32_array_length", [Pure]> {
   let summary = "Read the length of a caller-owned Udon int array";
   let arguments = (ins UdonHL_PtrType:$array);

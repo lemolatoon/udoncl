@@ -423,6 +423,63 @@ static udon_string_t other;''').replace(
         'holds a udon_string_t but cannot be a Udon variable '
         '(pointer_escape_or_alias)', '--host-llvm', addressed)
 
+    # udonStringFromUtf16 builds a System.String from UTF-16 code units in C
+    # memory, and the udoncl/debug.h intrinsics log it with
+    # UnityEngine.Debug.Log, LogWarning and LogError.
+    logged_source = '''\
+#include <stdint.h>
+#include <udoncl/debug.h>
+#include <udoncl/export.h>
+#include <udoncl/string.h>
+UDONCL_PROGRAM("logged_string");
+static const uint16_t greeting[] = {'H', 'i', 0x3042};
+UDONCL_EXPORT int32_t greet(int32_t level) {
+  udon_string_t text = udonStringFromUtf16(greeting, 3);
+  if (level == 0)
+    udonDebugLog(text);
+  else if (level == 1)
+    udonDebugLogWarning(text);
+  else
+    udonDebugLogError(text);
+  return udonStringLength(text);
+}
+'''
+    logged = harness.host('logged-string', logged_source)
+    logged_artifact, logged_result = harness.compile(
+        'logged-string', None, '--host-llvm', logged)
+    assert logged_result.returncode == 0, logged_result.stderr
+    logged_assembly = (logged_artifact / 'host.uasm').read_text(
+        encoding='utf-8')
+    for declaration in (
+            '__vrc_string_from_utf16_chars: %SystemCharArray, null',
+            '__vrc_string_from_utf16_char: %SystemChar, null'):
+        assert declaration in logged_assembly, logged_assembly
+    externs = [line.split('"')[1] for line in logged_assembly.splitlines()
+               if line.strip().startswith('EXTERN, "')]
+    # The array is created, filled one code unit at a time from the raw
+    # heap, and becomes the string that is logged and measured.
+    construction = [
+        'SystemCharArray.__ctor__SystemInt32__SystemCharArray',
+        'SystemInt32.__op_LessThan__SystemInt32_SystemInt32__SystemBoolean',
+        'SystemConvert.__ToChar__SystemInt32__SystemChar',
+        'SystemCharArray.__Set__SystemInt32_SystemChar__SystemVoid',
+        'SystemString.__ctor__SystemCharArray_SystemInt32_SystemInt32__'
+        'SystemString',
+    ]
+    positions = [externs.index(name) for name in construction]
+    assert positions == sorted(positions), externs
+    assert 'SystemInt32Array.__Get__SystemInt32__SystemInt32' in externs[
+        positions[1]:positions[2]], externs
+    for level in ('Log', 'LogWarning', 'LogError'):
+        name = f'UnityEngineDebug.__{level}__SystemObject__SystemVoid'
+        assert externs.count(name) == 1, externs
+        assert externs.index(name) > positions[-1], externs
+    assert 'SystemString.__get_Length__SystemInt32' in externs, externs
+    # The code units stay C memory: the address of greeting is passed, so
+    # the array is not folded away.
+    assert '__vrc_raw_heap: %SystemInt32Array' in logged_assembly, \
+        logged_assembly
+
     print(f'host_annotations=passed exports={len(exports)}')
 
 

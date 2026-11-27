@@ -21,6 +21,13 @@ typedef const void __attribute__((address_space(UDONCL_STRING_ADDRESS_SPACE))) *
 
 int32_t udonStringLength(udon_string_t value);
 int32_t udonStringCodeUnitAt(udon_string_t value, int32_t index);
+/*
+ * Creates a System.String from the `count` UTF-16 code units at `units`
+ * (C memory, read when the call is made; `count` must not be negative). The
+ * string is a copy: later writes to `units` do not change it. The code units
+ * are not validated, so unpaired surrogates are kept.
+ */
+udon_string_t udonStringFromUtf16(const uint16_t *units, int32_t count);
 #else
 typedef struct udon_string_native {
   const uint16_t *data;
@@ -34,6 +41,13 @@ static inline int32_t udonStringLength(udon_string_t value) {
 static inline int32_t udonStringCodeUnitAt(udon_string_t value, int32_t index) {
   return value->data[index];
 }
+/*
+ * A native build has no managed strings, so the header cannot create one:
+ * the native program that links the Host defines this function. Returning a
+ * descriptor of `units` and `count` that it owns (without copying, while the
+ * caller keeps the units unchanged) satisfies every use in the Host.
+ */
+udon_string_t udonStringFromUtf16(const uint16_t *units, int32_t count);
 #endif
 
 #endif

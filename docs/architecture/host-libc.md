@@ -262,6 +262,25 @@ Stage 1 uses externs for `float` math (`UnityEngineMathf`,
 `System.String` construction and `UnityEngine.Debug.Log`. `spir_func` calls that
 Clang emits for libc names are normalized to the C calling convention.
 
+The UdonCL headers provide the string and logging primitives as
+name-recognized Host intrinsics (`vrc-lower-host-object-intrinsics`, like
+`udonStringLength`), so no link library is needed for them:
+
+- `udon_string_t udonStringFromUtf16(const uint16_t *units, int32_t count)`
+  (`udoncl/string.h`) becomes `udonhl.string_from_utf16`: a
+  `SystemCharArray` of `count` chars, filled by a loop of little-endian i16
+  raw-heap loads, `SystemConvert.ToChar` and `SystemCharArray.Set`, then
+  `new string(chars, 0, count)`. The string is a copy; `count` must not be
+  negative, and the units need only 2-byte alignment.
+- `void udonDebugLog(udon_string_t)`, `udonDebugLogWarning` and
+  `udonDebugLogError` (`udoncl/debug.h`) become `udonhl.extern_call` of
+  `UnityEngineDebug.__Log__SystemObject__SystemVoid` (`__LogWarning__`,
+  `__LogError__`): the `SystemString` is the `System.Object` message.
+- A native build has neither managed strings nor a Unity console. The
+  headers only declare these functions there, and the native program that
+  links the Host defines them (a test driver can return a descriptor of the
+  caller's units and record the messages).
+
 ## Stages
 
 1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number

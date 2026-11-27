@@ -2125,6 +2125,13 @@ private:
       if (result.wasInterrupted())
         return failure();
     }
+    // An operation that reads C memory through a pointer it was given needs
+    // the heap although no global or alloca is planned: the pointer may be
+    // null or come from a caller in another unit.
+    bool readsRawHeap = false;
+    module.walk([&](host::StringFromUtf16Op) { readsRawHeap = true; });
+    if (readsRawHeap && cursor == 4)
+      cursor = 8;
     if (cursor > 4) {
       if (cursor > INT32_MAX)
         return module.emitError("raw Udon heap exceeds signed i32 capacity");
@@ -4018,6 +4025,16 @@ private:
           emitPush(codeUnit.getLoc(), valueSlots.lookup(codeUnit.getResult()));
           emitExtern(codeUnit.getLoc(),
                      "SystemConvert.__ToInt32__SystemChar__SystemInt32");
+          continue;
+        }
+        if (auto string = dyn_cast<host::StringFromUtf16Op>(operation)) {
+          std::string units = valueSlots.lookup(string.getUnits());
+          std::string count = valueSlots.lookup(string.getCount());
+          std::string result = valueSlots.lookup(string.getResult());
+          if (units.empty() || count.empty() || result.empty())
+            return string.emitError(
+                "string_from_utf16 operand has no Udon heap slot");
+          emitStringFromUtf16(string.getLoc(), units, count, result);
           continue;
         }
         if (auto length = dyn_cast<host::Int32ArrayLengthOp>(operation)) {
@@ -6555,6 +6572,76 @@ private:
     emitJump(location, static_cast<int64_t>(loopAddress));
     done->setAttr("target",
                   builder.getI64IntegerAttr(static_cast<int64_t>(address)));
+  }
+
+  /// Copies `count` UTF-16 code units from the raw heap at the byte address
+  /// `units` into a new SystemCharArray, one little-endian i16 raw load per
+  /// unit, and constructs the System.String `result` from the whole array.
+  void emitStringFromUtf16(Location location, StringRef units, StringRef count,
+                           StringRef result) {
+    constexpr StringLiteral chars = "__vrc_string_from_utf16_chars";
+    constexpr StringLiteral character = "__vrc_string_from_utf16_char";
+    constexpr StringLiteral cursor = "__vrc_string_from_utf16_address";
+    constexpr StringLiteral index = "__vrc_string_from_utf16_index";
+    constexpr StringLiteral condition = "__vrc_string_from_utf16_condition";
+    constexpr StringLiteral unit = "__vrc_string_from_utf16_unit";
+    addSlot(chars, "SystemCharArray", "null", false);
+    addSlot(character, "SystemChar", "null", false);
+    addSlot(cursor, "SystemInt32", "0", false);
+    addSlot(index, "SystemInt32", "0", false);
+    addSlot(condition, "SystemBoolean", "null", false);
+    addSlot(unit, "SystemInt32", "0", false);
+    std::string zero = immutableSlot("SystemInt32", "0");
+    std::string one = immutableSlot("SystemInt32", "1");
+    std::string two = immutableSlot("SystemInt32", "2");
+    emitPush(location, count);
+    emitPush(location, chars);
+    emitExtern(location,
+               "SystemCharArray.__ctor__SystemInt32__SystemCharArray");
+    emitCopy(location, units, cursor);
+    emitCopy(location, zero, index);
+    uint64_t loopAddress = address;
+    emitPush(location, index);
+    emitPush(location, count);
+    emitPush(location, condition);
+    emitExtern(location, "SystemInt32.__op_LessThan__SystemInt32_SystemInt32__"
+                         "SystemBoolean");
+    emitPush(location, condition);
+    Operation *done =
+        create(location, vm::JumpIfFalseOp::getOperationName(),
+               {builder.getNamedAttr("target", builder.getI64IntegerAttr(0))});
+    address += 8;
+    // The units need not be word aligned: an i16 load below word alignment
+    // reads its two bytes, and a code unit is never negative.
+    (void)emitRawLoad(location, cursor, unit, builder.getI16Type(),
+                      /*alignment=*/2);
+    emitPush(location, unit);
+    emitPush(location, character);
+    emitExtern(location, "SystemConvert.__ToChar__SystemInt32__SystemChar");
+    emitPush(location, chars);
+    emitPush(location, index);
+    emitPush(location, character);
+    emitExtern(location,
+               "SystemCharArray.__Set__SystemInt32_SystemChar__SystemVoid");
+    emitPush(location, index);
+    emitPush(location, one);
+    emitPush(location, index);
+    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
+                         "SystemInt32");
+    emitPush(location, cursor);
+    emitPush(location, two);
+    emitPush(location, cursor);
+    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
+                         "SystemInt32");
+    emitJump(location, static_cast<int64_t>(loopAddress));
+    done->setAttr("target",
+                  builder.getI64IntegerAttr(static_cast<int64_t>(address)));
+    emitPush(location, chars);
+    emitPush(location, zero);
+    emitPush(location, count);
+    emitPush(location, result);
+    emitExtern(location, "SystemString.__ctor__SystemCharArray_SystemInt32_"
+                         "SystemInt32__SystemString");
   }
 
   void emitRawMemset(Location location, StringRef destination,
