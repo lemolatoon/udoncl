@@ -26,6 +26,9 @@
 //   parameters <gravity> <friction>
 //                               set_parameters with two float bit patterns
 //                               in hex
+//   measure                     measure_liquid_fraction
+//   fraction <length> <file>    read_liquid_fraction into a U# int[] of
+//                               <length>, then writes it to <file>
 //   load particles <file>       writes raw little-endian words into the
 //                               public buffer, as U# TryWriteParticles does
 //   save particles <file>       writes the public buffer to <file>
@@ -66,6 +69,8 @@ int initialize(int seed);
 int step(int steps);
 int set_temperature_grid(udon_int32_array_t grid);
 int set_parameters(float gravity, float friction);
+int measure_liquid_fraction(void);
+int read_liquid_fraction(udon_int32_array_t fraction);
 int dispose(void);
 }
 
@@ -591,6 +596,13 @@ int main(int argc, char **argv) {
         report(verb,
                set_parameters(floatBits(command[1]), floatBits(command[2])),
                before);
+      } else if (verb == "measure" && command.size() == 1 && session) {
+        report(verb, measure_liquid_fraction(), before);
+      } else if (verb == "fraction" && command.size() == 3 && session) {
+        IntArray fraction(std::vector<uint32_t>(number(command[1]), 0u));
+        report(verb, read_liquid_fraction(&fraction.array), before);
+        writeWords(command[2], std::vector<uint32_t>(fraction.values.begin(),
+                                                     fraction.values.end()));
       } else if (verb == "dispose" && command.size() == 1) {
         report(verb, dispose(), before);
       } else if (verb == "load" && command.size() == 3 &&

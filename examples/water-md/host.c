@@ -2,9 +2,10 @@
  *
  * 4096 coarse-grained water molecules (mW, Molinero and Moore, J. Phys.
  * Chem. B 113, 4008 (2009)) in a closed 56 x 112 x 56 A box with reflecting
- * walls and gravity along -y. An ice Ih block starts on the floor and a
+ * walls and gravity along -y. An ice Ih block starts on the floor; a
  * Langevin bath pulls every molecule toward the target temperature of its
- * grid cell. The Device kernels are those of device.cl; water_md.h holds the
+ * grid cell, which U# sets, and the per-cell liquid fraction is read back on
+ * demand. The Device kernels are those of device.cl; water_md.h holds the
  * constants they share.
  *
  * The Host owns every Device buffer. The state ping-pongs between state A
@@ -41,9 +42,12 @@ UDONCL_PROGRAM("water_md");
 #define WATER_DEFAULT_TEMPERATURE 2500
 #define WATER_MAX_TEMPERATURE 10000
 
-/* Words per particle of the state and force buffers. */
+/* Words per particle (or cell) of the state, force, order and fraction
+ * buffers. */
 #define WATER_STATE_WORDS 8u
 #define WATER_FORCE_WORDS 4u
+#define WATER_ORDER_WORDS 4u
+#define WATER_FRACTION_WORDS 4u
 
 /* State A: 8 float words per particle, x, y, z, 0, vx, vy, vz, 0 (A, A/fs).
  * The display reads it; U# may read and write it (CL_MEM_READ_WRITE). */
@@ -58,6 +62,8 @@ static cl_kernel mutual_kernel;
 static cl_kernel force_kernel;
 static cl_kernel drift_kernel;
 static cl_kernel kick_kernel;
+static cl_kernel order_kernel;
+static cl_kernel fraction_kernel;
 /* State B, between the drift and the kick of a step. */
 static cl_mem drifted;
 /* The neighbor list: band counts, candidates, and the mutual list the
@@ -69,14 +75,23 @@ static cl_mem neighbors;
 static cl_mem forces;
 /* The target temperature of every cell, uint 0.1 K units. */
 static cl_mem temperature;
+/* The tetrahedral order of every particle and the liquid fraction of every
+ * cell, computed on demand. */
+static cl_mem order;
+static cl_mem cell_fraction;
 
 static int initialized;
+static int measured;
 static uint32_t step_index;
 static uint32_t bath_seed;
 static float host_gravity;
 static float host_friction;
 /* The target temperature of every cell (0.1 K). */
 static uint32_t temperature_grid[WATER_CELLS];
+/* The last measured fraction: the words the Device wrote, and the per-mille
+ * liquid fraction of every cell. */
+static uint32_t fraction_words[WATER_CELLS * WATER_FRACTION_WORDS];
+static int32_t liquid_per_mille[WATER_CELLS];
 /* The initial state, uploaded once per (re)start. */
 static float initial_state[WATER_PARTICLES * WATER_STATE_WORDS];
 
@@ -266,10 +281,46 @@ static cl_int start_from_ice(void) {
   if (status != CL_SUCCESS)
     return status;
   step_index = 0u;
+  measured = 0;
   status = rebuild_neighbors();
   if (status != CL_SUCCESS)
     return status;
   return forces_of_drifted();
+}
+
+/* The liquid fraction of state A: a fresh neighbor list, the order of
+ * every particle, the fraction of every cell, read back and compacted to
+ * one per-mille value per cell. */
+static cl_int measure_state(void) {
+  cl_int status;
+  unsigned cell;
+  status = rebuild_neighbors();
+  if (status != CL_SUCCESS)
+    return status;
+  SET_ARG(order_kernel, 0, particles);
+  SET_ARG(order_kernel, 1, neighbors);
+  SET_ARG(order_kernel, 2, order);
+  LAUNCH_ROWS(order_kernel, 2);
+  SET_ARG(fraction_kernel, 0, particles);
+  SET_ARG(fraction_kernel, 1, order);
+  SET_ARG(fraction_kernel, 2, cell_fraction);
+  {
+    size_t global = WATER_CELLS * WATER_FRACTION_WORDS;
+    size_t local = 1;
+    status = clEnqueueNDRangeKernel(queue, fraction_kernel, 1, 0, &global,
+                                    &local, 0, 0, 0);
+    if (status != CL_SUCCESS)
+      return status;
+  }
+  status = clEnqueueReadBuffer(queue, cell_fraction, CL_TRUE, 0,
+                               sizeof(fraction_words), fraction_words, 0, 0, 0);
+  if (status != CL_SUCCESS)
+    return status;
+  for (cell = 0; cell < WATER_CELLS; ++cell)
+    liquid_per_mille[cell] =
+        (int32_t)fraction_words[cell * WATER_FRACTION_WORDS];
+  measured = 1;
+  return CL_SUCCESS;
 }
 
 /* Uploads the temperature grid U# set last. */
@@ -286,6 +337,10 @@ static cl_mem create_buffer(cl_mem_flags flags, size_t bytes, cl_int *status) {
 }
 
 static void release_objects(void) {
+  if (fraction_kernel)
+    clReleaseKernel(fraction_kernel);
+  if (order_kernel)
+    clReleaseKernel(order_kernel);
   if (kick_kernel)
     clReleaseKernel(kick_kernel);
   if (drift_kernel)
@@ -300,6 +355,10 @@ static void release_objects(void) {
     clReleaseKernel(count_kernel);
   if (program)
     clReleaseProgram(program);
+  if (cell_fraction)
+    clReleaseMemObject(cell_fraction);
+  if (order)
+    clReleaseMemObject(order);
   if (temperature)
     clReleaseMemObject(temperature);
   if (forces)
@@ -319,8 +378,8 @@ static void release_objects(void) {
   if (context)
     clReleaseContext(context);
   program = 0;
-  temperature = forces = neighbors = candidates = counts = drifted = particles =
-      0;
+  cell_fraction = order = temperature = forces = neighbors = candidates =
+      counts = drifted = particles = 0;
   queue = 0;
   context = 0;
 }
@@ -375,6 +434,16 @@ static cl_int create_objects(void) {
       create_buffer(CL_MEM_READ_ONLY, WATER_CELLS * sizeof(uint32_t), &status);
   if (status != CL_SUCCESS)
     return status;
+  order = create_buffer(CL_MEM_READ_WRITE,
+                        WATER_PARTICLES * WATER_ORDER_WORDS * sizeof(float),
+                        &status);
+  if (status != CL_SUCCESS)
+    return status;
+  cell_fraction = create_buffer(
+      CL_MEM_READ_WRITE, WATER_CELLS * WATER_FRACTION_WORDS * sizeof(uint32_t),
+      &status);
+  if (status != CL_SUCCESS)
+    return status;
   program = clCreateProgramWithSource(context, 1, &source, 0, &status);
   if (status != CL_SUCCESS)
     return status;
@@ -397,6 +466,12 @@ static cl_int create_objects(void) {
   if (status != CL_SUCCESS)
     return status;
   kick_kernel = clCreateKernel(program, "water_kick", &status);
+  if (status != CL_SUCCESS)
+    return status;
+  order_kernel = clCreateKernel(program, "water_order", &status);
+  if (status != CL_SUCCESS)
+    return status;
+  fraction_kernel = clCreateKernel(program, "water_liquid_fraction", &status);
   return status;
 }
 
@@ -476,6 +551,33 @@ UDONCL_EXPORT int set_parameters(float gravity, float friction) {
     return CL_INVALID_VALUE;
   host_gravity = gravity;
   host_friction = friction;
+  return CL_SUCCESS;
+}
+
+/* Measures the liquid fraction of every cell of state A: rebuilds its
+ * neighbor list (which the next steps then use), computes the tetrahedral
+ * order of every molecule and counts per cell the molecules whose order is
+ * below 0.8, then reads the counts back from the Device, which takes at
+ * least one frame. ReadLiquidFraction copies the result. */
+UDONCL_EXPORT int measure_liquid_fraction(void) {
+  if (!initialized)
+    return CL_INVALID_OPERATION;
+  return measure_state();
+}
+
+/* Copies the liquid fraction of the last measurement to `fraction`:
+ * WATER_CELLS (512) ints, the liquid molecules per thousand of the cell
+ * ix + 8 iy + 64 iz rounded to nearest, 0 for an empty cell. Fails with
+ * CL_INVALID_OPERATION before the first measurement since the state (re)started
+ * and with CL_INVALID_VALUE for another length. */
+UDONCL_EXPORT int read_liquid_fraction(udon_int32_array_t fraction) {
+  int32_t cell;
+  if (!initialized || !measured)
+    return CL_INVALID_OPERATION;
+  if (udonInt32ArrayLength(fraction) != (int32_t)WATER_CELLS)
+    return CL_INVALID_VALUE;
+  for (cell = 0; cell < (int32_t)WATER_CELLS; ++cell)
+    udonInt32ArraySet(fraction, cell, liquid_per_mille[cell]);
   return CL_SUCCESS;
 }
 

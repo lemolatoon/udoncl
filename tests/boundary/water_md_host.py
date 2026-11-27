@@ -86,6 +86,8 @@ EXPORTS = {
     "Step": (True, [("steps", "i32")]),
     "SetTemperatureGrid": (True, [("grid", "i32_array")]),
     "SetParameters": (False, [("gravity", "f32"), ("friction", "f32")]),
+    "MeasureLiquidFraction": (True, []),
+    "ReadLiquidFraction": (False, [("fraction", "i32_array")]),
     "Dispose": (False, []),
 }
 # Kernel -> its constant NDRange (8192 columns by rows, or one row).
@@ -96,6 +98,8 @@ KERNELS = {
     "water_force": [8192, 2],
     "water_drift": [8192, 4],
     "water_kick": [8192, 4],
+    "water_order": [8192, 2],
+    "water_liquid_fraction": [2048, 1],
 }
 # Udon heap material slots a program may declare.
 MATERIAL_SLOT_LIMIT = 512
@@ -154,6 +158,8 @@ def check_unity_artifact(artifact):
         "public int TryDispose(out int result)",
         "public int StartSetTemperatureGrid(int[] grid, UdonSharpBehaviour receiver, string completionEvent)",
         "public int TrySetParameters(float gravity, float friction, out int result)",
+        "public int StartMeasureLiquidFraction(UdonSharpBehaviour receiver, string completionEvent)",
+        "public int TryReadLiquidFraction(int[] fraction, out int result)",
         "public int TryWriteParticles(float[] source)",
         "public int StartReadParticles(float[] destination, UdonSharpBehaviour receiver, string completionEvent)",
     ]:
@@ -511,7 +517,123 @@ def check_temperature(host, device):
     )
 
 
-CHECKS = ["lifecycle", "temperature"]
+def check_measured_fraction(state, mutual, order, fraction):
+    """The measurement of a state: the mutual list of a fresh rebuild, the
+    order of the reference, and the per-mille liquid fraction of every
+    cell from those orders, exactly."""
+    assert np.array_equal(mutual, ref.mutual_list(ref.neighbor_list(state[:, 0:3])))
+    q = order[:, 0]
+    expected, neighbors = ref.tetrahedral_order(state[:, 0:3], mutual)
+    error = np.abs(q.astype(np.float64) - expected).max()
+    assert error < kernel_test.ORDER_TOLERANCE, error
+    assert np.array_equal(order[:, 1], neighbors)
+    per_mille, population, _ = ref.liquid_fraction(state[:, 0:3], q)
+    assert np.array_equal(fraction, per_mille.astype(np.int32)), np.argwhere(fraction != per_mille)[:5]
+    return error, population
+
+
+def check_liquid_fraction(host, device):
+    """measure_liquid_fraction rebuilds the neighbor list of state A and runs
+    the order and fraction kernels; read_liquid_fraction then copies the
+    512 per-mille values. On a known state they equal the reference; on the
+    running dynamics the rebuild keeps the steps bit for bit equal to the
+    kernel-level dynamics with the same extra rebuild."""
+    # The known state of water_md.py: a noisy ice block whose x < 28 A half
+    # is disordered.
+    known = kernel_test.ice_state(16)
+    rng = np.random.default_rng(17)
+    hot = known[:, 0] < 0.5 * ref.BOX[0]
+    known[hot, 0:3] += rng.normal(scale=0.35, size=(int(hot.sum()), 3)).astype(np.float32)
+    known[:, 0:3] = np.clip(known[:, 0:3], 0.01, ref.BOX - 0.01)
+    unmeasured = host.path("unmeasured.bin")
+    host.call(f"fraction {ref.CELLS} {unmeasured}")
+    host.call("initialize 7")
+    host.call(f"fraction {ref.CELLS} {unmeasured}")
+    host.load(known)
+    host.trace()
+    host.call("measure")
+    measure_trace = host.trace()
+    known_mutual = host.save("output", "water_neighbor_mutual", dtype=np.uint32)
+    known_order = host.save("output", "water_order")
+    known_fraction = host.path("known_fraction.bin")
+    host.call(f"fraction {ref.CELLS} {known_fraction}")
+    host.call(f"fraction {ref.CELLS - 1} {host.path('short.bin')}")
+    host.call(f"fraction {ref.CELLS + 1} {host.path('long.bin')}")
+    host.call("dispose")
+    # The dynamics with a measurement after 4 steps.
+    host.call("initialize 7")
+    initial = host.save("particles")
+    host.call("step 4")
+    host.call("measure")
+    measured = host.save("particles")
+    running_mutual = host.save("output", "water_neighbor_mutual", dtype=np.uint32)
+    running_order = host.save("output", "water_order")
+    running_fraction = host.path("running_fraction.bin")
+    host.call(f"fraction {ref.CELLS} {running_fraction}")
+    host.call("step 8")
+    final = host.save("particles")
+    host.call("dispose")
+    expect(
+        host.execute(),
+        [
+            ("fraction", CL_INVALID_OPERATION, 0),
+            ("initialize", CL_SUCCESS, 4),
+            ("fraction", CL_INVALID_OPERATION, 0),
+            ("measure", CL_SUCCESS, 5),
+            ("fraction", CL_SUCCESS, 0),
+            ("fraction", CL_INVALID_VALUE, 0),
+            ("fraction", CL_INVALID_VALUE, 0),
+            ("dispose", CL_SUCCESS, 0),
+            ("initialize", CL_SUCCESS, 4),
+            ("step", CL_SUCCESS, 12),
+            ("measure", CL_SUCCESS, 5),
+            ("fraction", CL_SUCCESS, 0),
+            ("step", CL_SUCCESS, 27),
+            ("dispose", CL_SUCCESS, 0),
+        ],
+    )
+    particles, launches = measure_trace()
+    names = [launch[0] for launch in launches]
+    assert names == [
+        "water_neighbor_count", "water_neighbor_build", "water_neighbor_mutual", "water_order",
+        "water_liquid_fraction",
+    ], names
+    count, _, mutual, order, fraction = launches
+    assert count[2] == [particles] and order[2] == [particles, mutual[1]], (count, order)
+    assert fraction[2] == [particles, order[1]], fraction
+
+    values = np.fromfile(known_fraction, dtype=np.int32)
+    error, population = check_measured_fraction(
+        known, known_mutual().reshape(-1, ref.NEIGHBORS), known_order().reshape(-1, ref.ORDER_WORDS), values
+    )
+    cell_x = np.arange(ref.CELLS) % ref.GRID
+    occupied = population > 0
+    hot_mean = values[occupied & (cell_x < 4)].mean()
+    cold_mean = values[occupied & (cell_x >= 4)].mean()
+    assert hot_mean > cold_mean, (hot_mean, cold_mean)
+    running_error, _ = check_measured_fraction(
+        states(measured()), running_mutual().reshape(-1, ref.NEIGHBORS),
+        running_order().reshape(-1, ref.ORDER_WORDS), np.fromfile(running_fraction, dtype=np.int32),
+    )
+
+    simulation = kernel_test.Simulation(
+        device, states(initial()).copy(), DEFAULT_KELVIN, gravity=GRAVITY, friction=FRICTION, seed=7
+    )
+    simulation.advance(4)
+    kernel_test.rebuild(device, "state_a")
+    simulation.advance(8)
+    expected = simulation.sample()
+    device.execute()
+    actual = states(final())
+    assert np.array_equal(actual.view(np.uint32), expected()[0].astype(np.float32).view(np.uint32))
+    print(
+        f"liquid_fraction known_state exact={ref.CELLS}/{ref.CELLS} max_order_error={error:.2e} "
+        f"mean_hot={hot_mean:.0f} mean_cold={cold_mean:.0f} running max_order_error={running_error:.2e} "
+        f"bitexact_state={actual.size}/{actual.size} steps=4+measure+8"
+    )
+
+
+CHECKS = ["lifecycle", "temperature", "liquid_fraction"]
 
 
 def host_checks(args):
@@ -528,6 +650,8 @@ def host_checks(args):
         check_lifecycle(host, device)
     if "temperature" in selected:
         check_temperature(host, device)
+    if "liquid_fraction" in selected:
+        check_liquid_fraction(host, device)
 
 
 def main():
