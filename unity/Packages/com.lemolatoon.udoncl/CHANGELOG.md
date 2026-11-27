@@ -34,6 +34,10 @@ All notable changes to this package are recorded here.
 
 ### Changed
 
+- A binding prefab keeps its Host program's `UdonBehaviour` on the child
+  GameObject `Host` instead of its root, so selecting the root no longer
+  draws the Host program source inspector. The binding's `program` field
+  still references that behaviour.
 - The TinyLlama Chat Package Sample uses the minimal TinyLlama chat example
   (`examples/tinyllama-chat`, binding `UdonclTinyllamaChatBinding`): `OnEnable`
   starts `Initialize`, `Interact` sends a message (`BeginMessage`,

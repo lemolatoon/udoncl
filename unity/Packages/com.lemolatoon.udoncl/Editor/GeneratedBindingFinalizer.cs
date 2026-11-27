@@ -17,6 +17,12 @@ namespace Lemolatoon.Udoncl.Editor
     {
         private const string GeneratedRoot = "Assets/udoncl-generated";
         private const string GeneratedNamespace = "Lemolatoon.Udoncl.Generated";
+
+        /// <summary>
+        /// Name of the child GameObject of a binding prefab that holds the
+        /// Host program's UdonBehaviour.
+        /// </summary>
+        public const string HostObjectName = "Host";
         private static bool _scheduled;
 
         static GeneratedBindingFinalizer()
@@ -166,7 +172,12 @@ namespace Lemolatoon.Udoncl.Editor
             GameObject root = new GameObject(className);
             try
             {
-                UdonBehaviour program = root.AddComponent<UdonBehaviour>();
+                // The Host program has its own child GameObject, so selecting
+                // the binding root draws only the binding's inspector and not
+                // the inspector of the Host's (large) program source.
+                GameObject host = new GameObject(HostObjectName);
+                host.transform.SetParent(root.transform, false);
+                UdonBehaviour program = host.AddComponent<UdonBehaviour>();
                 program.programSource = programAsset;
                 program.SyncMethod = SyncType.None;
                 SerializedObject serializedProgram = new SerializedObject(program);

@@ -87,9 +87,11 @@ and the importer installs it under `Bindings/`; an artifact with exports but
 no `binding_source` is rejected with a request to rebuild it with the current
 `udonclc`. After Unity compiles that source, an
 Editor reload finalizer creates `Prefabs/Udoncl<ProgramName>Binding.prefab`.
-The prefab contains the raw C-library `UdonBehaviour`, the generated U# proxy,
-and its UdonSharp backing behaviour; the wrapper's serialized `program` field
-is wired to the raw program automatically.
+The prefab root contains the generated U# proxy and its UdonSharp backing
+behaviour; the raw C-library `UdonBehaviour` is on the root's child
+GameObject `Host`, so selecting the binding root does not draw the inspector
+of the Host's large program source. The wrapper's serialized `program` field
+is wired to that Host behaviour automatically.
 
 Synchronous scalar and one-dimensional primitive-array wrappers return an OpenCL-style integer status and expose
 named `Status*` constants on the generated class. They use the pinned UdonSharp

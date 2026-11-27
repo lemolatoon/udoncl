@@ -559,8 +559,15 @@ namespace Lemolatoon.Udoncl.Editor
 
         internal static void InitializeUdonBehaviours(GameObject target)
         {
-            foreach (UdonBehaviour behaviour in target.GetComponents<UdonBehaviour>())
-                behaviour.InitializeUdonContent();
+            // A binding prefab keeps its Host program on a child GameObject;
+            // the Host is initialized before the behaviours that call it.
+            UdonBehaviour[] behaviours = target.GetComponentsInChildren<UdonBehaviour>(true);
+            foreach (UdonBehaviour behaviour in behaviours)
+                if (behaviour.gameObject != target)
+                    behaviour.InitializeUdonContent();
+            foreach (UdonBehaviour behaviour in behaviours)
+                if (behaviour.gameObject == target)
+                    behaviour.InitializeUdonContent();
         }
 
         internal static string GetUdonBehaviourGlobalObjectId(GameObject target)

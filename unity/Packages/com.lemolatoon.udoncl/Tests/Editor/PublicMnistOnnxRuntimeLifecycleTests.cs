@@ -128,6 +128,67 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         }
 
         [Test]
+        public void GeneratedPrefabKeepsTheHostProgramOnItsChild()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            UdonAssemblyProgramAsset hostProgram = Load<UdonAssemblyProgramAsset>(
+                "Programs/host_program.asset"
+            );
+            UdonBehaviour host = AssertHostOnChild(prefab, hostProgram);
+
+            UdonSharpBehaviour proxy = null;
+            foreach (UdonSharpBehaviour candidate in prefab.GetComponents<UdonSharpBehaviour>())
+                if (candidate.GetType().FullName == GeneratedNamespace + BindingClass)
+                    proxy = candidate;
+            Assert.NotNull(proxy);
+            Assert.AreSame(
+                host,
+                new SerializedObject(proxy).FindProperty("program").objectReferenceValue,
+                "The binding proxy lost its reference to the Host program."
+            );
+            UdonBehaviour backing = UdonclArtifactImporter.FindUdonSharpBacking(
+                prefab,
+                GeneratedNamespace + BindingClass
+            );
+            Assert.NotNull(backing);
+            Assert.IsTrue(
+                backing.publicVariables.TryGetVariableValue("program", out UdonBehaviour bound)
+            );
+            Assert.AreSame(
+                host,
+                bound,
+                "The binding backing lost its reference to the Host program."
+            );
+        }
+
+        /// <summary>
+        /// Requires that a binding prefab holds its Host program on its
+        /// child GameObject and no other Host behaviour on its root.
+        /// </summary>
+        internal static UdonBehaviour AssertHostOnChild(
+            GameObject prefab,
+            UnityEngine.Object hostProgram
+        )
+        {
+            Assert.NotNull(hostProgram);
+            foreach (UdonBehaviour behaviour in prefab.GetComponents<UdonBehaviour>())
+                Assert.AreNotSame(
+                    hostProgram,
+                    behaviour.programSource,
+                    "The Host program is still on the binding root."
+                );
+            Transform child = prefab.transform.Find(GeneratedBindingFinalizer.HostObjectName);
+            Assert.NotNull(child, "The binding prefab has no Host child.");
+            UdonBehaviour[] behaviours = child.GetComponents<UdonBehaviour>();
+            Assert.AreEqual(1, behaviours.Length);
+            Assert.AreSame(hostProgram, behaviours[0].programSource);
+            return behaviours[0];
+        }
+
+        [Test]
         public void PublicOnnxRuntimeInfersMnistAndMatchesReference()
         {
             UdonAssemblyProgramAsset asset = Load<UdonAssemblyProgramAsset>(
