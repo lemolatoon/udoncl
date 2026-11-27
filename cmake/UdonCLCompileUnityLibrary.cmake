@@ -60,6 +60,11 @@ endif()
 if(DEFINED UDONCL_HOST_MODULE AND NOT "${UDONCL_HOST_MODULE}" STREQUAL "")
   list(APPEND _host_arguments --host-llvm "${UDONCL_HOST_MODULE}")
 endif()
+if(DEFINED UDONCL_HOST_LINK_LIBRARIES)
+  foreach(_link_library IN LISTS UDONCL_HOST_LINK_LIBRARIES)
+    list(APPEND _host_arguments --host-link-library "${_link_library}")
+  endforeach()
+endif()
 if(DEFINED UDONCL_HOST_RUNTIME_MODULE AND
    NOT "${UDONCL_HOST_RUNTIME_MODULE}" STREQUAL "")
   list(APPEND _host_arguments --host-library-llvm

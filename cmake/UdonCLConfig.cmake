@@ -335,29 +335,57 @@ if(NOT TARGET UdonCL::OpenCLRuntime)
 endif()
 
 function(_udoncl_append_target_usage target expected_kind sources_var
-         dependencies_var flags_var)
+         dependencies_var flags_var link_libraries_var)
   if(NOT TARGET "${target}")
     message(FATAL_ERROR "Unknown UdonCL source target '${target}'")
+  endif()
+  # A Host target may carry Host link libraries: MLIR modules (.mlir or
+  # .mlirbc, absolute paths) whose definitions udonclc links into the C Host
+  # like an archive (--host-link-library). A target may provide only them.
+  set(_link_libraries "${${link_libraries_var}}")
+  set(_provides_link_libraries FALSE)
+  if(expected_kind STREQUAL "HOST")
+    get_target_property(_target_link_libraries "${target}"
+                        UDONCL_HOST_LINK_LIBRARIES)
+    if(_target_link_libraries)
+      set(_provides_link_libraries TRUE)
+      foreach(_link_library IN LISTS _target_link_libraries)
+        get_filename_component(_link_extension "${_link_library}" LAST_EXT)
+        if(_link_library MATCHES "\\$<" OR
+           NOT IS_ABSOLUTE "${_link_library}" OR
+           NOT _link_extension MATCHES "^\\.(mlir|mlirbc)$")
+          message(FATAL_ERROR
+            "UDONCL_HOST_LINK_LIBRARIES of '${target}' must name absolute "
+            ".mlir or .mlirbc files: ${_link_library}")
+        endif()
+        list(APPEND _link_libraries "${_link_library}")
+      endforeach()
+    endif()
   endif()
   get_target_property(_kind "${target}" UDONCL_SOURCE_KIND)
   if(NOT _kind)
     get_target_property(_libraries "${target}"
                         "UDONCL_${expected_kind}_LIBRARIES")
-    if(NOT _libraries)
+    if(NOT _libraries AND NOT _provides_link_libraries)
       message(FATAL_ERROR
         "UdonCL target '${target}' does not provide ${expected_kind} sources")
+    endif()
+    if(NOT _libraries)
+      set(_libraries)
     endif()
     set(_aggregate_sources "${${sources_var}}")
     set(_aggregate_dependencies "${${dependencies_var}}")
     set(_aggregate_flags "${${flags_var}}")
+    set(_aggregate_link_libraries "${_link_libraries}")
     foreach(_library IN LISTS _libraries)
       _udoncl_append_target_usage("${_library}" "${expected_kind}"
                                   _aggregate_sources _aggregate_dependencies
-                                  _aggregate_flags)
+                                  _aggregate_flags _aggregate_link_libraries)
     endforeach()
     set(${sources_var} "${_aggregate_sources}" PARENT_SCOPE)
     set(${dependencies_var} "${_aggregate_dependencies}" PARENT_SCOPE)
     set(${flags_var} "${_aggregate_flags}" PARENT_SCOPE)
+    set(${link_libraries_var} "${_aggregate_link_libraries}" PARENT_SCOPE)
     return()
   endif()
   if(NOT _kind STREQUAL expected_kind)
@@ -366,8 +394,11 @@ function(_udoncl_append_target_usage target expected_kind sources_var
   endif()
 
   get_target_property(_sources "${target}" INTERFACE_SOURCES)
-  if(NOT _sources)
+  if(NOT _sources AND NOT _provides_link_libraries)
     message(FATAL_ERROR "UdonCL source target '${target}' has no sources")
+  endif()
+  if(NOT _sources)
+    set(_sources)
   endif()
   set(_compiled_sources "${${sources_var}}")
   set(_dependencies "${${dependencies_var}}")
@@ -427,6 +458,7 @@ function(_udoncl_append_target_usage target expected_kind sources_var
   set(${sources_var} "${_compiled_sources}" PARENT_SCOPE)
   set(${dependencies_var} "${_dependencies}" PARENT_SCOPE)
   set(${flags_var} "${_flags}" PARENT_SCOPE)
+  set(${link_libraries_var} "${_link_libraries}" PARENT_SCOPE)
 endfunction()
 
 function(_udoncl_compile_source_target artifact kind unit sources dependencies
@@ -556,8 +588,15 @@ function(udoncl_add_artifact target)
     set(_host_sources)
     set(_host_dependencies)
     set(_host_flags)
+    set(_host_link_libraries)
     _udoncl_append_target_usage("${_library}" HOST _host_sources
-                                _host_dependencies _host_flags)
+                                _host_dependencies _host_flags
+                                _host_link_libraries)
+    if(_host_link_libraries)
+      message(FATAL_ERROR
+        "UDONCL_HOST_LINK_LIBRARIES of '${_library}' are linked only by "
+        "udoncl_add_unity_library")
+    endif()
     list(APPEND _host_flags
          "-DUDONCL_AOT_RUNTIME_VALIDATION=${_runtime_validation}")
     list(REMOVE_DUPLICATES _host_sources)
@@ -580,8 +619,10 @@ function(udoncl_add_artifact target)
     set(_device_sources)
     set(_device_dependencies)
     set(_device_flags)
+    set(_device_link_libraries)
     _udoncl_append_target_usage("${_library}" DEVICE _device_sources
-                                _device_dependencies _device_flags)
+                                _device_dependencies _device_flags
+                                _device_link_libraries)
     list(REMOVE_DUPLICATES _device_sources)
     list(REMOVE_DUPLICATES _device_dependencies)
     if(_device_seen_sources)
@@ -686,6 +727,7 @@ function(udoncl_add_unity_library target)
 
   set(_host_modules)
   set(_host_seen_sources)
+  set(_host_link_libraries)
   set(_host_mlir)
   set(_runtime_module)
   set(_static_tensor_directory)
@@ -718,7 +760,8 @@ function(udoncl_add_unity_library target)
     set(_sources)
     set(_dependencies)
     set(_flags)
-    _udoncl_append_target_usage("${_library}" HOST _sources _dependencies _flags)
+    _udoncl_append_target_usage("${_library}" HOST _sources _dependencies _flags
+                                _host_link_libraries)
     list(APPEND _flags
          "-DUDONCL_AOT_RUNTIME_VALIDATION=${_runtime_validation}")
     list(REMOVE_DUPLICATES _sources)
@@ -753,6 +796,20 @@ function(udoncl_add_unity_library target)
   if(_host_modules)
     _udoncl_link_module_set("${target}" HOST "${_host_modules}" _host_module)
   endif()
+  # udonclc links the Host link libraries into the C Host
+  # (--host-link-library), for the Host buffer plan too.
+  list(REMOVE_DUPLICATES _host_link_libraries)
+  if(_host_link_libraries AND NOT _host_module)
+    message(FATAL_ERROR
+      "UdonCL Unity library '${target}' has Host link libraries "
+      "(UDONCL_HOST_LINK_LIBRARIES) but no Host C sources")
+  endif()
+  set(_host_link_arguments)
+  foreach(_link_library IN LISTS _host_link_libraries)
+    list(APPEND _host_link_arguments --host-link-library "${_link_library}")
+  endforeach()
+  string(REPLACE ";" "$<SEMICOLON>" _host_link_list
+         "${_host_link_libraries}")
 
   set(_device_module)
   if(ARG_DEVICE_LIBRARIES)
@@ -762,8 +819,9 @@ function(udoncl_add_unity_library target)
       set(_sources)
       set(_dependencies)
       set(_flags)
+      set(_link_libraries)
       _udoncl_append_target_usage("${_library}" DEVICE _sources _dependencies
-                                  _flags)
+                                  _flags _link_libraries)
       list(REMOVE_DUPLICATES _sources)
       list(REMOVE_DUPLICATES _dependencies)
       if(_device_seen_sources)
@@ -815,9 +873,10 @@ function(udoncl_add_unity_library target)
                 "${_host_plan_module}"
                 --base-mutable-handle-capacity "${_base_handle_capacity}"
                 --capacity-header "${_capacity_header}"
-                ${_plan_device_argument}
+                ${_plan_device_argument} ${_host_link_arguments}
                 -o "${_host_buffer_plan}"
         DEPENDS "${UDONCLC_EXECUTABLE}" "${_host_plan_module}" ${_device_module}
+                ${_host_link_libraries}
         COMMENT "Planning final Host cl_mem capacity for ${target}"
         VERBATIM)
       list(APPEND _runtime_dependencies "${_capacity_header}")
@@ -877,6 +936,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_HOST_MODULE=${_host_module}"
             "-DUDONCL_HOST_RUNTIME_MODULE=${_runtime_module}"
             "-DUDONCL_HOST_MLIR=${_host_mlir}"
+            "-DUDONCL_HOST_LINK_LIBRARIES=${_host_link_list}"
             "-DUDONCL_HOST_BUFFER_PLAN=${_host_buffer_plan}"
             "-DUDONCL_STATIC_TENSOR_DIRECTORY=${_static_tensor_directory}"
             "-DUDONCL_DEVICE_MODULE=${_device_module}"
@@ -891,7 +951,7 @@ function(udoncl_add_unity_library target)
             -P "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
     DEPENDS "${UDONCLC_EXECUTABLE}" ${_host_module}
-            ${_runtime_module}
+            ${_runtime_module} ${_host_link_libraries}
             ${_host_mlir} ${_host_buffer_plan} ${_static_tensor_directory}
             ${_device_module}
     BYPRODUCTS "${_artifact_directory}/manifest.json"

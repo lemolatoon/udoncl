@@ -24,7 +24,12 @@ operation.
   configuration and overrides live in `libraries/udonlibc`.
 - The library is compiled once at build time to MLIR bytecode and passed to
   udonclc with `--host-link-library <file>`. `udoncl_add_unity_library` adds
-  the flag when a target links `UdonLibC::libc`.
+  the flag when a target links `UdonLibC::libc`: a Host library target names
+  its link libraries (absolute `.mlir`/`.mlirbc` paths) in the target
+  property `UDONCL_HOST_LINK_LIBRARIES`, collected transitively through
+  `UDONCL_HOST_LIBRARIES` like the Host sources. A target may provide only
+  link libraries. The files are build dependencies of the Unity library and
+  of its Host buffer plan; `udoncl_add_artifact` rejects them.
 
 ## Linking at the MLIR level
 
