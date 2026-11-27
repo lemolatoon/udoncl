@@ -135,6 +135,7 @@ def validate(package: Path) -> dict:
         "Editor/Udoncl.Editor.asmdef",
         "Editor/Examples/onnx-mnist.zip.bytes",
         "Editor/Examples/saxpy.zip.bytes",
+        "Editor/Examples/water-md.zip.bytes",
     ):
         require((package / relative).is_file(), f"required file is missing: {relative}")
     samples = {sample.get("path") for sample in manifest.get("samples", [])}

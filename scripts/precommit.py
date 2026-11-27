@@ -874,6 +874,20 @@ def run_unity_mcp_gate(
     if prepare_standard_fixtures:
         unity_library = prepare_cmake_unity_library(build)
         assembly = prepare_fixtures(root, build, output)
+        # The Water MD Package Sample imports the bundled examples/water-md
+        # artifact, which water-md-example-unity-library builds.
+        run(
+            [
+                "ctest",
+                "--test-dir",
+                build,
+                "--output-on-failure",
+                "-R",
+                "^water-md-example-unity-library$",
+                "-j",
+                "1",
+            ]
+        )
         run(
             [
             sys.executable,
@@ -883,6 +897,8 @@ def run_unity_mcp_gate(
             / "tests/cmake-package/saxpy-consumer/udoncl/saxpy-unity-library/artifact",
             "--mnist",
             build / "tests/cmake-package/onnx-mnist-consumer/udoncl/onnx-mnist/artifact",
+            "--water-md",
+            build / "tests/water-md-example/unity/udoncl/water-md-unity-library/artifact",
             "--check",
             ],
             cwd=root,
