@@ -3,6 +3,7 @@ UdonLibC package (UdonLibC::libc) and check what udonclc linked."""
 
 import argparse
 from pathlib import Path
+import json
 import re
 import shutil
 import subprocess
@@ -55,6 +56,13 @@ STDIO_LINKED = ['puts', 'fputs', 'fputc', 'fwrite', 'fgets', 'clearerr',
                 'udonlibc_write', 'udonlibc_read', 'strlen', 'strncpy']
 STDIO_UNUSED = ['fread', 'fgetc', 'putc', 'putchar', 'getc', 'getchar',
                 'fflush', 'feof', 'ferror']
+# malloc, free, calloc and realloc over the arena of UdonLibC::heap, whose
+# sbrk (host/heap.c) is Host C; nano-malloc comes from the link library.
+MALLOC_EXPORTS = ['Allocate', 'Zeroed', 'Grow', 'Sum']
+MALLOC_LINKED = ['malloc', 'free', 'calloc', 'realloc', 'sbrk']
+MALLOC_UNUSED = ['cfree', 'strlen']
+# The default arena (UDONLIBC_HEAP_BYTES) of a Host that does not set it.
+DEFAULT_HEAP_BYTES = 65536
 # The exports of the stdio buffer backend (UdonLibC::stdio_buffer).
 STDIO_BUFFER_EXPORTS = ['UdonlibcStdioDrain', 'UdonlibcStdioPending',
                         'UdonlibcStdioFeed']
@@ -86,6 +94,23 @@ def check_linked(artifact, linked, unused):
         assert name not in functions, (name, sorted(functions))
 
 
+def raw_heap_bytes(artifact):
+    report = json.loads((artifact / 'storage-report.json').read_text(
+        encoding='utf-8'))
+    return report['raw_heap_bytes']
+
+
+def check_no_arena(artifact):
+    # A Host that links UdonLibC::libc but not UdonLibC::heap has neither
+    # sbrk nor the arena of heap.c in its raw heap.
+    check_linked(artifact, [], ['malloc', 'free', 'sbrk'])
+    recovered = (artifact / 'frontend.recovered.mlir').read_text(
+        encoding='utf-8')
+    assert f'!llvm.array<{DEFAULT_HEAP_BYTES} x i8>' not in recovered, 'arena'
+    assert raw_heap_bytes(artifact) < DEFAULT_HEAP_BYTES, raw_heap_bytes(
+        artifact)
+
+
 def check_artifact(artifact):
     uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
     check_exports(uasm, EXPORTS)
@@ -97,6 +122,7 @@ def check_artifact(artifact):
             in uasm), uasm
     # Only the library functions the Host calls are linked and raised.
     check_linked(artifact, LINKED, UNUSED)
+    check_no_arena(artifact)
 
 
 def main():
@@ -144,6 +170,32 @@ def main():
         run([args.cmake, '--build', consumer, '--target', unity], check=True)
         check_artifact(consumer / 'udoncl' / unity / 'artifact')
 
+    # malloc over arenas of 4096 bytes (UDONLIBC_HEAP_BYTES) and of the
+    # default size.
+    heap_bytes = {}
+    for unity, size in [('malloc_unity', 4096),
+                        ('malloc_default_unity', DEFAULT_HEAP_BYTES)]:
+        run([args.cmake, '--build', consumer, '--target', unity], check=True)
+        artifact = consumer / 'udoncl' / unity / 'artifact'
+        check_exports((artifact / 'host.uasm').read_text(encoding='utf-8'),
+                      MALLOC_EXPORTS)
+        check_linked(artifact, MALLOC_LINKED, MALLOC_UNUSED)
+        recovered = (artifact / 'frontend.recovered.mlir').read_text(
+            encoding='utf-8')
+        assert f'!llvm.array<{size} x i8>' in recovered, ('arena', size)
+        heap_bytes[size] = raw_heap_bytes(artifact)
+        assert heap_bytes[size] >= size, (size, heap_bytes[size])
+    # The arena is the only raw heap that depends on UDONLIBC_HEAP_BYTES.
+    assert (heap_bytes[DEFAULT_HEAP_BYTES] - heap_bytes[4096] ==
+            DEFAULT_HEAP_BYTES - 4096), heap_bytes
+    # malloc without UdonLibC::heap or an sbrk of the Host does not link.
+    missing = run([args.cmake, '--build', consumer, '--target',
+                   'malloc_missing_unity'], text=True, capture_output=True)
+    assert missing.returncode != 0, missing.stdout
+    assert ('Unity library helper requires a definition: sbrk'
+            in missing.stdout + missing.stderr), (missing.stdout,
+                                                  missing.stderr)
+
     # <stdio.h> with the Host's own hooks.
     run([args.cmake, '--build', consumer, '--target', 'stdio_hook_unity'],
         check=True)
@@ -151,6 +203,7 @@ def main():
     check_exports((artifact / 'host.uasm').read_text(encoding='utf-8'),
                   STDIO_EXPORTS)
     check_linked(artifact, STDIO_LINKED, STDIO_UNUSED)
+    check_no_arena(artifact)
 
     # <stdio.h> with the stdio buffer backend: its exports join the Host's,
     # and the Host's definition sets the capacity of its buffers to 1024.

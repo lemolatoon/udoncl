@@ -57,6 +57,11 @@ long long strtoll(const char *__restrict, char **__restrict, int)
     UDONLIBC_RENAME(strtoll);
 unsigned long long strtoull(const char *__restrict, char **__restrict, int)
     UDONLIBC_RENAME(strtoull);
+void *malloc(size_t) UDONLIBC_RENAME(malloc);
+void free(void *) UDONLIBC_RENAME(free);
+void cfree(void *) UDONLIBC_RENAME(cfree);
+void *calloc(size_t, size_t) UDONLIBC_RENAME(calloc);
+void *realloc(void *, size_t) UDONLIBC_RENAME(realloc);
 int rand(void) UDONLIBC_RENAME(rand);
 void srand(unsigned) UDONLIBC_RENAME(srand);
 int rand_r(unsigned *) UDONLIBC_RENAME(rand_r);
@@ -86,6 +91,9 @@ void srandom(unsigned) UDONLIBC_RENAME(srandom);
 #pragma redefine_extname feof udonlibc_feof
 #pragma redefine_extname ferror udonlibc_ferror
 #pragma redefine_extname clearerr udonlibc_clearerr
+
+// <unistd.h>: the arena of malloc (heap.c).
+void *sbrk(ptrdiff_t) UDONLIBC_RENAME(sbrk);
 
 // <string.h>
 void *memchr(const void *, int, size_t) UDONLIBC_RENAME(memchr);

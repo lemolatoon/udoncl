@@ -10,6 +10,7 @@ int udonlibc_ctype_tests(udonlibc_test_failure *failure);
 int udonlibc_stdlib_tests(udonlibc_test_failure *failure);
 int udonlibc_math_tests(udonlibc_test_failure *failure);
 int udonlibc_stdio_tests(udonlibc_test_failure *failure);
+int udonlibc_malloc_tests(udonlibc_test_failure *failure);
 int udonlibc_stdio_buffer_tests(udonlibc_test_failure *failure);
 
 static void report(const char *file, int line, const char *expression) {
@@ -27,7 +28,7 @@ static const struct {
 #else
     {"string", udonlibc_string_tests}, {"ctype", udonlibc_ctype_tests},
     {"stdlib", udonlibc_stdlib_tests}, {"math", udonlibc_math_tests},
-    {"stdio", udonlibc_stdio_tests},
+    {"stdio", udonlibc_stdio_tests},   {"malloc", udonlibc_malloc_tests},
 #endif
 };
 

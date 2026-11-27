@@ -17,7 +17,9 @@ import sys
 
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
-MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio']
+MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio', 'malloc']
+# The arena of malloc in the native tests (UDONLIBC_HEAP_BYTES).
+HEAP_BYTES = 4096
 
 
 def run(command):
@@ -39,6 +41,9 @@ def main():
                         help='Picolibc include directory relative to '
                              'third_party/picolibc')
     parser.add_argument('--definition', action='append', default=[])
+    parser.add_argument('--heap-source', action='append', default=[],
+                        help='Host source of the malloc arena relative to '
+                             'libraries/udonlibc')
     parser.add_argument('--stdio-buffer-source', action='append', default=[],
                         help='stdio buffer backend source relative to '
                              'libraries/udonlibc')
@@ -71,10 +76,17 @@ def main():
         objects.append(output / f'{len(objects)}-{Path(source).stem}{extension}')
         run([args.clang, *library_flags, '-c',
              root / 'libraries/udonlibc' / source, '-o', objects[-1]])
+    # The arena of malloc is Host C that every consumer compiles with its
+    # own UDONLIBC_HEAP_BYTES; the tests use a small one.
+    heap_flags = [*library_flags, f'-DUDONLIBC_HEAP_BYTES={HEAP_BYTES}']
+    for source in args.heap_source:
+        objects.append(output / f'heap-{Path(source).stem}{extension}')
+        run([args.clang, *heap_flags, '-c',
+             root / 'libraries/udonlibc' / source, '-o', objects[-1]])
     tests = []
     for module in MODULES:
         tests.append(output / f'udonlibc_{module}{extension}')
-        run([args.clang, *library_flags, '-c',
+        run([args.clang, *heap_flags, '-c',
              root / f'tests/runtime/udonlibc_{module}.c', '-o', tests[-1]])
     main_object = output / f'udonlibc_main{extension}'
     run([args.clang, *runtime, '-std=c11', '-c',

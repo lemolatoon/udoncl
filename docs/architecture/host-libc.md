@@ -39,8 +39,9 @@ operation.
 ## UdonLibC package
 
 - `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
-  the Picolibc sources, UdonLibC's own C sources (`src/math`, `src/stdio`),
-  the MLIR
+  the Picolibc sources, UdonLibC's own C sources (`src/math`, `src/stdio`,
+  `src/malloc`), the Host C sources that consumers compile (`host/heap.c`,
+  `backends/stdio_buffer.c`), the MLIR
   modules of Udon extern stubs (`src/math/mathf.mlir`), the public include
   directories
   (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
@@ -148,8 +149,59 @@ operation.
   - `rand_r`: `udiv i64` by 127773.
 
   `stdlib.h` also declares functions UdonLibC does not provide yet, such as
-  `strtod`, `atof` and `malloc`; calling them fails at link time ("requires
-  a definition").
+  `strtod`, `atof`, `aligned_alloc` and `reallocarray`; calling them fails
+  at link time ("requires a definition").
+
+- `stdlib.h` memory: `malloc`, `free`, `calloc` and `realloc` are
+  Picolibc's nano-malloc (`libc/stdlib/{malloc,free,calloc,realloc}.c`) in
+  `udonlibc.mlirbc`. They take memory from `sbrk`, which a Host library
+  provides: the bundled arena `UdonLibC::heap` or the Host's own `sbrk`.
+  A Host that calls `malloc` without one fails to compile with "Unity
+  library helper requires a definition: sbrk".
+  - `UdonLibC::heap` (`libraries/udonlibc/host/heap.c`) defines `sbrk` over
+    a static array of `UDONLIBC_HEAP_BYTES` bytes (default 65536), aligned
+    to `max_align_t`. The link library is built once, but each Host sizes
+    its arena, so like `UdonLibC::stdio_buffer` it is Host C installed as
+    source (`share/udonlibc/host`) that links `UdonLibC::libc` and joins
+    the unit of the linking Host library, whose definitions apply to it:
+
+    ```cmake
+    target_link_libraries(app INTERFACE UdonLibC::heap)
+    target_compile_definitions(app INTERFACE UDONLIBC_HEAP_BYTES=16384)
+    ```
+
+    As a separate `HOST_LIBRARIES` entry it is its own unit and gets the
+    default size.
+  - `sbrk` only grows the arena. When it cannot hold the increment, `sbrk`
+    sets `errno` to `ENOMEM` and returns `(void *)-1`, and `malloc`,
+    `calloc` and `realloc` return `NULL` with `errno == ENOMEM`; `realloc`
+    keeps the block. `calloc` also fails with `ENOMEM` when `n * size`
+    overflows. Freed blocks are kept in an address-ordered free list and
+    merged with their neighbors; there are no small-block buckets
+    (`__MALLOC_SMALL_BUCKET` is off). nano-malloc zeroes every block it
+    returns. `malloc(0)` returns a minimal block, `realloc(NULL, n)` is
+    `malloc(n)` and `realloc(p, 0)` frees `p` and returns `NULL`. A double
+    free is ignored and sets `errno` to `ENOMEM`. The lock is a no-op
+    (`__SINGLE_THREAD`).
+  - The arena is part of the raw heap only of a Host that links
+    `UdonLibC::heap`: a Host that links only `UdonLibC::libc` has no `sbrk`
+    and no arena, whether or not it calls other library functions. The
+    arena is not part of `UdonLibC::libc` because udonclc keeps an
+    unreferenced Host global in the raw heap: the `sbrk` of a Host that
+    never calls `malloc` is removed, but its arena would stay.
+  - `src/malloc/{malloc,free,calloc,realloc}.c` include the vendored
+    sources unmodified after `src/malloc/alias.h`, which works around two
+    Host compiler limits. Picolibc defines `free` as an LLVM alias of
+    `__malloc_free` (`__strong_reference`), and `LinkHostLibraries` does not
+    link aliases, so `__strong_reference` is undefined after
+    `<sys/cdefs.h>` and `local-malloc.h` names `free` and `malloc`
+    directly. `_is_free` returns `bool` from `size & 1`, which Clang folds
+    into `trunc i32 to i1`, and the Udon scalar lowering truncates only i64
+    to i32 and i32 to i8 or i16 ("unsupported integer truncation"), so
+    `bool` is `int` in these sources.
+  - Not provided: `memalign`, `aligned_alloc`, `posix_memalign`,
+    `malloc_usable_size`, `reallocarray`, `mallinfo` and the other
+    `malloc.h` extensions.
 
 - `math.h`: UdonLibC's own header, not Picolibc's, which is built around
   `double`. It declares only `float` functions, `float_t`, `HUGE_VALF`,
@@ -332,8 +384,8 @@ Clang emits for libc names are normalized to the C calling convention.
    backend that U# drains and fills (`UdonLibC::stdio_buffer`) and a
    `Debug.Log` backend (not yet: it needs `System.String` construction); a
    user may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
-   nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB).
-   Exhaustion returns `NULL` with `errno = ENOMEM`.
+   nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB,
+   `UdonLibC::heap`). Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler, then the `printf` family.
 3. Indirect calls lowered to a switch over function ids, then `qsort`,
    `bsearch` and Picolibc `FILE` streams.
@@ -371,7 +423,13 @@ library functions.
   output of each stream, can accept fewer bytes or fail, and read a
   scripted input. The stdio buffer backend defines the hooks too, so its
   test (with `UDONLIBC_STDIO_BUFFER_BYTES=8`) is a second executable,
-  `udonlibc-native-stdio-buffer`, that links the backend instead.
+  `udonlibc-native-stdio-buffer`, that links the backend instead. The
+  malloc test runs nano-malloc over `host/heap.c` with
+  `UDONLIBC_HEAP_BYTES=4096`: block reuse, `calloc` zeroing and overflow,
+  `realloc` growing, shrinking, `NULL` and 0, and exhaustion of the arena
+  with `ENOMEM`, then merging of the freed blocks. Its checks depend only
+  on the arena size, because the native chunk header and alignment differ
+  from the SPIR Host.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
@@ -383,4 +441,10 @@ library functions.
   udonlibc_write". A Host that links `UdonLibC::stdio_buffer` with a
   capacity of 1024 has the backend's exports next to its own and calls the
   `SystemInt32Array` externs; one that also defines the hooks fails to
-  link.
+  link. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
+  links `UdonLibC::heap` links them and `sbrk` and has an arena of
+  `UDONLIBC_HEAP_BYTES` (4096) bytes; the same Host with the default arena
+  has exactly 65536 - 4096 bytes more raw heap. Without `UdonLibC::heap`
+  it fails with "requires a definition: sbrk". The Hosts that link only
+  `UdonLibC::libc` have neither `malloc`, `free` nor `sbrk`, and no arena
+  in their raw heap.

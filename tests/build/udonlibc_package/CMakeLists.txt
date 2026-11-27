@@ -60,3 +60,23 @@ udoncl_add_host_library(stdio_both_host
                         "${CMAKE_CURRENT_SOURCE_DIR}/stdio_hook.c")
 target_link_libraries(stdio_both_host INTERFACE UdonLibC::stdio_buffer)
 udoncl_add_unity_library(stdio_both_unity HOST_LIBRARIES stdio_both_host)
+
+# malloc over the arena of UdonLibC::heap: the Host's UDONLIBC_HEAP_BYTES sets
+# its size (default 65536 bytes), so the same Host with the default arena
+# has exactly 65536 - 4096 bytes more raw heap. A Host that links only
+# UdonLibC::libc has no arena, and one that calls malloc without an sbrk
+# does not link.
+udoncl_add_host_library(malloc_host "${CMAKE_CURRENT_SOURCE_DIR}/malloc_host.c")
+target_link_libraries(malloc_host INTERFACE UdonLibC::heap)
+target_compile_definitions(malloc_host INTERFACE UDONLIBC_HEAP_BYTES=4096)
+udoncl_add_unity_library(malloc_unity HOST_LIBRARIES malloc_host)
+udoncl_add_host_library(malloc_default_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/malloc_host.c")
+target_link_libraries(malloc_default_host INTERFACE UdonLibC::heap)
+udoncl_add_unity_library(malloc_default_unity
+                         HOST_LIBRARIES malloc_default_host)
+udoncl_add_host_library(malloc_missing_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/malloc_host.c")
+target_link_libraries(malloc_missing_host INTERFACE UdonLibC::libc)
+udoncl_add_unity_library(malloc_missing_unity
+                         HOST_LIBRARIES malloc_missing_host)

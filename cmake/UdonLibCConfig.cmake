@@ -17,6 +17,15 @@ find_dependency(UdonCL 0.1 CONFIG)
 # (UDONCL_HOST_LIBRARIES app_sources UdonLibC::libc).
 # udonclc links only the library functions the Host uses.
 #
+# malloc, free, calloc and realloc are Picolibc's nano-malloc in the link
+# library. They take memory from sbrk, which UdonLibC::heap defines over a
+# static arena of UDONLIBC_HEAP_BYTES bytes (default 65536). It links
+# UdonLibC::libc, and its Host C source joins the unit of the linking Host
+# library, whose definitions set the size:
+#
+#   target_link_libraries(app INTERFACE UdonLibC::heap)
+#   target_compile_definitions(app INTERFACE UDONLIBC_HEAP_BYTES=16384)
+#
 # UdonLibC::stdio_buffer is the stdio buffer backend: Host C sources that
 # define the stdio hooks udonlibc_write and udonlibc_read over ring buffers
 # and export udonlibc_stdio_drain, udonlibc_stdio_pending and
@@ -58,7 +67,7 @@ if(NOT EXISTS "${UDONLIBC_LINK_LIBRARY}")
     "UdonLibC link library does not exist: ${UDONLIBC_LINK_LIBRARY}. Build "
     "the udonlibc target of UdonCL or set UDONLIBC_LINK_LIBRARY.")
 endif()
-# UDONLIBC_COMPILE_DEFINITIONS, UDONLIBC_EXTERN_STUBS,
+# UDONLIBC_COMPILE_DEFINITIONS, UDONLIBC_EXTERN_STUBS, UDONLIBC_HEAP_SOURCES,
 # UDONLIBC_STDIO_BUFFER_SOURCES
 include("${_UDONLIBC_SOURCES_FILE}")
 # The Udon extern stub libraries (udonlibc-mathf.mlirbc, ...) are built and
@@ -86,6 +95,21 @@ if(NOT TARGET udonlibc_libc)
 endif()
 if(NOT TARGET UdonLibC::libc)
   add_library(UdonLibC::libc ALIAS udonlibc_libc)
+endif()
+
+# The arena of malloc is compiled as Host sources of its consumers. It is
+# not part of UdonLibC::libc: udonclc keeps an unreferenced Host global in
+# the raw heap, so the arena would cost every Host that never calls malloc.
+if(NOT TARGET udonlibc_heap)
+  set(_UDONLIBC_HEAP_SOURCES)
+  foreach(_source IN LISTS UDONLIBC_HEAP_SOURCES)
+    list(APPEND _UDONLIBC_HEAP_SOURCES "${_UDONLIBC_SOURCE_ROOT}/${_source}")
+  endforeach()
+  udoncl_add_host_library(udonlibc_heap ${_UDONLIBC_HEAP_SOURCES})
+  target_link_libraries(udonlibc_heap INTERFACE UdonLibC::libc)
+endif()
+if(NOT TARGET UdonLibC::heap)
+  add_library(UdonLibC::heap ALIAS udonlibc_heap)
 endif()
 
 # The stdio buffer backend is compiled as Host sources of its consumers.
