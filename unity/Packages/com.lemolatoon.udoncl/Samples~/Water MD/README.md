@@ -7,7 +7,7 @@ example
 the mW model of Molinero and Moore, simulated on the GPU in a closed
 56 × 112 × 56 Å box. A Langevin bath pulls every molecule toward the target
 temperature of its cell of an 8 × 8 × 8 grid. Cells near a hand get a hot
-target and melt; the rest stay at 250 K, which holds the ice.
+target and melt; the rest stay at 230 K, which holds the ice.
 
 | File | Contents |
 | --- | --- |
@@ -31,12 +31,16 @@ target and melt; the rest stay at 250 K, which holds the ice.
   positions are ignored. The shader reads molecule `v / 4` of vertex `v`
   from `GetParticlesTexture()` (texel `2 i` holds x, y, z) and draws a disc
   there. It colours the disc by the molecule's tetrahedral order `q` from
-  `GetOrderTexture()` (texel `i`): white for ice, blue for liquid. U# reads no
-  positions.
+  `GetOrderTexture()` (texel `i`): white from `q` = 0.85, blue up to 0.7,
+  around the 0.8 that counts as liquid. U# reads no positions. Even intact
+  ice shows some blue discs: surface molecules have fewer than four
+  tetrahedral neighbors, and a free block of this size has a premelted
+  surface film; in a long native run about 7 % of a resting block's
+  molecules count as liquid at 230 K.
 - **Heating.** The owner of the behaviour maps the hands of every player
   (`GetBonePosition` of both hands) and every **Heater** transform into the
   grid. Every cell within **Heat Radius** of one gets **Heat Temperature**
-  (450 K by default); the others get **Base Temperature** (250 K). The grid
+  (450 K by default); the others get **Base Temperature** (230 K). The grid
   is in 0.1 K units, the unit of `set_temperature_grid`. When the grid
   changes, the owner syncs it, and every player uploads it with
   `StartSetTemperatureGrid`, only on a change, and retries while the binding

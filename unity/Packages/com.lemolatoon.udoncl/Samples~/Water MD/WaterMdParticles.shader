@@ -21,8 +21,8 @@ Shader "UdonCL/Samples/Water MD Particles"
         _OrderValid ("Order measured (0 or 1)", Float) = 0
         _AngstromScale ("Metres per angstrom", Float) = 0.02
         _Radius ("Molecule radius (angstrom)", Float) = 1.3
-        _IceColor ("Ice (q >= 0.9)", Color) = (0.85, 0.95, 1.0, 1)
-        _LiquidColor ("Liquid (q <= 0.5)", Color) = (0.05, 0.3, 0.9, 1)
+        _IceColor ("Ice (q >= 0.85)", Color) = (0.85, 0.95, 1.0, 1)
+        _LiquidColor ("Liquid (q <= 0.7)", Color) = (0.05, 0.3, 0.9, 1)
         _UnmeasuredColor ("Before the first measurement", Color) = (0.6, 0.8, 0.95, 1)
     }
     SubShader
@@ -90,7 +90,9 @@ Shader "UdonCL/Samples/Water MD Particles"
                 output.position = mul(UNITY_MATRIX_P, float4(view, 1.0));
                 output.corner = offset;
                 float q = Texel(_Order, (uint)_OrderWidth, molecule).x;
-                float ice = saturate((q - 0.5) / 0.4);
+                // q below 0.8 counts as liquid (water_md.h); the colour
+                // turns from blue to white across it.
+                float ice = smoothstep(0.7, 0.85, q);
                 float3 measured = lerp(_LiquidColor.rgb, _IceColor.rgb, ice);
                 output.color = _OrderValid > 0.5 ? measured : _UnmeasuredColor.rgb;
                 return output;
