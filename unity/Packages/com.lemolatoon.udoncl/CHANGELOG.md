@@ -44,6 +44,9 @@ All notable changes to this package are recorded here.
   the constants `<Name>ElementCount`, `<Name>TextureWidth` and
   `<Name>TextureHeight`. `EnsureDeviceBuffersCreated()` is public in a
   binding with public buffers.
+- An editor-only Inspector in every generated `binding.cs`: a Host summary,
+  a table of the public Device buffers with their textures, and a **Select
+  Host program** button, without the binding's serialized arrays.
 
 ### Changed
 

@@ -93,6 +93,17 @@ GameObject `Host`, so selecting the binding root does not draw the inspector
 of the Host's large program source. The wrapper's serialized `program` field
 is wired to that Host behaviour automatically.
 
+`binding.cs` also carries an editor-only Inspector of the binding, in an
+`#if !COMPILER_UDONSHARP && UNITY_EDITOR` block as in UdonSharp's
+CustomInspector sample, so neither UdonSharp nor a player build compiles it.
+It shows a compact Host summary (the Host behaviour and program source, the
+number of synchronous and asynchronous exports and of Device buffers, and the
+compressed program size), a table of the public Device buffers (name, element
+type, element count, access, texel format and a field that pings the
+buffer's `RenderTexture`), and a **Select Host program** button that selects
+the `Host` child. It does not draw the binding's serialized arrays, which
+hold every static tensor and Device buffer.
+
 The Host program asset, `Programs/host_program.asset`, is an
 `UdonclHostProgramAsset`, a subclass of the SDK `UdonAssemblyProgramAsset`.
 A Host program has hundreds of thousands of instructions, so its Inspector

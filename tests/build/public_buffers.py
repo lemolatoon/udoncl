@@ -125,6 +125,43 @@ def main():
             '                return null;\n'
             f'            return deviceBuffers[{index}];\n'
             '        }\n') in binding, (name, binding)
+    # An editor-only Inspector follows the binding class: UdonSharp and
+    # player builds skip it. It tabulates the public buffers from constants,
+    # summarizes the Host and selects it, and never draws the binding's
+    # serialized arrays.
+    class_end = binding.index('\n    }\n\n#if !COMPILER_UDONSHARP && UNITY_EDITOR\n')
+    inspector = binding[class_end:]
+    assert inspector.endswith('\n#endif\n}\n'), inspector
+    assert inspector.count('#if ') == 1 and inspector.count('#endif') == 1
+    for fragment in [
+        '    [UnityEditor.CustomEditor(typeof(UdonclPublicBuffersBinding))]\n'
+        '    internal sealed class UdonclPublicBuffersBindingEditor : '
+        'UnityEditor.Editor\n',
+        'if (UdonSharpEditor.UdonSharpGUI.'
+        'DrawDefaultUdonSharpBehaviourHeader(target))\n',
+        'private const int SynchronousExports = 2;\n',
+        'private const int AsynchronousExports = 1;\n',
+        'private const int DeviceBuffers = 3;\n',
+        'private static readonly string[] PublicBufferNames = '
+        '{ "x", "y", "result" };\n',
+        'private static readonly string[] PublicBufferElementTypes = '
+        '{ "float32", "float32", "float32" };\n',
+        'private static readonly int[] PublicBufferElementCounts = '
+        '{ 32, 32, 32 };\n',
+        'private static readonly string[] PublicBufferAccess = '
+        '{ "input", "input", "output" };\n',
+        'private static readonly string[] PublicBufferTexelFormats = '
+        '{ "rgba8_unorm", "rgba8_unorm", "rgba8_unorm" };\n',
+        'private static readonly int[] PublicBufferIndices = { 0, 1, 2 };\n',
+        'serializedObject.FindProperty("program")',
+        'serializedObject.FindProperty("deviceBuffers")',
+        'UnityEngine.GUILayout.Button("Select Host program")',
+        'UnityEditor.Selection.activeObject = host.gameObject;',
+    ]:
+        assert fragment in inspector, (fragment, inspector)
+    for drawn in ['DrawDefaultInspector', 'staticTensors', 'PropertyField',
+                  'deviceBufferLogicalBytes']:
+        assert drawn not in inspector, (drawn, inspector)
     recovered = (artifact / 'frontend.recovered.mlir').read_text(
         encoding='utf-8')
     readiness = next(

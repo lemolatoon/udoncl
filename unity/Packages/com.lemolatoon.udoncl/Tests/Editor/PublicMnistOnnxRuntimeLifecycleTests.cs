@@ -228,6 +228,45 @@ namespace Lemolatoon.Udoncl.Editor.Tests
             );
         }
 
+        [Test]
+        public void GeneratedBindingHasItsEditorOnlyInspector()
+        {
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            UdonSharpBehaviour proxy = null;
+            foreach (UdonSharpBehaviour candidate in prefab.GetComponents<UdonSharpBehaviour>())
+                if (candidate.GetType().FullName == GeneratedNamespace + BindingClass)
+                    proxy = candidate;
+            Assert.NotNull(proxy);
+            // binding.cs compiles its Inspector into the Editor's
+            // Assembly-CSharp; UdonSharp skips it.
+            Type inspector = proxy
+                .GetType()
+                .Assembly.GetType(GeneratedNamespace + BindingClass + "Editor");
+            Assert.NotNull(inspector, "binding.cs has no Inspector.");
+            Assert.IsTrue(typeof(UnityEditor.Editor).IsAssignableFrom(inspector));
+            // UdonSharp draws a behaviour through its own override editor,
+            // which creates the behaviour's custom Inspector as its user
+            // editor.
+            UnityEditor.Editor editor = UnityEditor.Editor.CreateEditor(proxy);
+            try
+            {
+                Assert.NotNull(editor);
+                FieldInfo userEditor = editor
+                    .GetType()
+                    .GetField("_userEditor", BindingFlags.NonPublic | BindingFlags.Instance);
+                object drawn = userEditor == null ? editor : userEditor.GetValue(editor);
+                Assert.NotNull(drawn, "UdonSharp created no user editor.");
+                Assert.AreEqual(inspector, drawn.GetType());
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(editor);
+            }
+        }
+
         private static int Constant(Type type, string name)
         {
             FieldInfo field = type.GetField(name, BindingFlags.Public | BindingFlags.Static);

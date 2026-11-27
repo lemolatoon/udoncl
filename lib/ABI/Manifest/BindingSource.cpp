@@ -117,6 +117,168 @@ std::string xmlDocumentationText(StringRef value) {
   return result;
 }
 
+/// `value` as a C# regular string literal, quotes included.
+std::string csharpStringLiteral(StringRef value) {
+  std::string result = "\"";
+  for (unsigned char character : value.bytes()) {
+    if (character == '"' || character == '\\') {
+      result.push_back('\\');
+      result.push_back(character);
+    } else if (character < 0x20 || character == 0x7f) {
+      result += "\\u00";
+      result.push_back(llvm::hexdigit(character >> 4));
+      result.push_back(llvm::hexdigit(character & 15));
+    } else
+      result.push_back(character);
+  }
+  return result + "\"";
+}
+
+/// The editor-only Inspector of a binding class: the Host summary, the
+/// public buffer table and the "Select Host program" button. It reads the
+/// binding's `program` and `deviceBuffers` fields and never draws its
+/// serialized arrays, which hold every static tensor and Device buffer.
+void emitBindingInspector(raw_ostream &output, StringRef className,
+                          size_t synchronousExports, size_t asyncExports,
+                          size_t deviceBuffers,
+                          ArrayRef<PublicBufferBinding> publicBuffers) {
+  auto table = [&](StringRef type, StringRef name, auto element) {
+    output << "        private static readonly " << type << "[] " << name
+           << " = {";
+    for (auto [position, buffer] : llvm::enumerate(publicBuffers))
+      output << (position ? ", " : " ") << element(buffer);
+    output << " };\n";
+  };
+  output << "\n#if !COMPILER_UDONSHARP && UNITY_EDITOR\n"
+            "    /// <summary>\n"
+            "    /// Inspector of <see cref=\""
+         << className
+         << "\"/>: its Host program and public Device\n"
+            "    /// buffers, without the binding's serialized arrays.\n"
+            "    /// </summary>\n"
+            "    [UnityEditor.CustomEditor(typeof("
+         << className
+         << "))]\n"
+            "    internal sealed class "
+         << className
+         << "Editor : UnityEditor.Editor\n"
+            "    {\n"
+            "        private const int SynchronousExports = "
+         << synchronousExports
+         << ";\n"
+            "        private const int AsynchronousExports = "
+         << asyncExports
+         << ";\n"
+            "        private const int DeviceBuffers = "
+         << deviceBuffers << ";\n";
+  table("string", "PublicBufferNames", [](const PublicBufferBinding &buffer) {
+    return csharpStringLiteral(buffer.name);
+  });
+  table("string", "PublicBufferElementTypes",
+        [](const PublicBufferBinding &buffer) {
+          return csharpStringLiteral(buffer.elementType);
+        });
+  table("int", "PublicBufferElementCounts",
+        [](const PublicBufferBinding &buffer) {
+          return std::to_string(buffer.elements);
+        });
+  table("string", "PublicBufferAccess", [](const PublicBufferBinding &buffer) {
+    return csharpStringLiteral(buffer.access);
+  });
+  table("string", "PublicBufferTexelFormats",
+        [](const PublicBufferBinding &buffer) {
+          return csharpStringLiteral(buffer.texelFormat);
+        });
+  table("int", "PublicBufferIndices", [](const PublicBufferBinding &buffer) {
+    return std::to_string(buffer.index);
+  });
+  output << R"cs(
+        public override void OnInspectorGUI()
+        {
+            if (UdonSharpEditor.UdonSharpGUI.DrawDefaultUdonSharpBehaviourHeader(target))
+                return;
+            serializedObject.Update();
+            DrawHost();
+            UnityEditor.EditorGUILayout.Space();
+            DrawPublicBuffers();
+        }
+
+        private void DrawHost()
+        {
+            UnityEditor.EditorGUILayout.LabelField("UdonCL Host", UnityEditor.EditorStyles.boldLabel);
+            UnityEditor.SerializedProperty programProperty = serializedObject.FindProperty("program");
+            VRC.Udon.UdonBehaviour host = programProperty == null ? null : programProperty.objectReferenceValue as VRC.Udon.UdonBehaviour;
+            using (new UnityEditor.EditorGUI.DisabledScope(true))
+            {
+                UnityEditor.EditorGUILayout.ObjectField("Host behaviour", host, typeof(VRC.Udon.UdonBehaviour), true);
+                UnityEditor.EditorGUILayout.ObjectField("Program source", host == null ? null : host.programSource, typeof(VRC.Udon.AbstractUdonProgramSource), false);
+            }
+            UnityEditor.EditorGUILayout.LabelField("Exports", SynchronousExports + " synchronous, " + AsynchronousExports + " asynchronous");
+            UnityEditor.EditorGUILayout.LabelField("Device buffers", DeviceBuffers + " (" + PublicBufferNames.Length + " public)");
+            if (host == null)
+            {
+                UnityEditor.EditorGUILayout.HelpBox("No Host program is bound.", UnityEditor.MessageType.Warning);
+                return;
+            }
+            UnityEditor.EditorGUILayout.LabelField("Serialized program", (host.ProgramSize / 1024).ToString("N0") + " KiB compressed");
+            // The Host's own Inspector shows its program summary.
+            if (UnityEngine.GUILayout.Button("Select Host program"))
+            {
+                UnityEditor.Selection.activeObject = host.gameObject;
+                UnityEditor.EditorGUIUtility.PingObject(host.gameObject);
+            }
+        }
+
+        private void DrawPublicBuffers()
+        {
+            UnityEditor.EditorGUILayout.LabelField("Public Device buffers", UnityEditor.EditorStyles.boldLabel);
+            if (PublicBufferNames.Length == 0)
+            {
+                UnityEditor.EditorGUILayout.LabelField("None.");
+                return;
+            }
+            UnityEditor.EditorGUILayout.HelpBox("Each texture holds word-packed texels, not an image. Its contents are valid only while no command is in flight. Call EnsureDeviceBuffersCreated before reading it, and write it only through the binding: other writes race with the Host.", UnityEditor.MessageType.Info);
+            UnityEditor.SerializedProperty textures = serializedObject.FindProperty("deviceBuffers");
+            using (new UnityEditor.EditorGUILayout.HorizontalScope())
+            {
+                Header("Name");
+                Header("Type");
+                Header("Elements");
+                Header("Access");
+                Header("Texel format");
+                Header("Texture");
+            }
+            for (int row = 0; row < PublicBufferNames.Length; ++row)
+            {
+                int index = PublicBufferIndices[row];
+                UnityEngine.RenderTexture texture = textures != null && index < textures.arraySize ? textures.GetArrayElementAtIndex(index).objectReferenceValue as UnityEngine.RenderTexture : null;
+                using (new UnityEditor.EditorGUILayout.HorizontalScope())
+                {
+                    Cell(PublicBufferNames[row]);
+                    Cell(PublicBufferElementTypes[row]);
+                    Cell(PublicBufferElementCounts[row].ToString("N0"));
+                    Cell(PublicBufferAccess[row]);
+                    Cell(PublicBufferTexelFormats[row]);
+                    // A click pings the texture; the field ignores a change.
+                    UnityEditor.EditorGUILayout.ObjectField(texture, typeof(UnityEngine.RenderTexture), false, UnityEngine.GUILayout.MinWidth(64));
+                }
+            }
+        }
+
+        private static void Header(string text)
+        {
+            UnityEditor.EditorGUILayout.LabelField(text, UnityEditor.EditorStyles.miniBoldLabel, UnityEngine.GUILayout.MinWidth(48));
+        }
+
+        private static void Cell(string text)
+        {
+            UnityEditor.EditorGUILayout.LabelField(text, UnityEngine.GUILayout.MinWidth(48));
+        }
+    }
+#endif
+)cs";
+}
+
 std::string publicIoName(StringRef name, unsigned index) {
   std::string result;
   bool capitalize = true;
@@ -1654,7 +1816,11 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
       output << "            return;\n";
     output << "        }\n";
   }
-  output << "    }\n}\n";
+  output << "    }\n";
+  emitBindingInspector(output, className, exports->size() - asyncExports.size(),
+                       asyncExports.size(), buffers ? buffers->size() : 0,
+                       publicBuffers);
+  output << "}\n";
   output.flush();
   const json::Object *program = manifest.getObject("program");
   auto texelFormat =

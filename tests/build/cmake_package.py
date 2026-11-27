@@ -2274,6 +2274,15 @@ def main():
         binding_source)
     assert 'program.SendCustomEvent("__0_SquarePlusOne")' in binding_source
     assert 'VRCWrapperGenerator' not in binding_source
+    # A binding without Device buffers still has its editor-only Inspector,
+    # with an empty buffer table.
+    assert ('#if !COMPILER_UDONSHARP && UNITY_EDITOR\n'
+            '    /// <summary>\n'
+            '    /// Inspector of <see cref="UdonclHelloKernelBinding"/>') in (
+        binding_source)
+    assert 'private static readonly string[] PublicBufferNames = { };' in (
+        binding_source)
+    assert 'private const int DeviceBuffers = 0;' in binding_source
     assembly = (unity_artifact / 'host.uasm').read_text(encoding='utf-8')
     assert_host_storage_finalization(unity_artifact)
     assert '.export __0_SquarePlusOne' in assembly
