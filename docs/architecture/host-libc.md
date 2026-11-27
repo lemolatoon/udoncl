@@ -39,7 +39,9 @@ operation.
 ## UdonLibC package
 
 - `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
-  the Picolibc sources, the public include directories
+  the Picolibc sources, UdonLibC's own C sources (`src/math`), the MLIR
+  modules of Udon extern stubs (`src/math/mathf.mlir`), the public include
+  directories
   (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
   Picolibc's `libc/include`), the private Picolibc include directories
   (`libc/locale`) and the compile definitions (`__IEEE_LITTLE_ENDIAN`:
@@ -51,23 +53,27 @@ operation.
   only (`_PICOLIBC_CTYPE_SMALL`, no `__MB_CAPABLE`), byte loops over
   word-at-a-time string code (`__PREFER_SIZE_OVER_SPEED`), tinystdio and
   nano-malloc. It documents every option that stays off.
-- `libraries/udonlibc/CMakeLists.txt` builds the link library when UdonCL is
-  built (target `udonlibc`, part of `all`): each source is compiled with the
-  Host flags of `udoncl_add_host_library` plus `-ffreestanding -fno-builtin`
-  (Clang must not turn the loops of `memcpy` and `memset` into calls of
-  themselves), linked with `llvm-link` and imported with `udonclc
-  --emit-host-link-library` into `udonlibc.mlirbc`. Building it once with
-  the compiler keeps the installed consumers free of Picolibc builds; they
-  need only udonclc to link it.
-- The `UdonCLCompiler` install component puts the link library, the headers
+- `libraries/udonlibc/CMakeLists.txt` builds the link libraries when UdonCL
+  is built (target `udonlibc`, part of `all`): each C source is compiled
+  with the Host flags of `udoncl_add_host_library` plus `-ffreestanding
+  -fno-builtin` (Clang must not turn the loops of `memcpy` and `memset` into
+  calls of themselves), linked with `llvm-link` and imported with `udonclc
+  --emit-host-link-library` into `udonlibc.mlirbc`. Each extern stub module
+  is verified and written as bytecode by `udoncl-opt` into
+  `udonlibc-<name>.mlirbc` (`udonlibc-mathf.mlirbc`); the libraries define
+  disjoint symbols. Building them once with the compiler keeps the
+  installed consumers free of Picolibc builds; they need only udonclc to
+  link them.
+- The `UdonCLCompiler` install component puts the link libraries, the headers
   (`share/udonlibc/include`, apart from the UdonCL headers every Host sees),
   `UdonLibCSources.cmake` and `lib/cmake/UdonLibC/UdonLibCConfig.cmake` into
   the prefix, and Picolibc's `COPYING.picolibc` into
   `share/licenses/UdonCL/Picolibc.COPYING`. From a source tree the
   configuration uses `build/udoncl/libraries/udonlibc/udonlibc.mlirbc`;
-  `UDONLIBC_LINK_LIBRARY` overrides the path.
+  `UDONLIBC_LINK_LIBRARY` overrides the path, and the extern stub libraries
+  are taken from the same directory.
 - `UdonLibC::libc` is a Host library without sources that carries the
-  include directories, the compile definitions and the link library
+  include directories, the compile definitions and the link libraries
   (`UDONCL_HOST_LINK_LIBRARIES`). A Host library links it like a CMake
   library:
 
@@ -138,6 +144,41 @@ operation.
   `strtod`, `atof` and `malloc`; calling them fails at link time ("requires
   a definition").
 
+- `math.h`: UdonLibC's own header, not Picolibc's, which is built around
+  `double`. It declares only `float` functions, `float_t`, `HUGE_VALF`,
+  `INFINITY`, `NAN`, the `FP_*` classes, the classification and comparison
+  macros, and (with `_DEFAULT_SOURCE`, `_BSD_SOURCE` or `_XOPEN_SOURCE`)
+  the `M_*` constants as `float` literals, unlike POSIX, so that
+  `x * M_PI` stays `float`. No `double` function is declared, so a call of
+  `sqrt` instead of `sqrtf` fails in Clang rather than in the Udon backend.
+  - `UnityEngineMathf` extern stubs (`udonlibc-mathf.mlirbc`): `sqrtf`,
+    `expf`, `logf`, `log10f`, `powf`, `sinf`, `cosf`, `tanf`, `asinf`,
+    `acosf`, `atanf`, `atan2f`, `floorf`, `ceilf`, `fabsf`, `rintf`
+    (`Mathf.Round`), `exp2f` (`Mathf.Pow(2, x)`) and `log2f`
+    (`Mathf.Log(x, 2)`). Mathf computes in `System.Math` double precision
+    and rounds to `float`. `Mathf.Round` is `(float)Math.Round(x)`, which
+    rounds halfway cases to even: that is `rintf` (round to nearest without
+    a floating-point environment), not `roundf`.
+  - C (`libraries/udonlibc/src/math`, in `udonlibc.mlirbc`): `truncf`;
+    `roundf` (halfway cases away from zero); `copysignf`; `fminf` and
+    `fmaxf` (`Mathf.Min`/`Max` return their second operand when the
+    comparison is false, so `Mathf.Max(1, NaN)` would be NaN); `fmaf`,
+    which is not fused (`a*b` is rounded before `c` is added; Udon has no
+    fused multiply-add); `fmodf`, exact by binary long division with float
+    subtractions; `ldexpf` and `frexpf` with subnormals; and
+    `__fpclassifyf`. Clang folds classifying comparisons of one float
+    (`isnan(x) || isinf(x)`, `__builtin_isnormal`) into `llvm.is.fpclass`,
+    which the Host does not lower, so `fpclassify`, `isnan`, `isinf`,
+    `isfinite` and `isnormal` call `__fpclassifyf`.
+  - The C code avoids float comparisons that Clang turns into unordered
+    predicates (`ult`, `uge`, `ueq`, ...), which the Host does not lower:
+    `fmodf` compares the bits of non-negative floats and `roundf` truncates
+    twice the fraction.
+  - Not provided: `modff` (Clang emits `llvm.modf`, which returns a
+    structure) and `nearbyintf` (`llvm.nearbyint` has no libcall rewrite).
+    No function sets `errno` or raises floating-point exceptions
+    (`math_errhandling` is 0).
+
 ## Linking at the MLIR level
 
 `LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:
@@ -190,7 +231,8 @@ llvm.func @sqrtf(%x: f32) -> f32 {
 }
 ```
 
-Stage 1 uses externs for `float` math (`UnityEngineMathf`), `System.Array.Sort`,
+Stage 1 uses externs for `float` math (`UnityEngineMathf`,
+`libraries/udonlibc/src/math/mathf.mlir`), `System.Array.Sort`,
 `System.String` construction and `UnityEngine.Debug.Log`. `spir_func` calls that
 Clang emits for libc names are normalized to the C calling convention.
 
@@ -220,8 +262,8 @@ library functions.
 - No Udon VM or Host IR interpreter runs general Host C (the ONNX Host
   interpreter of the boundary tests covers only the generated ONNX
   dispatchers), so `udonlibc-native` checks the behavior of the library code
-  natively: the same Picolibc sources, headers and configuration
-  (`UdonLibCSources.cmake`), compiled for the build machine by the pinned
+  natively: the same Picolibc and UdonLibC C sources, headers and
+  configuration (`UdonLibCSources.cmake`), compiled for the build machine by the pinned
   Clang without system headers. `tests/runtime/udonlibc_rename.h` renames
   every library symbol to `udonlibc_<name>` with assembler labels, which
   also hold where Picolibc `#undef`s a name, so the native C library of the
@@ -231,9 +273,13 @@ library functions.
   `<limits.h>` bounds that hold for both widths, while `long long` covers
   the 64-bit code. The `div_t`-returning functions are renamed with
   `#pragma redefine_extname`, because their types exist only after
-  `<stdlib.h>`.
+  `<stdlib.h>`. The C `math.h` functions are compared bit for bit with the
+  native C library, which the test names with assembler labels
+  (`native_truncf` is `truncf`); the extern stubs have no native
+  counterpart.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
-  `target_link_libraries` and as an aggregate), checks its exports and that
-  exactly the called library functions were linked, and that a Host library
-  without `UdonLibC::libc` does not find `<string.h>`.
+  `target_link_libraries` and as an aggregate), checks its exports, that
+  exactly the called library functions were linked, that the `math.h` stubs
+  call the expected `UnityEngineMathf` externs, and that a Host library
+  without `UdonLibC::libc` does not find the UdonLibC headers.

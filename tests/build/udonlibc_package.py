@@ -21,13 +21,30 @@ LINKED = [
     'islower', 'isprint', 'ispunct', 'isspace', 'isupper', 'isxdigit',
     'tolower', 'toupper',
     'div', 'ldiv', 'lldiv',
+    # <math.h>: Udon extern stubs (MATH_EXTERNS) and C implementations.
+    'sqrtf', 'expf', 'logf', 'log10f', 'powf', 'sinf', 'cosf', 'tanf',
+    'asinf', 'acosf', 'atanf', 'atan2f', 'floorf', 'ceilf', 'rintf', 'exp2f',
+    'log2f', 'truncf', 'roundf', 'fminf', 'fmaxf', 'copysignf', 'fmaf',
+    'fmodf', 'ldexpf', 'frexpf', '__fpclassifyf',
+]
+# The UnityEngineMathf externs of the math.h stubs the Host calls. fabsf is
+# expanded natively. Mathf.Round rounds halfway cases to even, so it is rintf;
+# roundf rounds them away from zero in C.
+MATHF = 'UnityEngineMathf.__{}__SystemSingle{}__SystemSingle'
+MATH_EXTERNS = [
+    MATHF.format(name, '') for name in [
+        'Sqrt', 'Exp', 'Log', 'Log10', 'Sin', 'Cos', 'Tan', 'Asin', 'Acos',
+        'Atan', 'Floor', 'Ceil', 'Round']
+] + [
+    MATHF.format(name, '_SystemSingle') for name in ['Pow', 'Atan2', 'Log']
 ]
 UNUSED = [
     'memcpy', 'memset', 'memcmp', 'strncat', 'strrchr', 'strcspn', 'strpbrk',
 ]
 EXPORTS = [
     'Measure', 'Compare', 'Search', 'Tokens', 'Classify', 'Convert',
-    'LibraryClassify', 'LibraryConvert', 'Divide', 'ErrorNumber',
+    'LibraryClassify', 'LibraryConvert', 'Divide', 'ErrorNumber', 'Externs',
+    'Implemented', 'ClassifyFloat', 'Constants',
 ]
 
 
@@ -40,6 +57,9 @@ def check_artifact(artifact):
     for export in EXPORTS:
         assert re.search(rf'^\s*\.export __\d+_{export}$', uasm, re.M), (
             export, uasm)
+    for name in MATH_EXTERNS:
+        assert f'EXTERN, "{name}"' in uasm, (name, uasm)
+    assert 'UnityEngineMathf.__Abs__' not in uasm, uasm
     # ldiv and lldiv divide 64-bit integers.
     assert ('SystemInt64.__op_Division__SystemInt64_SystemInt64__SystemInt64'
             in uasm), uasm

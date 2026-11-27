@@ -46,8 +46,22 @@ if(NOT EXISTS "${UDONLIBC_LINK_LIBRARY}")
     "UdonLibC link library does not exist: ${UDONLIBC_LINK_LIBRARY}. Build "
     "the udonlibc target of UdonCL or set UDONLIBC_LINK_LIBRARY.")
 endif()
-# UDONLIBC_COMPILE_DEFINITIONS
+# UDONLIBC_COMPILE_DEFINITIONS, UDONLIBC_EXTERN_STUBS
 include("${_UDONLIBC_SOURCES_FILE}")
+# The Udon extern stub libraries (udonlibc-mathf.mlirbc, ...) are built and
+# installed next to udonlibc.mlirbc.
+get_filename_component(_UDONLIBC_LINK_DIR "${UDONLIBC_LINK_LIBRARY}" DIRECTORY)
+set(_UDONLIBC_LINK_LIBRARIES "${UDONLIBC_LINK_LIBRARY}")
+foreach(_stubs IN LISTS UDONLIBC_EXTERN_STUBS)
+  get_filename_component(_name "${_stubs}" NAME_WE)
+  set(_library "${_UDONLIBC_LINK_DIR}/udonlibc-${_name}.mlirbc")
+  if(NOT EXISTS "${_library}")
+    message(FATAL_ERROR
+      "UdonLibC link library does not exist: ${_library}. Build the "
+      "udonlibc target of UdonCL.")
+  endif()
+  list(APPEND _UDONLIBC_LINK_LIBRARIES "${_library}")
+endforeach()
 
 if(NOT TARGET udonlibc_libc)
   udoncl_add_host_library(udonlibc_libc)
@@ -55,7 +69,7 @@ if(NOT TARGET udonlibc_libc)
   target_compile_definitions(udonlibc_libc INTERFACE
     ${UDONLIBC_COMPILE_DEFINITIONS})
   set_property(TARGET udonlibc_libc PROPERTY UDONCL_HOST_LINK_LIBRARIES
-               "${UDONLIBC_LINK_LIBRARY}")
+               ${_UDONLIBC_LINK_LIBRARIES})
 endif()
 if(NOT TARGET UdonLibC::libc)
   add_library(UdonLibC::libc ALIAS udonlibc_libc)

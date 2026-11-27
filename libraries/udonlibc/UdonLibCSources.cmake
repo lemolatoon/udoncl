@@ -1,7 +1,8 @@
-# What UdonLibC compiles: the vendored Picolibc sources (third_party/picolibc)
-# and the configuration they are compiled with. libraries/udonlibc builds them
-# into the Host link library; the native UdonLibC tests compile the same
-# sources with the same configuration.
+# What UdonLibC compiles: the vendored Picolibc sources (third_party/picolibc),
+# the UdonLibC C sources, the Udon extern stubs and the configuration they are
+# compiled with. libraries/udonlibc builds them into the Host link libraries;
+# the native UdonLibC tests compile the same C sources with the same
+# configuration.
 
 # Picolibc sources, relative to third_party/picolibc.
 set(UDONLIBC_PICOLIBC_SOURCES
@@ -66,6 +67,22 @@ set(UDONLIBC_PICOLIBC_SOURCES
   libc/string/strspn.c
   libc/string/strstr.c
   libc/string/strtok_r.c)
+
+# UdonLibC's own C sources, relative to libraries/udonlibc: the <math.h>
+# functions that have no UnityEngineMathf extern and __fpclassifyf. They are built into
+# udonlibc.mlirbc with the Picolibc sources.
+set(UDONLIBC_SOURCES
+  src/math/classify.c
+  src/math/exponent.c
+  src/math/fmaf.c
+  src/math/fmodf.c
+  src/math/rounding.c
+  src/math/sign.c)
+
+# Udon extern stubs written in MLIR, relative to libraries/udonlibc. Each is
+# built into its own Host link library, udonlibc-<name>.mlirbc.
+set(UDONLIBC_EXTERN_STUBS
+  src/math/mathf.mlir)
 
 # The public headers: the UdonLibC configuration (picolibc.h) and Picolibc's
 # headers, relative to the repository root. Consumers that link

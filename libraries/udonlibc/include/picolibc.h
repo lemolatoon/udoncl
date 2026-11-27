@@ -25,8 +25,9 @@
  *   -fno-tree-loop-distribute-patterns; UdonLibC is compiled with
  *   -ffreestanding -fno-builtin instead, so memcpy and memset loops are not
  *   turned into calls of themselves.
- * - __IEEE_LIBM and __MATH_ERRNO: revisited with the float subset of
- *   math.h, whose functions are Udon extern stubs.
+ * - __IEEE_LIBM and __MATH_ERRNO: Picolibc's libm is not used. UdonLibC
+ *   has its own float-only math.h (Udon extern stubs and C functions that
+ *   do not set errno).
  */
 #pragma once
 

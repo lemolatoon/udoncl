@@ -1,10 +1,10 @@
-"""Compile the UdonLibC Picolibc sources natively and run behavior tests.
+"""Compile the UdonLibC C sources natively and run behavior tests.
 
 No Udon VM or Host IR interpreter runs general Host C, so the behavior of the
-library code is checked natively: the same vendored sources, headers and
-configuration (picolibc.h, the UdonLibC compile definitions) as the Host
-link library, compiled for the host machine by the pinned Clang without
-system headers. tests/runtime/udonlibc_rename.h renames every library
+library code is checked natively: the same Picolibc and UdonLibC sources,
+headers and configuration (picolibc.h, the UdonLibC compile definitions) as
+the Host link library, compiled for the host machine by the pinned Clang
+without system headers. tests/runtime/udonlibc_rename.h renames every library
 symbol to udonlibc_<name>, so the native C library that the test driver uses
 is not replaced.
 """
@@ -17,7 +17,7 @@ import sys
 
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
-MODULES = ['string', 'ctype', 'stdlib']
+MODULES = ['string', 'ctype', 'stdlib', 'math']
 
 
 def run(command):
@@ -31,6 +31,8 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--source', action='append', default=[],
                         help='Picolibc source relative to third_party/picolibc')
+    parser.add_argument('--udonlibc-source', action='append', default=[],
+                        help='UdonLibC source relative to libraries/udonlibc')
     parser.add_argument('--include', action='append', default=[],
                         help='public include directory relative to the root')
     parser.add_argument('--private-include', action='append', default=[],
@@ -60,6 +62,10 @@ def main():
         run([args.clang, *library_flags,
              *(f'-I{picolibc / include}' for include in args.private_include),
              '-c', picolibc / source, '-o', objects[-1]])
+    for source in args.udonlibc_source:
+        objects.append(output / f'{len(objects)}-{Path(source).stem}{extension}')
+        run([args.clang, *library_flags, '-c',
+             root / 'libraries/udonlibc' / source, '-o', objects[-1]])
     tests = []
     for module in MODULES:
         tests.append(output / f'udonlibc_{module}{extension}')

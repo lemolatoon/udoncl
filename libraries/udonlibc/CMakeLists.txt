@@ -1,6 +1,9 @@
-# Builds UdonLibC into one Host link library (udonlibc.mlirbc): the selected
-# Picolibc sources are compiled with the Host flags of udoncl_add_host_library,
-# linked with llvm-link and imported with udonclc --emit-host-link-library.
+# Builds UdonLibC into Host link libraries. udonlibc.mlirbc: the selected
+# Picolibc sources and the UdonLibC C sources are compiled with the Host flags
+# of udoncl_add_host_library, linked with llvm-link and imported with udonclc
+# --emit-host-link-library. udonlibc-<name>.mlirbc: each MLIR module of Udon
+# extern stubs (UDONLIBC_EXTERN_STUBS), verified and written as bytecode by
+# udoncl-opt.
 # udoncl_add_unity_library links only the functions a Host uses (archive
 # semantics, --host-link-library), so the library is built once here and
 # installed instead of being compiled as Host sources of every consumer.
@@ -31,22 +34,31 @@ foreach(_include IN LISTS UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES)
   list(APPEND _flags "-I${_picolibc}/${_include}")
 endforeach()
 
-# Every vendored Picolibc header and the UdonLibC configuration.
+# Every vendored Picolibc header and the UdonLibC headers.
 file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
-     "${_picolibc}/libc/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
+     "${_picolibc}/libc/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
 
-set(_objects)
+set(_sources)
 foreach(_source IN LISTS UDONLIBC_PICOLIBC_SOURCES)
-  string(MAKE_C_IDENTIFIER "${_source}" _name)
+  list(APPEND _sources "${_picolibc}/${_source}")
+endforeach()
+foreach(_source IN LISTS UDONLIBC_SOURCES)
+  list(APPEND _sources "${CMAKE_CURRENT_SOURCE_DIR}/${_source}")
+endforeach()
+set(_objects)
+foreach(_source IN LISTS _sources)
+  file(RELATIVE_PATH _relative "${PROJECT_SOURCE_DIR}" "${_source}")
+  string(MAKE_C_IDENTIFIER "${_relative}" _name)
   set(_object "${CMAKE_CURRENT_BINARY_DIR}/objects/${_name}.bc")
   add_custom_command(
     OUTPUT "${_object}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory
             "${CMAKE_CURRENT_BINARY_DIR}/objects"
-    COMMAND "${UDONLIBC_CLANG}" ${_flags} -emit-llvm -c "${_picolibc}/${_source}"
+    COMMAND "${UDONLIBC_CLANG}" ${_flags} -emit-llvm -c "${_source}"
             -o "${_object}"
-    DEPENDS "${_picolibc}/${_source}" ${_headers}
-    COMMENT "Compiling UdonLibC source ${_source}"
+    DEPENDS "${_source}" ${_headers}
+    COMMENT "Compiling UdonLibC source ${_relative}"
     VERBATIM)
   list(APPEND _objects "${_object}")
 endforeach()
@@ -66,9 +78,22 @@ add_custom_command(
   DEPENDS vrccl "${_module}"
   COMMENT "Importing UdonLibC as a Host link library"
   VERBATIM)
-add_custom_target(udonlibc ALL DEPENDS "${UDONLIBC_LINK_LIBRARY}")
+set(_link_libraries "${UDONLIBC_LINK_LIBRARY}")
+foreach(_stubs IN LISTS UDONLIBC_EXTERN_STUBS)
+  get_filename_component(_name "${_stubs}" NAME_WE)
+  set(_library "${CMAKE_CURRENT_BINARY_DIR}/udonlibc-${_name}.mlirbc")
+  add_custom_command(
+    OUTPUT "${_library}"
+    COMMAND vrc-opt "${CMAKE_CURRENT_SOURCE_DIR}/${_stubs}" --emit-bytecode
+            -o "${_library}"
+    DEPENDS vrc-opt "${CMAKE_CURRENT_SOURCE_DIR}/${_stubs}"
+    COMMENT "Writing the UdonLibC extern stubs ${_stubs}"
+    VERBATIM)
+  list(APPEND _link_libraries "${_library}")
+endforeach()
+add_custom_target(udonlibc ALL DEPENDS ${_link_libraries})
 
-install(FILES "${UDONLIBC_LINK_LIBRARY}"
+install(FILES ${_link_libraries}
   DESTINATION "${CMAKE_INSTALL_DATADIR}/udonlibc"
   COMPONENT UdonCLCompiler)
 # The headers go to their own directory: only Host C that links
