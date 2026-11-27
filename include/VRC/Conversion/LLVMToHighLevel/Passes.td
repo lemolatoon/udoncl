@@ -64,6 +64,15 @@ def ExpandScalarIntrinsicsPass
     `llvm.intr.abs` on i32 and i64 (abs, labs, llabs) becomes a select of
     the value and its negation; the negation of the minimum wraps to itself,
     which refines the poison that `is_int_min_poison` allows.
+
+    `llvm.intr.is.fpclass` on f32 (Clang folds isnan, isinf, isfinite,
+    isnormal, fpclassify and `x != x` into it) becomes a test of the bits
+    for every mask: the magnitude bits order the classes zero, subnormal,
+    normal, infinity, signaling NaN and quiet NaN, so the classes the mask
+    holds for both signs form intervals of the magnitude, each one integer
+    comparison, and the classes of one sign also test the sign bit. The
+    empty and the full mask are constants; f64 and vector forms are left
+    alone.
   }];
 }
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {

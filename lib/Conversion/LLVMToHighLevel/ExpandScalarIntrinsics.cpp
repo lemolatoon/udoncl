@@ -8,6 +8,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/SmallVector.h"
+#include <iterator>
 
 using namespace mlir;
 
@@ -158,12 +159,117 @@ void expandAbsolute(OpBuilder &builder, LLVM::AbsOp op) {
   op.erase();
 }
 
+/// The classes of llvm.is.fpclass in the order of the f32 magnitude bits,
+/// with their mask bits for negative and positive values (one bit for both
+/// signs of a NaN) and their magnitude interval.
+struct FloatClass {
+  unsigned negativeBit;
+  unsigned positiveBit;
+  uint32_t low;
+  uint32_t high;
+};
+constexpr FloatClass floatClasses[] = {
+    {5, 6, 0, 0},                   // zero
+    {4, 7, 1, 0x007fffff},          // subnormal
+    {3, 8, 0x00800000, 0x7f7fffff}, // normal
+    {2, 9, 0x7f800000, 0x7f800000}, // infinity
+    {0, 0, 0x7f800001, 0x7fbfffff}, // signaling NaN
+    {1, 1, 0x7fc00000, 0x7fffffff}, // quiet NaN
+};
+
+/// Whether the f32 `x` is in one of the classes of `mask`, from its bits:
+/// the classes that `mask` holds for both signs form intervals of the
+/// magnitude, each one comparison, and the classes of one sign also test
+/// the sign bit.
+Value expandFloatClass(OpBuilder &builder, Location location, Value x,
+                       uint32_t mask) {
+  Type boolean = builder.getI1Type();
+  mask &= 0x3ff;
+  if (mask == 0 || mask == 0x3ff)
+    return LLVM::ConstantOp::create(builder, location, boolean,
+                                    builder.getBoolAttr(mask != 0));
+  Type word = builder.getI32Type();
+  Value bits = LLVM::BitcastOp::create(builder, location, word, x);
+  Value magnitude =
+      LLVM::AndOp::create(builder, location, bits,
+                          integerConstant(builder, location, word, 0x7fffffff));
+  auto has = [&](unsigned bit) { return (mask >> bit & 1) != 0; };
+  auto compare = [&](LLVM::ICmpPredicate predicate, Value lhs,
+                     uint32_t rhs) -> Value {
+    Value constant =
+        integerConstant(builder, location, word, static_cast<int32_t>(rhs));
+    return LLVM::ICmpOp::create(builder, location, predicate, lhs, constant);
+  };
+  // The magnitude is non-negative, so signed comparisons order it.
+  auto interval = [&](uint32_t low, uint32_t high) -> Value {
+    if (low == high)
+      return compare(LLVM::ICmpPredicate::eq, magnitude, low);
+    if (low == 0)
+      return compare(LLVM::ICmpPredicate::sle, magnitude, high);
+    if (high == 0x7fffffff)
+      return compare(LLVM::ICmpPredicate::sge, magnitude, low);
+    Value offset = LLVM::SubOp::create(
+        builder, location, magnitude,
+        integerConstant(builder, location, word, static_cast<int32_t>(low)));
+    return compare(LLVM::ICmpPredicate::ult, offset, high - low + 1);
+  };
+  auto either = [&](Value lhs, Value rhs) -> Value {
+    if (!lhs)
+      return rhs;
+    return LLVM::OrOp::create(builder, location, lhs, rhs);
+  };
+  // The union of the magnitude intervals of the selected classes.
+  auto classes = [&](auto selected) -> Value {
+    Value result;
+    for (size_t index = 0; index < std::size(floatClasses);) {
+      if (!selected(floatClasses[index])) {
+        ++index;
+        continue;
+      }
+      size_t last = index;
+      while (last + 1 < std::size(floatClasses) &&
+             selected(floatClasses[last + 1]))
+        ++last;
+      result = either(
+          result, interval(floatClasses[index].low, floatClasses[last].high));
+      index = last + 1;
+    }
+    return result;
+  };
+  Value result = classes([&](const FloatClass &c) {
+    return has(c.negativeBit) && has(c.positiveBit);
+  });
+  auto oneSign = [&](bool negative) {
+    Value inClass = classes([&](const FloatClass &c) {
+      return has(negative ? c.negativeBit : c.positiveBit) &&
+             !has(negative ? c.positiveBit : c.negativeBit);
+    });
+    if (!inClass)
+      return;
+    Value sign =
+        compare(negative ? LLVM::ICmpPredicate::slt : LLVM::ICmpPredicate::sge,
+                bits, 0);
+    result =
+        either(result, LLVM::AndOp::create(builder, location, sign, inClass));
+  };
+  oneSign(true);
+  oneSign(false);
+  return result;
+}
+
 struct ExpandScalarIntrinsicsPass
     : impl::ExpandScalarIntrinsicsPassBase<ExpandScalarIntrinsicsPass> {
   void runOnOperation() override {
     SmallVector<Operation *> overflows;
     SmallVector<LLVM::AbsOp> absolutes;
+    SmallVector<LLVM::IsFPClass> classifications;
     getOperation().walk([&](Operation *op) {
+      if (auto classification = dyn_cast<LLVM::IsFPClass>(op)) {
+        // Host has no f64 storage and no vectors.
+        if (classification.getIn().getType().isF32())
+          classifications.push_back(classification);
+        return;
+      }
       if (auto absolute = dyn_cast<LLVM::AbsOp>(op)) {
         Type type = absolute.getType();
         if (type.isInteger(32) || type.isInteger(64))
@@ -176,6 +282,13 @@ struct ExpandScalarIntrinsicsPass
         overflows.push_back(op);
     });
     OpBuilder builder(&getContext());
+    for (LLVM::IsFPClass op : classifications) {
+      builder.setInsertionPoint(op);
+      Value result =
+          expandFloatClass(builder, op.getLoc(), op.getIn(), op.getBit());
+      op.getResult().replaceAllUsesWith(result);
+      op.erase();
+    }
     for (LLVM::AbsOp op : absolutes) {
       builder.setInsertionPoint(op);
       expandAbsolute(builder, op);

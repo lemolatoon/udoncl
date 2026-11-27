@@ -186,3 +186,87 @@ llvm.func @absolute(%word: i32, %wide: i64) -> i32 {
   %sum = llvm.add %magnitude, %narrow : i32
   llvm.return %sum : i32
 }
+
+// -----
+
+// Clang folds classifying comparisons of one float (isnan, isinf, isfinite,
+// isnormal, fpclassify, `x != x`, ...) into llvm.is.fpclass. On an f32 it is
+// a test of the bits: the magnitude bits order the classes zero,
+// subnormal, normal, infinity, signaling NaN and quiet NaN, so the classes
+// of a mask that hold for both signs form intervals of the magnitude, each
+// one comparison; the classes of one sign also test the sign bit.
+
+// CHECK-LABEL: llvm.func @is_nan(
+// CHECK-SAME: %[[X:[^:]+]]: f32)
+// CHECK-NEXT: %[[BITS:.+]] = llvm.bitcast %[[X]] : f32 to i32
+// CHECK-NEXT: %[[ABS_MASK:.+]] = llvm.mlir.constant(2147483647 : i32) : i32
+// CHECK-NEXT: %[[MAGNITUDE:.+]] = llvm.and %[[BITS]], %[[ABS_MASK]] : i32
+// CHECK-NEXT: %[[LOW:.+]] = llvm.mlir.constant(2139095041 : i32) : i32
+// CHECK-NEXT: %[[NAN:.+]] = llvm.icmp "sge" %[[MAGNITUDE]], %[[LOW]] : i32
+// CHECK-NEXT: llvm.return %[[NAN]] : i1
+llvm.func @is_nan(%x: f32) -> i1 {
+  %nan = "llvm.intr.is.fpclass"(%x) <{bit = 3 : i32}> : (f32) -> i1
+  llvm.return %nan : i1
+}
+
+// CHECK-LABEL: llvm.func @is_inf(
+// CHECK: %[[MAGNITUDE:.+]] = llvm.and
+// CHECK-NEXT: %[[INFINITY:.+]] = llvm.mlir.constant(2139095040 : i32) : i32
+// CHECK-NEXT: %[[INF:.+]] = llvm.icmp "eq" %[[MAGNITUDE]], %[[INFINITY]] : i32
+// CHECK-NEXT: llvm.return %[[INF]] : i1
+llvm.func @is_inf(%x: f32) -> i1 {
+  %inf = "llvm.intr.is.fpclass"(%x) <{bit = 516 : i32}> : (f32) -> i1
+  llvm.return %inf : i1
+}
+
+// CHECK-LABEL: llvm.func @is_finite(
+// CHECK: %[[MAGNITUDE:.+]] = llvm.and
+// CHECK-NEXT: %[[HIGH:.+]] = llvm.mlir.constant(2139095039 : i32) : i32
+// CHECK-NEXT: %[[FINITE:.+]] = llvm.icmp "sle" %[[MAGNITUDE]], %[[HIGH]] : i32
+// CHECK-NEXT: llvm.return %[[FINITE]] : i1
+llvm.func @is_finite(%x: f32) -> i1 {
+  %finite = "llvm.intr.is.fpclass"(%x) <{bit = 504 : i32}> : (f32) -> i1
+  llvm.return %finite : i1
+}
+
+// An inner interval is one unsigned comparison of the offset magnitude.
+// CHECK-LABEL: llvm.func @is_normal(
+// CHECK: %[[MAGNITUDE:.+]] = llvm.and
+// CHECK-NEXT: %[[LOW:.+]] = llvm.mlir.constant(8388608 : i32) : i32
+// CHECK-NEXT: %[[OFFSET:.+]] = llvm.sub %[[MAGNITUDE]], %[[LOW]] : i32
+// CHECK-NEXT: %[[SIZE:.+]] = llvm.mlir.constant(2130706432 : i32) : i32
+// CHECK-NEXT: %[[NORMAL:.+]] = llvm.icmp "ult" %[[OFFSET]], %[[SIZE]] : i32
+// CHECK-NEXT: llvm.return %[[NORMAL]] : i1
+llvm.func @is_normal(%x: f32) -> i1 {
+  %normal = "llvm.intr.is.fpclass"(%x) <{bit = 264 : i32}> : (f32) -> i1
+  llvm.return %normal : i1
+}
+
+// A class of one sign also tests the sign bit: -0 and +inf.
+// CHECK-LABEL: llvm.func @one_sign(
+// CHECK: %[[BITS:.+]] = llvm.bitcast
+// CHECK: %[[MAGNITUDE:.+]] = llvm.and %[[BITS]]
+// CHECK: %[[ZERO:.+]] = llvm.icmp "eq" %[[MAGNITUDE]], %{{.+}} : i32
+// CHECK: %[[NEGATIVE:.+]] = llvm.icmp "slt" %[[BITS]], %{{.+}} : i32
+// CHECK-NEXT: %[[NEGATIVE_ZERO:.+]] = llvm.and %[[NEGATIVE]], %[[ZERO]] : i1
+// CHECK: %[[INF:.+]] = llvm.icmp "eq" %[[MAGNITUDE]], %{{.+}} : i32
+// CHECK: %[[POSITIVE:.+]] = llvm.icmp "sge" %[[BITS]], %{{.+}} : i32
+// CHECK-NEXT: %[[POSITIVE_INF:.+]] = llvm.and %[[POSITIVE]], %[[INF]] : i1
+// CHECK-NEXT: %[[EITHER:.+]] = llvm.or %[[NEGATIVE_ZERO]], %[[POSITIVE_INF]] : i1
+// CHECK-NEXT: llvm.return %[[EITHER]] : i1
+llvm.func @one_sign(%x: f32) -> i1 {
+  %class = "llvm.intr.is.fpclass"(%x) <{bit = 544 : i32}> : (f32) -> i1
+  llvm.return %class : i1
+}
+
+// The empty and the full mask are constants.
+// CHECK-LABEL: llvm.func @constant_masks(
+// CHECK-NOT: is.fpclass
+// CHECK-DAG: llvm.mlir.constant(false) : i1
+// CHECK-DAG: llvm.mlir.constant(true) : i1
+llvm.func @constant_masks(%x: f32) -> i1 {
+  %none = "llvm.intr.is.fpclass"(%x) <{bit = 0 : i32}> : (f32) -> i1
+  %all = "llvm.intr.is.fpclass"(%x) <{bit = 1023 : i32}> : (f32) -> i1
+  %result = llvm.xor %none, %all : i1
+  llvm.return %result : i1
+}
