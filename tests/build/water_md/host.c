@@ -10,6 +10,7 @@ UDONCL_PROGRAM("water_md_kernels");
 
 static const char kernel_source[] = "water MD kernels of the Device library";
 static cl_mem state_a;
+static cl_mem state_b;
 static cl_mem counts;
 static cl_mem list;
 static cl_mem mutual;
@@ -42,6 +43,8 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   cl_kernel build;
   cl_kernel filter;
   cl_kernel forces;
+  cl_kernel drift;
+  float dt = 10.0f, gravity = 0.0f;
   const char *source = kernel_source;
 
   (void)clGetPlatformIDs(1, &platform, 0);
@@ -49,6 +52,8 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   context = clCreateContext(0, 1, &device, 0, 0, 0);
   queue = clCreateCommandQueue(context, device, 0, 0);
   state_a = clCreateBuffer(context, CL_MEM_READ_WRITE,
+                           WATER_PARTICLES * 8u * 4u, 0, 0);
+  state_b = clCreateBuffer(context, CL_MEM_READ_WRITE,
                            WATER_PARTICLES * 8u * 4u, 0, 0);
   counts = clCreateBuffer(context, CL_MEM_READ_WRITE, WATER_PARTICLES * 4u * 4u,
                           0, 0);
@@ -82,6 +87,14 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   (void)clSetKernelArg(forces, 1, sizeof(mutual), &mutual);
   (void)clSetKernelArg(forces, 2, sizeof(force), &force);
   LAUNCH_ROWS(forces, 2);
+  /* State A -> B. */
+  drift = clCreateKernel(program, "water_drift", 0);
+  (void)clSetKernelArg(drift, 0, sizeof(state_a), &state_a);
+  (void)clSetKernelArg(drift, 1, sizeof(force), &force);
+  (void)clSetKernelArg(drift, 2, sizeof(state_b), &state_b);
+  (void)clSetKernelArg(drift, 3, sizeof(dt), &dt);
+  (void)clSetKernelArg(drift, 4, sizeof(gravity), &gravity);
+  LAUNCH_ROWS(drift, 4);
 
   (void)clFinish(queue);
   return 0;

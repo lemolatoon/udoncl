@@ -236,3 +236,49 @@ __kernel void water_force(__global const float *state,
   }
   force[word] = lane == 0u ? fx : lane == 1u ? fy : lane == 2u ? fz : energy;
 }
+
+/* A coordinate mirrored into [0, box]; the velocity reverses on a bounce. */
+INLINE float water_wall(float x, float box, float *v) {
+  float result = x;
+  if (x < 0.0f) {
+    result = -x;
+    *v = -*v;
+  } else if (x > box) {
+    result = 2.0f * box - x;
+    *v = -*v;
+  }
+  return result;
+}
+
+/* Word `lane` of a particle's state. */
+INLINE float water_state_word(uint lane, float x, float y, float z, float vx,
+                              float vy, float vz) {
+  return lane == 0u   ? x
+         : lane == 1u ? y
+         : lane == 2u ? z
+         : lane == 4u ? vx
+         : lane == 5u ? vy
+         : lane == 6u ? vz
+                      : 0.0f;
+}
+
+/* Velocity Verlet, first half: a half kick with the forces of the current
+ * positions, then a full drift; a particle leaving the box [0, X] x [0, Y] x
+ * [0, Z] is mirrored back with that velocity component reversed. gravity
+ * (A/fs^2) accelerates toward -y. Reads state A, writes state B.
+ * NDRange 8192 x 4. */
+__kernel void water_drift(__global const float *state,
+                          __global const float *force, __global float *out,
+                          float dt, float gravity) {
+  uint word = water_word(), i = (word >> 3) & WATER_PARTICLE_MASK,
+       lane = word & 7u;
+  uint base = i * 8u, fbase = i * 4u;
+  float kick = 0.5f * dt * (WATER_KCAL / WATER_MASS);
+  float vx = state[base + 4u] + kick * force[fbase];
+  float vy = state[base + 5u] + kick * force[fbase + 1u] - 0.5f * dt * gravity;
+  float vz = state[base + 6u] + kick * force[fbase + 2u];
+  float x = water_wall(state[base] + dt * vx, WATER_BOX_X, &vx);
+  float y = water_wall(state[base + 1u] + dt * vy, WATER_BOX_Y, &vy);
+  float z = water_wall(state[base + 2u] + dt * vz, WATER_BOX_Z, &vz);
+  out[word] = water_state_word(lane, x, y, z, vx, vy, vz);
+}

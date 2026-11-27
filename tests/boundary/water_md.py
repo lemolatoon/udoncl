@@ -275,11 +275,64 @@ def check_force(device):
         assert net < FORCE_TOLERANCE * 10
 
 
+# Integrator tolerances: positions (A; float32 spacing is 7.6e-6 A at 112 A)
+# and velocities (A/fs, typically 5e-3).
+POSITION_TOLERANCE = 3e-5
+VELOCITY_TOLERANCE = 1e-7
+DT = 10.0
+
+
+def integrator_inputs(seed):
+    """A hot state with particles crossing every wall, and random forces."""
+    rng = np.random.default_rng(seed)
+    state = ice_state(seed)
+    state[:, 4:7] = ref.maxwell_velocities(len(state), 600.0, seed + 2)
+    for axis in range(3):
+        low = slice(64 * axis, 64 * axis + 32)
+        high = slice(64 * axis + 32, 64 * axis + 64)
+        state[low, axis] = rng.uniform(0.0, 0.05, size=32)
+        state[low, 4 + axis] = -rng.uniform(0.01, 0.02, size=32)
+        state[high, axis] = ref.BOX[axis] - rng.uniform(0.0, 0.05, size=32)
+        state[high, 4 + axis] = rng.uniform(0.01, 0.02, size=32)
+    force = np.zeros((len(state), ref.FORCE_WORDS), dtype=np.float32)
+    force[:, 0:3] = rng.normal(scale=30.0, size=(len(state), 3))
+    force[:, 3] = rng.normal(size=len(state))
+    return state, force
+
+
+def compare_state(name, actual, expected):
+    position_error = np.abs(actual[:, 0:3] - expected[:, 0:3]).max()
+    velocity_error = np.abs(actual[:, 4:7] - expected[:, 4:7]).max()
+    assert np.all(actual[:, [3, 7]] == 0.0), name
+    assert position_error < POSITION_TOLERANCE, (name, position_error)
+    assert velocity_error < VELOCITY_TOLERANCE, (name, velocity_error)
+    return position_error, velocity_error
+
+
+def check_drift(device):
+    state, force = integrator_inputs(10)
+    gravity = 1e-4
+    device.load("state_a", state.view(np.float32))
+    device.load("force", force)
+    device.dispatch("water_drift", "state_b", ["state_a", "force"], [DT, gravity])
+    readback = device.save("state_b")
+    device.execute()
+    actual = readback(np.float32).reshape(-1, ref.STATE_WORDS).astype(np.float64)
+    expected = ref.drift(state, force, DT, gravity)
+    position_error, velocity_error = compare_state("drift", actual, expected)
+    assert np.all(actual[:, 0:3] >= 0.0) and np.all(actual[:, 0:3] <= ref.BOX)
+    unbounded = state[:, 0:3] + DT * (state[:, 4:7] + 0.5 * DT * ref.acceleration(force, gravity))
+    reflected = int(((unbounded < 0.0) | (unbounded > ref.BOX)).sum())
+    assert reflected >= 150, reflected
+    print(f"drift max_position_error={position_error:.2e} max_velocity_error={velocity_error:.2e} reflected={reflected}")
+
+
 CHECKS = {
     "neighbor_count": check_neighbor_count,
     "neighbor_build": check_neighbor_build,
     "neighbor_mutual": check_neighbor_mutual,
     "force": check_force,
+    "drift": check_drift,
 }
 
 
