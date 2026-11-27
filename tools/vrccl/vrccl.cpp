@@ -85,6 +85,15 @@ FailureOr<std::string> denseTensorBytes(DenseElementsAttr value) {
   return result;
 }
 
+/// Whether a Host function or call uses a calling convention that differs
+/// from C only in name. Clang gives fastcc to internal functions at -O1 and,
+/// without -ffreestanding, the spir_func convention to the definitions,
+/// declarations and calls of C library names such as strlen and sqrtf.
+bool isUnityHostCCompatibleConvention(llvm::CallingConv::ID convention) {
+  return convention == llvm::CallingConv::Fast ||
+         convention == llvm::CallingConv::SPIR_FUNC;
+}
+
 void normalizeUnityHostCallingConventions(llvm::Module &module) {
   SmallVector<llvm::CallInst *> unsignedMultiplyOverflowCalls;
   SmallVector<llvm::CallInst *> unsignedMaximumCalls;
@@ -95,7 +104,7 @@ void normalizeUnityHostCallingConventions(llvm::Module &module) {
   SmallVector<llvm::CallInst *> populationCountCalls;
   SmallVector<llvm::FreezeInst *> freezes;
   for (llvm::Function &function : module) {
-    if (function.getCallingConv() == llvm::CallingConv::Fast)
+    if (isUnityHostCCompatibleConvention(function.getCallingConv()))
       function.setCallingConv(llvm::CallingConv::C);
     for (llvm::BasicBlock &block : function) {
       for (llvm::Instruction &instruction : block) {
@@ -112,7 +121,7 @@ void normalizeUnityHostCallingConventions(llvm::Module &module) {
         if (auto *freeze = llvm::dyn_cast<llvm::FreezeInst>(&instruction))
           freezes.push_back(freeze);
         if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction))
-          if (call->getCallingConv() == llvm::CallingConv::Fast)
+          if (isUnityHostCCompatibleConvention(call->getCallingConv()))
             call->setCallingConv(llvm::CallingConv::C);
         if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction))
           call->setTailCallKind(llvm::CallInst::TCK_None);

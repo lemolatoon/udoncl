@@ -1134,6 +1134,15 @@ add_test(NAME host-annotations
     --output "${PROJECT_BINARY_DIR}/tests/host-annotations"
 )
 set_tests_properties(host-annotations PROPERTIES TIMEOUT 120)
+add_test(NAME host-libc
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_libc.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-libc"
+)
+set_tests_properties(host-libc PROPERTIES TIMEOUT 120)
 add_test(NAME cmake-package-consumer
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_package.py"
     --source "${PROJECT_SOURCE_DIR}/examples/hello-kernel"
