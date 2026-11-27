@@ -1,0 +1,58 @@
+/* Device kernels of the mW water molecular-dynamics example.
+ *
+ * Every kernel is a gather: it writes exactly one word of its single output
+ * buffer per work item, output[word], from const input buffers. Several
+ * words per particle are interleaved; with the rgba32_float texel format a
+ * texel holds four consecutive words, so the per-particle work indexed by
+ * word >> 2 (or >> 3) is computed once per texel.
+ *
+ * Buffers (N = WATER_PARTICLES = 4096):
+ *   state   8 words per particle: x, y, z, 0, vx, vy, vz, 0   (A, A/fs)
+ *   force   4 words per particle: fx, fy, fz, energy  (kcal/mol/A, kcal/mol)
+ *   counts  4 uint words per particle: candidates per distance band
+ *   list    16 uint words per particle: neighbor indices or WATER_NO_NEIGHBOR
+ *
+ * Kernels whose output exceeds 8192 words run over a 2D NDRange of 8192
+ * columns, word = 8192 * gid(1) + gid(0). */
+#include "water_md.h"
+
+#define INLINE static inline __attribute__((always_inline))
+
+INLINE uint water_word(void) {
+  return (uint)get_global_id(1) * 8192u + (uint)get_global_id(0);
+}
+
+/* Squared distance from (x, y, z) to particle j, rounded left to right as
+ * the reference computes it. */
+INLINE float water_r2(__global const float *state, uint j, float x, float y,
+                      float z) {
+  uint base = (j & WATER_PARTICLE_MASK) * 8u;
+  float dx = x - state[base], dy = y - state[base + 1u],
+        dz = z - state[base + 2u];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/* Neighbor candidates of each particle per distance band, uncapped.
+ * counts[4 i + b] = #{j != i : band(r_ij) == b}. NDRange 8192 x 2. */
+__kernel void water_neighbor_count(__global const float *state,
+                                   __global uint *counts) {
+  uint word = water_word(), i = (word >> 2) & WATER_PARTICLE_MASK,
+       band = word & 3u;
+  uint base = i * 8u;
+  float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  uint c0 = 0u, c1 = 0u, c2 = 0u, c3 = 0u;
+  for (uint j = 0; j < WATER_PARTICLES; ++j) {
+    float r2 = water_r2(state, j, x, y, z);
+    if (j != i) {
+      if (r2 < WATER_BAND0_R2)
+        ++c0;
+      else if (r2 < WATER_BAND1_R2)
+        ++c1;
+      else if (r2 < WATER_BAND2_R2)
+        ++c2;
+      else if (r2 < WATER_BAND3_R2)
+        ++c3;
+    }
+  }
+  counts[word] = band == 0u ? c0 : band == 1u ? c1 : band == 2u ? c2 : c3;
+}

@@ -1222,6 +1222,31 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --runner $<TARGET_FILE:opencl-user-kernel-runner>
       --output "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-execution")
   set_tests_properties(opencl-user-kernel-execution PROPERTIES TIMEOUT 600)
+  # The water MD example's Device kernels: built as a Unity library through
+  # the package, then run on the native renderer against the NumPy reference.
+  add_executable(water-md-runner boundary/water_md_runner.cpp)
+  target_compile_features(water-md-runner PRIVATE cxx_std_20)
+  set_target_properties(water-md-runner PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(water-md-runner PRIVATE VRCNativeOpenCLRuntime)
+  add_test(NAME water-md-unity-library
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md.py" build
+      --cmake "${CMAKE_COMMAND}"
+      --generator "${CMAKE_GENERATOR}"
+      --make-program "${CMAKE_MAKE_PROGRAM}"
+      --compiler $<TARGET_FILE:vrccl>
+      --clang "${VRC_TEST_CLANG}"
+      --llvm-link "${VRC_TEST_LLVM_LINK}"
+      --output "${PROJECT_BINARY_DIR}/tests/water-md")
+  set_tests_properties(water-md-unity-library PROPERTIES TIMEOUT 1800
+    FIXTURES_SETUP water-md-artifact)
+  add_test(NAME water-md-kernels
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md.py" kernels
+      --runner $<TARGET_FILE:water-md-runner>
+      --output "${PROJECT_BINARY_DIR}/tests/water-md")
+  set_tests_properties(water-md-kernels PROPERTIES TIMEOUT 1800
+    FIXTURES_REQUIRED water-md-artifact)
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)

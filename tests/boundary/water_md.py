@@ -1,0 +1,222 @@
+"""Execute the water MD Device kernels natively and check them against the
+NumPy reference (tests/boundary/water_md_reference.py).
+
+`build` compiles the kernels of examples/water-md as a Unity library through
+the source-tree UdonCL package (udoncl_add_unity_library, tests/build/water_md)
+with the rgba32_float texel format on Windows and rgba8_unorm elsewhere, so
+every kernel goes through the gather proof and the HLSL emitter. `kernels`
+runs each kernel's artifact shader on the native fragment renderer (D3D11
+WARP or Lavapipe) through tests/boundary/water_md_runner.cpp and compares
+its output with the reference.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import water_md_reference as ref  # noqa: E402
+
+root = Path(__file__).resolve().parents[2]
+environment = dict(os.environ)
+if sys.platform != "win32":
+    icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
+    assert icds, "install mesa-vulkan-drivers and libvulkan-dev"
+    environment["VK_DRIVER_FILES"] = environment["VK_ICD_FILENAMES"] = str(icds[0])
+TEXEL_FORMAT = "rgba32_float" if sys.platform == "win32" else "rgba8_unorm"
+TEXEL_WORDS = 4 if TEXEL_FORMAT == "rgba32_float" else 1
+
+
+def run(command, **options):
+    result = subprocess.run(
+        [str(value) for value in command], text=True, capture_output=True, env=environment, **options
+    )
+    assert result.returncode == 0, (command, result.stdout[-4000:], result.stderr[-4000:])
+    return result
+
+
+def build(args):
+    output = args.output.resolve()
+    binary = output / "build"
+    if binary.exists():
+        shutil.rmtree(binary)
+    binary.mkdir(parents=True)
+    run(
+        [
+            args.cmake, "-S", root / "tests/build/water_md", "-B", binary, "-G", args.generator,
+            f"-DCMAKE_MAKE_PROGRAM={args.make_program}", f"-DUdonCL_DIR={root / 'cmake'}",
+            f"-DUDONCLC_EXECUTABLE={Path(args.compiler).resolve()}",
+            f"-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}",
+            f"-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}",
+            f"-DWATER_MD_TEXEL_FORMAT={TEXEL_FORMAT}",
+        ],
+        timeout=600,
+    )
+    run([args.cmake, "--build", binary, "--target", "water-md-kernels"], timeout=1800)
+    artifact = binary / "udoncl/water-md-kernels/artifact"
+    manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ready_for_unity"] is True
+    assert manifest["program"]["texel_format"] == TEXEL_FORMAT, manifest["program"]
+    kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
+    for name, kernel in sorted(kernels.items()):
+        assert kernel["profile"] == "gather-f32", (name, kernel["profile"])
+        assert kernel["local_size"] == [1, 1, 1], name
+        writes = [arg for arg in kernel["args"] if arg.get("access") == "write"]
+        assert len(writes) == 1, name
+        print(f"kernel={name} id={kernel['id']} global={kernel['global_size'][:2]}")
+    print(f"unity_library=water-md-kernels texel_format={TEXEL_FORMAT} kernels={len(kernels)}")
+
+
+class Device:
+    """The runner session over the artifact's kernels; commands queue up and
+    run in one runner process."""
+
+    def __init__(self, output, runner):
+        self.output = output.resolve()
+        self.runner = runner
+        artifact = self.output / "build/udoncl/water-md-kernels/artifact"
+        manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+        self.kernels = {kernel["name"]: kernel for kernel in manifest["device"]["kernels"]}
+        self.work = self.output / "work"
+        self.work.mkdir(exist_ok=True)
+        vertex = self.work / "fullscreen.hlsl"
+        vertex.write_text(
+            "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3.0 : -1.0, "
+            "id == 1 ? 3.0 : -1.0, 0, 1); }\n",
+            encoding="utf-8",
+        )
+        self.vertex = self.shader(vertex, "vert")
+        self.declarations = []
+        for name, kernel in sorted(self.kernels.items()):
+            fragment = self.shader(artifact / f"kernels/kernel_{kernel['id']}.hlsl", "frag")
+            buffers = [arg for arg in kernel["args"] if arg["kind"] == "buffer"]
+            inputs = [arg for arg in buffers if arg["access"] == "read"]
+            scalars = [arg for arg in kernel["args"] if arg["kind"] != "buffer"]
+            words = kernel["global_size"][0] * kernel["global_size"][1]
+            rows = max(1, *(-(-arg["required_bytes"] // (4 * 8192)) for arg in inputs))
+            self.declarations.append(
+                f"kernel {name} {kernel['id']} {fragment} {words} {len(inputs)} {len(scalars)} {rows} {TEXEL_WORDS}"
+            )
+        self.commands = []
+        self.files = 0
+
+    def shader(self, path, stage):
+        if sys.platform == "win32":
+            return path
+        glslang = shutil.which("glslangValidator")
+        assert glslang, "install glslang-tools"
+        binary = self.work / (path.stem + f".{stage}.spv")
+        run([glslang, "-D", "-V", "-S", stage, "-e", stage, "--auto-map-locations", path, "-o", binary])
+        return binary
+
+    def load(self, name, array):
+        path = self.work / f"in_{self.files}_{name}.bin"
+        self.files += 1
+        np.ascontiguousarray(array).astype(array.dtype).tofile(path)
+        assert np.asarray(array).dtype.itemsize == 4
+        self.commands.append(f"load {name} {path}")
+
+    def dispatch(self, kernel, output, inputs, scalars=()):
+        words = []
+        for value in scalars:
+            if isinstance(value, float):
+                words.append(struct.unpack("<I", struct.pack("<f", value))[0])
+            else:
+                words.append(int(value) & 0xFFFFFFFF)
+        text = ",".join(f"{word:08x}" for word in words) if words else "-"
+        self.commands.append(f"run {kernel} {output} {','.join(inputs)} {text}")
+
+    def save(self, name):
+        """Queue a readback; returns a callable that loads it after `execute`."""
+        path = self.work / f"out_{self.files}_{name}.bin"
+        self.files += 1
+        self.commands.append(f"save {name} {path}")
+        return lambda dtype: np.fromfile(path, dtype=dtype)
+
+    def execute(self, timeout=3600):
+        script = "\n".join(self.declarations + ["session"] + self.commands) + "\n"
+        result = run([self.runner, self.vertex], input=script, timeout=timeout)
+        self.commands = []
+        return result.stdout.strip()
+
+
+# ----------------------------------------------------------------- inputs
+
+
+def ice_state(seed, noise=0.15, scale=1.0):
+    """The ice Ih block with Gaussian position noise; `scale` < 1 compresses
+    it toward the floor centre so neighbor lists overflow."""
+    positions, _ = ref.ice_ih_block()
+    centre = np.array([0.5 * ref.BOX[0], 0.0, 0.5 * ref.BOX[2]])
+    positions = centre + (positions - centre) * scale
+    rng = np.random.default_rng(seed)
+    positions = positions + rng.normal(scale=noise, size=positions.shape)
+    positions = np.clip(positions, 0.01, ref.BOX - 0.01)
+    velocities = ref.maxwell_velocities(len(positions), 250.0, seed + 1)
+    return ref.pack_state(positions, velocities)
+
+
+# ----------------------------------------------------------------- checks
+
+
+def check_neighbor_count(device):
+    cases = {"ice": ice_state(1), "dense": ice_state(2, noise=0.25, scale=0.88)}
+    readbacks = {}
+    for name, state in cases.items():
+        device.load("state", state.view(np.float32))
+        device.dispatch("water_neighbor_count", "counts", ["state"])
+        readbacks[name] = device.save("counts")
+    device.execute()
+    for name, state in cases.items():
+        actual = readbacks[name](np.uint32).reshape(-1, 4)
+        expected = ref.neighbor_counts(state[:, 0:3])
+        mismatches = int((actual != expected).any(axis=1).sum())
+        overflow = ref.neighbor_overflow(actual)
+        assert mismatches == 0, (name, mismatches, np.argwhere(actual != expected)[:5])
+        assert overflow == ref.neighbor_overflow(expected)
+        if name == "dense":
+            assert overflow > 1000, overflow
+        print(
+            f"neighbor_count[{name}] exact={len(actual) - mismatches}/{len(actual)} "
+            f"overflow={overflow} max_candidates={int(actual.sum(axis=1).max())}"
+        )
+
+
+CHECKS = {
+    "neighbor_count": check_neighbor_count,
+}
+
+
+def kernels(args):
+    device = Device(args.output, args.runner)
+    for name in args.check or CHECKS:
+        CHECKS[name](device)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    build_parser = commands.add_parser("build")
+    for option in ["cmake", "generator", "make-program", "compiler", "clang", "llvm-link"]:
+        build_parser.add_argument(f"--{option}", required=True)
+    build_parser.add_argument("--output", required=True, type=Path)
+    kernels_parser = commands.add_parser("kernels")
+    kernels_parser.add_argument("--runner", required=True)
+    kernels_parser.add_argument("--output", required=True, type=Path)
+    kernels_parser.add_argument("--check", action="append", choices=sorted(CHECKS))
+    args = parser.parse_args()
+    if args.command == "build":
+        build(args)
+    else:
+        kernels(args)
+
+
+if __name__ == "__main__":
+    main()

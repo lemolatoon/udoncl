@@ -12,10 +12,8 @@
 #define UDONCL_EXAMPLES_WATER_MD_H
 
 /* Molecules. A power of two: Device kernels mask gathered indices with
- * WATER_PARTICLES - 1. */
-#ifndef WATER_PARTICLES
+ * WATER_PARTICLES - 1, and their NDRanges are fixed for 4096. */
 #define WATER_PARTICLES 4096u
-#endif
 #define WATER_PARTICLE_MASK (WATER_PARTICLES - 1u)
 
 /* Neighbor list entries per particle and the empty-entry sentinel. */
