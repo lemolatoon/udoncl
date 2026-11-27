@@ -97,6 +97,9 @@ readback is pending, every other method of the binding returns `StatusBusy`
 | `int initialize_from_liquid_fraction(udon_int32_array_t fraction)` | `StartInitializeFromLiquidFraction(int[] fraction, receiver, event)` | For a late joiner: rebuilds the ice block at rest, then pre-melts it. See [Late joiners](#late-joiners). The values are the 512 per-mille values `ReadLiquidFraction` returns, each in [0, 1000]. |
 | `int dispose(void)` | `TryDispose(out int result)` | Releases everything. `initialize` may run again. |
 
+A `Start*` method can send its completion event before it returns, when the
+export finishes within the frame's budget; a `step` usually does. Mark a
+command in flight before the call, not after it (see the package README).
 A `Start*` method reports two statuses. Its completion event reads the
 binding status with `Get<Export>Status()` and the Host's OpenCL status with
 `TryGet<Export>Result(out int)`.

@@ -23,7 +23,10 @@ target and melt; the rest stay at 250 K, which holds the ice.
 - **Every frame.** `StartStep(stepsPerFrame)` advances the dynamics by
   `stepsPerFrame` steps of 10 fs. The binding runs one command at a time, so
   while a command is in flight the next call returns `StatusBusy` and the
-  sample retries on the next frame.
+  sample retries on the next frame. A `Start*` call can complete the export
+  and send its completion event before it returns, so the sample marks a
+  command in flight before each call and clears the mark again only when the
+  call fails.
 - **Display.** The behaviour builds a mesh of 4096 quads whose vertex
   positions are ignored. The shader reads molecule `v / 4` of vertex `v`
   from `GetParticlesTexture()` (texel `2 i` holds x, y, z) and draws a disc

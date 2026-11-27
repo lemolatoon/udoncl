@@ -86,7 +86,9 @@ public class WaterMd : UdonSharpBehaviour
     private bool initialized;
     private bool failed;
 
-    // A Start* command of this behaviour has not completed yet.
+    // A Start* command of this behaviour has not completed yet. It is set
+    // before the call: Start* may run the whole export and send the
+    // completion event, which clears it, before it returns.
     private bool inFlight;
 
     // The grid the Host has; a different synced grid is uploaded.
@@ -169,13 +171,10 @@ public class WaterMd : UdonSharpBehaviour
         }
 
         // Initialize builds the ice block at rest at 250 K everywhere.
+        inFlight = true;
         int status = binding.StartInitialize(seed, this, nameof(OnWaterInitialized));
-        if (status == UdonclWaterMdBinding.StatusBusy)
-        {
+        if (!Started("StartInitialize", status))
             SendCustomEventDelayedFrames(nameof(InitializeWater), 1);
-            return;
-        }
-        Started("StartInitialize", status);
     }
 
     public void OnWaterInitialized()
@@ -258,49 +257,59 @@ public class WaterMd : UdonSharpBehaviour
         // pre-melt (after the grid, as the Host keeps the grid for the cells
         // it does not melt), then a measurement, and otherwise steps. A
         // command the binding refuses with StatusBusy is retried next frame.
+        // Every command is marked in flight, and its pending flag cleared,
+        // before Start*: its completion event may run inside the call and
+        // set the flags for the next command.
         int status;
         if (gridPending)
         {
             for (int cell = 0; cell < Cells; cell++)
                 uploadGrid[cell] = syncedGrid[cell];
+            gridPending = false;
+            inFlight = true;
             status = binding.StartSetTemperatureGrid(uploadGrid, this, nameof(OnGridSet));
-            if (Started("StartSetTemperatureGrid", status))
-                gridPending = false;
+            if (!Started("StartSetTemperatureGrid", status))
+                gridPending = true;
         }
         else if (lateJoinPending)
         {
             for (int cell = 0; cell < Cells; cell++)
                 uploadFraction[cell] = syncedFraction[cell];
+            lateJoinPending = false;
+            inFlight = true;
             status = binding.StartInitializeFromLiquidFraction(
                 uploadFraction,
                 this,
                 nameof(OnPremelted)
             );
-            if (Started("StartInitializeFromLiquidFraction", status))
-                lateJoinPending = false;
+            if (!Started("StartInitializeFromLiquidFraction", status))
+                lateJoinPending = true;
         }
         else if (measurePending)
         {
+            measurePending = false;
+            inFlight = true;
             status = binding.StartMeasureLiquidFraction(this, nameof(OnMeasured));
-            if (Started("StartMeasureLiquidFraction", status))
-                measurePending = false;
+            if (!Started("StartMeasureLiquidFraction", status))
+                measurePending = true;
         }
         else
         {
+            inFlight = true;
             status = binding.StartStep(stepsPerFrame, this, nameof(OnStepped));
             Started("StartStep", status);
         }
     }
 
-    // True when the command started. StatusBusy leaves it for the next
-    // frame; any other status stops the sample.
+    // True when the command started; inFlight was set before the call, and
+    // the completion event clears it, possibly already inside the call.
+    // Otherwise no command is in flight: StatusBusy leaves the command for
+    // the next frame, and any other status stops the sample.
     private bool Started(string command, int status)
     {
         if (status == UdonclWaterMdBinding.StatusSuccess)
-        {
-            inFlight = true;
             return true;
-        }
+        inFlight = false;
         if (status != UdonclWaterMdBinding.StatusBusy)
             Fail(command, status, ClSuccess);
         return false;

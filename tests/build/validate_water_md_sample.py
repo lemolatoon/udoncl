@@ -8,6 +8,8 @@ water-md.zip.bytes. Without Unity this test checks that:
   scripts/package_example_artifacts.py), and its binding is the one the
   sample names;
 - every binding member the sample calls exists in the generated binding;
+- the sample marks a command in flight before it calls Start*, which may
+  send the completion event before it returns;
 - the shader declares every property the sample sets, and the material
   uses that shader;
 - the sample ships the UdonSharp program asset of WaterMd.cs, so
@@ -80,6 +82,35 @@ def check_sample_calls(binding):
     return script
 
 
+def check_completion_order(script, binding):
+    """A Start* method of the binding can run the whole export and send the
+    completion event before it returns (DriveAsyncCommands pumps the Host in
+    the same Udon event). The sample must therefore mark a command in flight
+    before it calls Start*, and must not mark it after the call: a flag set
+    after Start* returns would outlive the completion event that cleared it,
+    and the sample would never issue another command."""
+    # The binding really completes inside Start*: the export method pumps
+    # the Host, and the completion sends the receiver's event.
+    start = binding[binding.index("public int StartStep("):]
+    start = start[:start.index("\n        }\n")]
+    assert "DriveAsyncCommands();" in start, start
+    complete = binding[binding.index("private void CompleteAsyncExport("):]
+    complete = complete[:complete.index("\n        }\n")]
+    assert "receiver.SendCustomEvent(completionEvent);" in complete, complete
+
+    lines = script.splitlines()
+    starts = [i for i, line in enumerate(lines) if re.search(r"\bbinding\.Start\w+\(", line)]
+    assert starts
+    for index in starts:
+        before = "\n".join(lines[max(0, index - 8):index])
+        assert "inFlight = true;" in before, (lines[index], before)
+    sets = [i for i, line in enumerate(lines) if "inFlight = true;" in line]
+    # Every `inFlight = true;` precedes a Start* call within a few lines.
+    for index in sets:
+        after = "\n".join(lines[index:index + 8])
+        assert re.search(r"\bbinding\.Start\w+\(", after), (index, after)
+
+
 def check_display(script):
     shader = (SAMPLE / "WaterMdParticles.shader").read_text(encoding="utf-8")
     name = re.search(r'^Shader "([^"]+)"', shader, re.MULTILINE).group(1)
@@ -138,6 +169,7 @@ def check_package():
 def main():
     binding = check_archive()
     script = check_sample_calls(binding)
+    check_completion_order(script, binding)
     check_display(script)
     check_program_asset()
     check_package()

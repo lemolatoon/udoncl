@@ -141,6 +141,17 @@ reports whether it is bound, nested calls return `StatusBusy`, and
 resources. Calling `TryBindProgram` again starts a fresh binding lifetime.
 `TryUnbindProgram` only detaches the binding and runs no Host code, so a Host
 `dispose` export keeps its own name, `TryDispose`.
+An export that launches Device work is a `Start<Export>(…, receiver,
+completionEvent)` method: it returns `StatusSuccess` once the export has
+started, and the binding later sends `completionEvent` to `receiver`, whose
+handler reads `Get<Export>Status()` and `TryGet<Export>Result(out …)`. The
+completion event can run before `Start<Export>` returns: the method pumps
+the Host in the same Udon event, so an export whose Device work fits the
+frame's budget (or needs no readback) completes inside the call. Set any
+"command in flight" state before calling `Start<Export>`, and undo it only
+when the call does not return `StatusSuccess`; state set after the call
+would outlive the completion that should have cleared it. A completion
+handler may start the next export.
 `float[]` and `int[]` parameters are assigned to the raw Udon heap without a
 wrapper-side copy, preserving the shared Udon array object required by Host
 buffer transfers. A library with async exports but no Device buffer gets no
