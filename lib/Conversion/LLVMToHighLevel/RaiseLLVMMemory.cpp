@@ -282,9 +282,19 @@ LogicalResult MemoryPlan::addGlobal(LLVM::GlobalOp op) {
   if (!alignment || alignment > INT64_MAX ||
       byteStride(array) != static_cast<uint64_t>(*count) * bytes)
     return reject(op, "global array layout is outside the typed contract");
+  // The memref is flat, so is its initial value: the rows of a nested array
+  // in order.
+  auto flatType = RankedTensorType::get({*count}, leaf);
+  ElementsAttr flat = elements;
+  if (elements.getShapedType() != flatType) {
+    auto dense = dyn_cast<DenseElementsAttr>(elements);
+    if (!dense)
+      return success();
+    flat = dense.reshape(flatType);
+  }
   unsigned index = allocations.size();
   allocations.push_back({MemRefType::get({*count}, leaf), *count, bytes,
-                         alignment, op.getSymName().str(), elements,
+                         alignment, op.getSymName().str(), flat,
                          op.getConstant()});
   globalAllocations.try_emplace(op.getSymName(), index);
   return success();

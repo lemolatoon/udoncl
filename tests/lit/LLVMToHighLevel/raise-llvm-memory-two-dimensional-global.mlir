@@ -1,5 +1,4 @@
 // RUN: %vrc-opt --vrc-raise-llvm-memory %s | %FileCheck %s
-// XFAIL: *
 
 // A two-dimensional constant table is a flat memref of its elements, and its
 // initial value is the flat sequence of its rows.
