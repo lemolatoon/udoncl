@@ -17,7 +17,7 @@ import sys
 
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
-MODULES = ['string', 'ctype']
+MODULES = ['string', 'ctype', 'stdlib']
 
 
 def run(command):

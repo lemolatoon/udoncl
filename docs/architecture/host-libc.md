@@ -107,6 +107,37 @@ operation.
   functions, so Host calls are inlined; the library definitions serve
   calls made without the header.
 
+- `errno.h`: `errno` is a global `int` (`__GLOBAL_ERRNO`).
+- `stdlib.h` integer functions: `abs`, `labs`, `llabs`, `div`, `ldiv`,
+  `lldiv`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`,
+  `strtoull` (`ERANGE` and `EINVAL` in `errno`), `rand`, `srand` (Picolibc's
+  64-bit linear congruential `random`/`srandom`, `RAND_MAX` 0x7fffffff) and
+  `rand_r` (the minimal standard generator). `long` is 64-bit on the Host.
+  All of them are in the link library and checked natively, but today only
+  `div`, `ldiv`, `lldiv` and `errno` lower for Udon (64-bit signed division
+  and structure returns through a pointer work). The others stop at Host
+  compiler limits:
+  - `abs`, `labs`, `llabs`: Clang emits `llvm.abs` for the builtin call in
+    the Host and for `i < 0 ? -i : i` in the library, and
+    `RaiseLLVMToScalar` has no mapping for `llvm.intr.abs` (it rejects its
+    `is_int_min_poison` attribute first).
+  - `atoi`, `atol`, `atoll`, `strtol`, `strtoll`: the overflow cutoff of
+    `strtoi.h` zero-extends an `i8` to `i64` ("unsupported unsigned integer
+    extension from 'i8' to 'i64'") and divides it with `udiv i64`
+    (`LowerScalar`: "unsigned Udon division/remainder currently requires
+    i32").
+  - `strtoul`, `strtoull`: `__builtin_mul_overflow` and
+    `__builtin_add_overflow` on 64-bit values become
+    `llvm.umul.with.overflow.i64` and `llvm.uadd.with.overflow.i64`; udonclc
+    expands only `llvm.umul.with.overflow.i32`.
+  - `rand`, `srand`: `random` shifts its 64-bit state with `lshr i64`
+    ("logical right shift currently requires i32 operands").
+  - `rand_r`: `udiv i64` by 127773.
+
+  `stdlib.h` also declares functions UdonLibC does not provide yet, such as
+  `strtod`, `atof` and `malloc`; calling them fails at link time ("requires
+  a definition").
+
 ## Linking at the MLIR level
 
 `LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:
@@ -196,7 +227,11 @@ library functions.
   also hold where Picolibc `#undef`s a name, so the native C library of the
   test driver is not replaced. Native `long` and `size_t` differ from the
   SPIR Host (64-bit `long` and 32-bit `size_t`); the `string.h` code does
-  not depend on them.
+  not depend on them, and the `long` checks of `stdlib.h` use values and
+  `<limits.h>` bounds that hold for both widths, while `long long` covers
+  the 64-bit code. The `div_t`-returning functions are renamed with
+  `#pragma redefine_extname`, because their types exist only after
+  `<stdlib.h>`.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports and that

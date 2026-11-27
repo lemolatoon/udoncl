@@ -7,6 +7,7 @@ typedef void udonlibc_test_failure(const char *file, int line,
 
 int udonlibc_string_tests(udonlibc_test_failure *failure);
 int udonlibc_ctype_tests(udonlibc_test_failure *failure);
+int udonlibc_stdlib_tests(udonlibc_test_failure *failure);
 
 static void report(const char *file, int line, const char *expression) {
   fprintf(stderr, "%s:%d: CHECK failed: %s\n", file, line, expression);
@@ -18,6 +19,7 @@ static const struct {
 } modules[] = {
     {"string", udonlibc_string_tests},
     {"ctype", udonlibc_ctype_tests},
+    {"stdlib", udonlibc_stdlib_tests},
 };
 
 int main(void) {

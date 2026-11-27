@@ -20,13 +20,14 @@ LINKED = [
     'isalnum', 'isalpha', 'isblank', 'iscntrl', 'isdigit', 'isgraph',
     'islower', 'isprint', 'ispunct', 'isspace', 'isupper', 'isxdigit',
     'tolower', 'toupper',
+    'div', 'ldiv', 'lldiv',
 ]
 UNUSED = [
     'memcpy', 'memset', 'memcmp', 'strncat', 'strrchr', 'strcspn', 'strpbrk',
 ]
 EXPORTS = [
     'Measure', 'Compare', 'Search', 'Tokens', 'Classify', 'Convert',
-    'LibraryClassify', 'LibraryConvert',
+    'LibraryClassify', 'LibraryConvert', 'Divide', 'ErrorNumber',
 ]
 
 
@@ -39,6 +40,9 @@ def check_artifact(artifact):
     for export in EXPORTS:
         assert re.search(rf'^\s*\.export __\d+_{export}$', uasm, re.M), (
             export, uasm)
+    # ldiv and lldiv divide 64-bit integers.
+    assert ('SystemInt64.__op_Division__SystemInt64_SystemInt64__SystemInt64'
+            in uasm), uasm
     # Only the library functions the Host calls are linked and raised.
     recovered = (artifact / 'frontend.recovered.mlir').read_text(
         encoding='utf-8')

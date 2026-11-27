@@ -27,6 +27,35 @@ int isxdigit(int) UDONLIBC_RENAME(isxdigit);
 int tolower(int) UDONLIBC_RENAME(tolower);
 int toupper(int) UDONLIBC_RENAME(toupper);
 
+// <errno.h>
+extern int errno UDONLIBC_RENAME(errno);
+
+// <stdlib.h>
+int abs(int) UDONLIBC_RENAME(abs);
+long labs(long) UDONLIBC_RENAME(labs);
+long long llabs(long long) UDONLIBC_RENAME(llabs);
+int atoi(const char *) UDONLIBC_RENAME(atoi);
+long atol(const char *) UDONLIBC_RENAME(atol);
+long long atoll(const char *) UDONLIBC_RENAME(atoll);
+long strtol(const char *__restrict, char **__restrict, int)
+    UDONLIBC_RENAME(strtol);
+unsigned long strtoul(const char *__restrict, char **__restrict, int)
+    UDONLIBC_RENAME(strtoul);
+long long strtoll(const char *__restrict, char **__restrict, int)
+    UDONLIBC_RENAME(strtoll);
+unsigned long long strtoull(const char *__restrict, char **__restrict, int)
+    UDONLIBC_RENAME(strtoull);
+int rand(void) UDONLIBC_RENAME(rand);
+void srand(unsigned) UDONLIBC_RENAME(srand);
+int rand_r(unsigned *) UDONLIBC_RENAME(rand_r);
+long random(void) UDONLIBC_RENAME(random);
+void srandom(unsigned) UDONLIBC_RENAME(srandom);
+// div_t, ldiv_t and lldiv_t are defined only by <stdlib.h>, which must not be
+// included before the feature test macros of the sources.
+#pragma redefine_extname div udonlibc_div
+#pragma redefine_extname ldiv udonlibc_ldiv
+#pragma redefine_extname lldiv udonlibc_lldiv
+
 // <string.h>
 void *memchr(const void *, int, size_t) UDONLIBC_RENAME(memchr);
 int memcmp(const void *, const void *, size_t) UDONLIBC_RENAME(memcmp);

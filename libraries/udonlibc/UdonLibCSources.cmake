@@ -22,6 +22,29 @@ set(UDONLIBC_PICOLIBC_SOURCES
   libc/ctype/isxdigit.c
   libc/ctype/tolower.c
   libc/ctype/toupper.c
+  # <errno.h>: a global errno (__GLOBAL_ERRNO).
+  libc/errno/errno.c
+  # <stdlib.h> integer functions. `long` is 64-bit on the Host.
+  libc/stdlib/abs.c
+  libc/stdlib/labs.c
+  libc/stdlib/llabs.c
+  libc/stdlib/div.c
+  libc/stdlib/ldiv.c
+  libc/stdlib/lldiv.c
+  libc/stdlib/atoi.c
+  libc/stdlib/atol.c
+  libc/stdlib/atoll.c
+  libc/stdio/strtol.c
+  libc/stdio/strtoul.c
+  libc/stdio/strtoll.c
+  libc/stdio/strtoull.c
+  # rand is random, a 64-bit linear congruential generator; rand_r is the
+  # 31-bit minimal standard generator.
+  libc/stdlib/rand.c
+  libc/stdlib/srand.c
+  libc/stdlib/random.c
+  libc/stdlib/srandom.c
+  libc/stdlib/rand_r.c
   # <string.h>
   libc/string/memchr.c
   libc/string/memcmp.c
