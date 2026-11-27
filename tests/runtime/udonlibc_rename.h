@@ -68,6 +68,25 @@ void srandom(unsigned) UDONLIBC_RENAME(srandom);
 #pragma redefine_extname ldiv udonlibc_ldiv
 #pragma redefine_extname lldiv udonlibc_lldiv
 
+// <stdio.h>: the Picolibc sources include Picolibc's own <stdio.h>
+// (tinystdio, through local-stdio.h), whose FILE differs from the UdonLibC
+// FILE, so these functions are renamed without declaring their types.
+#pragma redefine_extname fputc udonlibc_fputc
+#pragma redefine_extname putc udonlibc_putc
+#pragma redefine_extname putchar udonlibc_putchar
+#pragma redefine_extname fputs udonlibc_fputs
+#pragma redefine_extname puts udonlibc_puts
+#pragma redefine_extname fwrite udonlibc_fwrite
+#pragma redefine_extname fflush udonlibc_fflush
+#pragma redefine_extname fgetc udonlibc_fgetc
+#pragma redefine_extname getc udonlibc_getc
+#pragma redefine_extname getchar udonlibc_getchar
+#pragma redefine_extname fgets udonlibc_fgets
+#pragma redefine_extname fread udonlibc_fread
+#pragma redefine_extname feof udonlibc_feof
+#pragma redefine_extname ferror udonlibc_ferror
+#pragma redefine_extname clearerr udonlibc_clearerr
+
 // <string.h>
 void *memchr(const void *, int, size_t) UDONLIBC_RENAME(memchr);
 int memcmp(const void *, const void *, size_t) UDONLIBC_RENAME(memcmp);

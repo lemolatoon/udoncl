@@ -69,15 +69,20 @@ set(UDONLIBC_PICOLIBC_SOURCES
   libc/string/strtok_r.c)
 
 # UdonLibC's own C sources, relative to libraries/udonlibc: the <math.h>
-# functions that have no UnityEngineMathf extern and __fpclassifyf. They are built into
-# udonlibc.mlirbc with the Picolibc sources.
+# functions that have no UnityEngineMathf extern and __fpclassifyf, and the
+# stage-1 <stdio.h> over the link-time hooks udonlibc_write and udonlibc_read,
+# which a backend or the Host defines. They are built into udonlibc.mlirbc
+# with the Picolibc sources.
 set(UDONLIBC_SOURCES
   src/math/classify.c
   src/math/exponent.c
   src/math/fmaf.c
   src/math/fmodf.c
   src/math/rounding.c
-  src/math/sign.c)
+  src/math/sign.c
+  src/stdio/read.c
+  src/stdio/stream.c
+  src/stdio/write.c)
 
 # Udon extern stubs written in MLIR, relative to libraries/udonlibc. Each is
 # built into its own Host link library, udonlibc-<name>.mlirbc.

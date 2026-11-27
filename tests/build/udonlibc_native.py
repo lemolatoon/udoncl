@@ -17,7 +17,7 @@ import sys
 
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
-MODULES = ['string', 'ctype', 'stdlib', 'math']
+MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio']
 
 
 def run(command):
@@ -59,7 +59,9 @@ def main():
     objects = []
     for index, source in enumerate(args.source):
         objects.append(output / f'{index}-{Path(source).stem}{extension}')
-        run([args.clang, *library_flags,
+        # Picolibc's headers come before the UdonLibC replacements, as in
+        # libraries/udonlibc/CMakeLists.txt.
+        run([args.clang, f'-I{picolibc / "libc/include"}', *library_flags,
              *(f'-I{picolibc / include}' for include in args.private_include),
              '-c', picolibc / source, '-o', objects[-1]])
     for source in args.udonlibc_source:

@@ -47,16 +47,45 @@ EXPORTS = [
     'Implemented', 'ClassifyFloat', 'Constants',
 ]
 
+# <stdio.h> over the Host's own udonlibc_write and udonlibc_read
+# (stdio_hook.c). Only the stdio functions the Host calls are linked.
+STDIO_EXPORTS = ['Print', 'Echo', 'SinkByte']
+# puts writes its newline with fputc.
+STDIO_LINKED = ['puts', 'fputs', 'fputc', 'fwrite', 'fgets', 'clearerr',
+                'udonlibc_write', 'udonlibc_read', 'strlen', 'strncpy']
+STDIO_UNUSED = ['fread', 'fgetc', 'putc', 'putchar', 'getc', 'getchar',
+                'fflush', 'feof', 'ferror']
+
 
 def run(command, **kwargs):
     return subprocess.run([str(item) for item in command], **kwargs)
 
 
+def check_exports(uasm, exports):
+    for export in exports:
+        # An export without parameters has no __<n>_ prefix.
+        assert re.search(rf'^\s*\.export (?:__\d+_)?{export}$', uasm,
+                         re.M), (export, uasm)
+
+
+def recovered_functions(artifact):
+    recovered = (artifact / 'frontend.recovered.mlir').read_text(
+        encoding='utf-8')
+    return set(re.findall(r'func\.func (?:private )?@([A-Za-z_0-9]+)',
+                          recovered))
+
+
+def check_linked(artifact, linked, unused):
+    functions = recovered_functions(artifact)
+    for name in linked:
+        assert name in functions, (name, sorted(functions))
+    for name in unused:
+        assert name not in functions, (name, sorted(functions))
+
+
 def check_artifact(artifact):
     uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
-    for export in EXPORTS:
-        assert re.search(rf'^\s*\.export __\d+_{export}$', uasm, re.M), (
-            export, uasm)
+    check_exports(uasm, EXPORTS)
     for name in MATH_EXTERNS:
         assert f'EXTERN, "{name}"' in uasm, (name, uasm)
     assert 'UnityEngineMathf.__Abs__' not in uasm, uasm
@@ -64,14 +93,7 @@ def check_artifact(artifact):
     assert ('SystemInt64.__op_Division__SystemInt64_SystemInt64__SystemInt64'
             in uasm), uasm
     # Only the library functions the Host calls are linked and raised.
-    recovered = (artifact / 'frontend.recovered.mlir').read_text(
-        encoding='utf-8')
-    functions = set(re.findall(r'func\.func (?:private )?@([A-Za-z_0-9]+)',
-                               recovered))
-    for name in LINKED:
-        assert name in functions, (name, sorted(functions))
-    for name in UNUSED:
-        assert name not in functions, (name, sorted(functions))
+    check_linked(artifact, LINKED, UNUSED)
 
 
 def main():
@@ -97,6 +119,10 @@ def main():
     assert library.read_bytes().startswith(b'ML\xefR'), library
     assert (install / 'share/udonlibc/include/picolibc.h').exists()
     assert (install / 'share/udonlibc/include/string.h').exists()
+    # UdonLibC's <stdio.h> replaces Picolibc's.
+    assert '_UDONLIBC_STDIO_H_' in (
+        install / 'share/udonlibc/include/stdio.h').read_text(encoding='utf-8')
+    assert (install / 'share/udonlibc/include/udonlibc/stdio_hooks.h').exists()
     assert (install / 'share/licenses/UdonCL/Picolibc.COPYING').exists()
     # The UdonLibC headers are not among the UdonCL headers of every Host.
     assert not (install / 'include/string.h').exists()
@@ -114,6 +140,22 @@ def main():
     for unity in ['string_unity', 'aggregate_unity']:
         run([args.cmake, '--build', consumer, '--target', unity], check=True)
         check_artifact(consumer / 'udoncl' / unity / 'artifact')
+
+    # <stdio.h> with the Host's own hooks.
+    run([args.cmake, '--build', consumer, '--target', 'stdio_hook_unity'],
+        check=True)
+    artifact = consumer / 'udoncl' / 'stdio_hook_unity' / 'artifact'
+    check_exports((artifact / 'host.uasm').read_text(encoding='utf-8'),
+                  STDIO_EXPORTS)
+    check_linked(artifact, STDIO_LINKED, STDIO_UNUSED)
+
+    # <stdio.h> without a provider of udonlibc_write does not link.
+    missing = run([args.cmake, '--build', consumer, '--target',
+                   'stdio_missing_unity'], text=True, capture_output=True)
+    assert missing.returncode != 0, missing.stdout
+    assert ('Unity library helper requires a definition: udonlibc_write'
+            in missing.stdout + missing.stderr), (missing.stdout,
+                                                  missing.stderr)
 
     # A Host library that does not link UdonLibC::libc does not see the
     # UdonLibC headers.

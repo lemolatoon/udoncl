@@ -39,7 +39,8 @@ operation.
 ## UdonLibC package
 
 - `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
-  the Picolibc sources, UdonLibC's own C sources (`src/math`), the MLIR
+  the Picolibc sources, UdonLibC's own C sources (`src/math`, `src/stdio`),
+  the MLIR
   modules of Udon extern stubs (`src/math/mathf.mlir`), the public include
   directories
   (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
@@ -57,7 +58,12 @@ operation.
   is built (target `udonlibc`, part of `all`): each C source is compiled
   with the Host flags of `udoncl_add_host_library` plus `-ffreestanding
   -fno-builtin` (Clang must not turn the loops of `memcpy` and `memset` into
-  calls of themselves), linked with `llvm-link` and imported with `udonclc
+  calls of themselves). The Picolibc sources see Picolibc's `libc/include`
+  before the UdonLibC replacement headers (`stdio.h`, `math.h`): the
+  `strto*` sources include Picolibc's tinystdio `<stdio.h>` through
+  `local-stdio.h`, while consumers and UdonLibC's own sources see the
+  UdonLibC headers. The objects are linked with `llvm-link` and imported
+  with `udonclc
   --emit-host-link-library` into `udonlibc.mlirbc`. Each extern stub module
   is verified and written as bytecode by `udoncl-opt` into
   `udonlibc-<name>.mlirbc` (`udonlibc-mathf.mlirbc`); the libraries define
@@ -65,7 +71,8 @@ operation.
   installed consumers free of Picolibc builds; they need only udonclc to
   link them.
 - The `UdonCLCompiler` install component puts the link libraries, the headers
-  (`share/udonlibc/include`, apart from the UdonCL headers every Host sees),
+  (`share/udonlibc/include`, apart from the UdonCL headers every Host sees;
+  an UdonLibC header replaces the Picolibc header of the same name),
   `UdonLibCSources.cmake` and `lib/cmake/UdonLibC/UdonLibCConfig.cmake` into
   the prefix, and Picolibc's `COPYING.picolibc` into
   `share/licenses/UdonCL/Picolibc.COPYING`. From a source tree the
@@ -179,6 +186,42 @@ operation.
     No function sets `errno` or raises floating-point exceptions
     (`math_errhandling` is 0).
 
+- `stdio.h` (stage 1): UdonLibC's own header and code
+  (`libraries/udonlibc/src/stdio`), not Picolibc's tinystdio. A tinystdio
+  `FILE` carries `put`, `get` and `flush` function pointers, which need
+  indirect calls, and its `printf`/`scanf` families need varargs; stage 3
+  moves to tinystdio once indirect calls are lowered. It provides `fputc`,
+  `putc`, `putchar`, `fputs`, `puts`, `fwrite`, `fflush`, `fgetc`, `getc`,
+  `getchar`, `fgets`, `fread`, `feof`, `ferror`, `clearerr`, `EOF` and the
+  streams `stdin`, `stdout` and `stderr`, and declares nothing else.
+  - `FILE` is opaque (`struct __file`, spelled as in Picolibc's `wchar.h`).
+    The streams are its only objects: each is one byte of the library array
+    `__udonlibc_streams[3]`, which holds the stream's end-of-file and error
+    indicators, and its index is the stream's file descriptor (0, 1, 2).
+    They are not `FILE` structures because `LinkHostLibraries` links a
+    Host declaration of a library global only if both have the same type,
+    and the Host's incomplete `struct __file` is not the library's (which
+    `llvm-link` also merges with an isomorphic structure such as `div_t`).
+  - Every function reads and writes through two link-time hooks declared
+    in `<udonlibc/stdio_hooks.h>`: `int udonlibc_write(int fd, const void
+    *buf, size_t n)` and `int udonlibc_read(int fd, void *buf, size_t n)`.
+    Each returns the bytes it transferred or -1 on an error; a read of 0 is
+    the end of the file (no input available). Exactly one provider defines
+    them: a bundled backend (`UdonLibC::stdio_buffer`) or the Host's own
+    definitions. A Host that calls a stdio function without a provider fails
+    to compile with "Unity library helper requires a definition:
+    udonlibc_write".
+  - Nothing is buffered. `fwrite`, `fputs` and `fputc` call `udonlibc_write`
+    again for the rest of a partial write; a return of 0 or -1 ends the
+    write and sets the error indicator, and `fwrite` returns the complete
+    elements written. `fflush` has nothing to write and returns 0. `fgetc`
+    and `fgets` read one byte per `udonlibc_read` call, so no byte after a
+    newline is consumed.
+  - The end-of-file indicator is sticky (C11 7.21.7.1): once `udonlibc_read`
+    returned 0, every read returns `EOF` without calling the hook until
+    `clearerr`. A Host that waits for U# to supply more input calls
+    `clearerr(stdin)` before it reads again.
+
 ## Linking at the MLIR level
 
 `LinkHostLibraries` is a dialect-agnostic MLIR pass with archive semantics:
@@ -240,10 +283,11 @@ Clang emits for libc names are normalized to the C calling convention.
 
 1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number
    conversion and `rand`, `errno`, the `float` subset of `math.h`, and
-   `putchar`/`puts`/`fputs`/`fwrite`/`fgetc`/`fgets`. stdio goes through link-time
-   hooks `udonlibc_write`/`udonlibc_read`. The bundled backends are a
-   `Debug.Log` backend and a buffer backend that U# drains and fills; a user
-   may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
+   the byte I/O of `stdio.h` (`putchar`, `puts`, `fputs`, `fwrite`, `fgetc`,
+   `fgets`, `fread`, ...). stdio goes through link-time hooks
+   `udonlibc_write`/`udonlibc_read`. The bundled backends are a buffer
+   backend that U# drains and fills and a `Debug.Log` backend; a user may
+   define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
    nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB).
    Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler, then the `printf` family.
@@ -276,10 +320,18 @@ library functions.
   `<stdlib.h>`. The C `math.h` functions are compared bit for bit with the
   native C library, which the test names with assembler labels
   (`native_truncf` is `truncf`); the extern stubs have no native
-  counterpart.
+  counterpart. The `stdio.h` functions are renamed with
+  `#pragma redefine_extname`, because the Picolibc `strto*` sources include
+  Picolibc's tinystdio `<stdio.h>`, whose `FILE` differs. The stdio test
+  defines `udonlibc_write` and `udonlibc_read` itself: they record the
+  output of each stream, can accept fewer bytes or fail, and read a
+  scripted input.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
   exactly the called library functions were linked, that the `math.h` stubs
   call the expected `UnityEngineMathf` externs, and that a Host library
-  without `UdonLibC::libc` does not find the UdonLibC headers.
+  without `UdonLibC::libc` does not find the UdonLibC headers. A Host that
+  uses `stdio.h` with its own hooks links only the stdio functions it calls;
+  one without a provider of the hooks fails with "requires a definition:
+  udonlibc_write".

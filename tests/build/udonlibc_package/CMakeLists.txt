@@ -29,3 +29,16 @@ udoncl_add_unity_library(aggregate_unity HOST_LIBRARIES aggregate_host)
 
 udoncl_add_host_library(plain_host "${CMAKE_CURRENT_SOURCE_DIR}/host.c")
 udoncl_add_unity_library(plain_unity HOST_LIBRARIES plain_host)
+
+# <stdio.h> with the Host's own udonlibc_write and udonlibc_read.
+udoncl_add_host_library(stdio_hook_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_host.c"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_hook.c")
+target_link_libraries(stdio_hook_host INTERFACE UdonLibC::libc)
+udoncl_add_unity_library(stdio_hook_unity HOST_LIBRARIES stdio_hook_host)
+
+# <stdio.h> without a provider of the hooks fails to link.
+udoncl_add_host_library(stdio_missing_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/stdio_missing.c")
+target_link_libraries(stdio_missing_host INTERFACE UdonLibC::libc)
+udoncl_add_unity_library(stdio_missing_unity HOST_LIBRARIES stdio_missing_host)
