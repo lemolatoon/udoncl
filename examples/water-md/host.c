@@ -225,16 +225,16 @@ static cl_int rebuild_neighbors(void) {
   return CL_SUCCESS;
 }
 
-/* The forces of state B. Every force dispatch reads state B: the forces of
- * state A after a kick are those of B, whose positions the kick keeps. */
-static cl_int forces_of_drifted(void) {
-  cl_int status;
-  SET_ARG(force_kernel, 0, drifted);
-  SET_ARG(force_kernel, 1, neighbors);
-  SET_ARG(force_kernel, 2, forces);
-  LAUNCH_ROWS(force_kernel, 2);
-  return CL_SUCCESS;
-}
+/* The forces of `state` (state A or B) from the neighbor list. A macro, not
+ * a function: every launch site must name its buffers itself, and the Host
+ * lowering does not yet trace a cl_mem through a helper's parameter. */
+#define COMPUTE_FORCES(state)                                                  \
+  do {                                                                         \
+    SET_ARG(force_kernel, 0, state);                                           \
+    SET_ARG(force_kernel, 1, neighbors);                                       \
+    SET_ARG(force_kernel, 2, forces);                                          \
+    LAUNCH_ROWS(force_kernel, 2);                                              \
+  } while (0)
 
 /* `steps` velocity Verlet steps with the Langevin bath, each ending in state
  * A; the neighbor list is rebuilt from A before every WATER_REBUILD_INTERVAL-th
@@ -256,10 +256,9 @@ static cl_int advance(int steps) {
     SET_ARG(drift_kernel, 3, dt);
     SET_ARG(drift_kernel, 4, host_gravity);
     LAUNCH_ROWS(drift_kernel, 4);
-    /* The forces of the drifted positions. */
-    status = forces_of_drifted();
-    if (status != CL_SUCCESS)
-      return status;
+    /* The forces of the drifted positions; the kick keeps them, so they are
+     * also the forces of state A after it. */
+    COMPUTE_FORCES(drifted);
     /* Half kick and the bath, state B -> A. */
     SET_ARG(kick_kernel, 0, drifted);
     SET_ARG(kick_kernel, 1, forces);
@@ -276,17 +275,12 @@ static cl_int advance(int steps) {
   return CL_SUCCESS;
 }
 
-/* Restarts the dynamics from the ice block at rest: uploads it to state A
- * and, for its forces, to state B, then builds its neighbor list and
- * computes its forces. */
+/* Restarts the dynamics from the ice block at rest: uploads it to state A,
+ * then builds its neighbor list and computes its forces. */
 static cl_int start_from_ice(void) {
   cl_int status;
   build_ice_block(initial_state);
   status = clEnqueueWriteBuffer(queue, particles, CL_FALSE, 0,
-                                sizeof(initial_state), initial_state, 0, 0, 0);
-  if (status != CL_SUCCESS)
-    return status;
-  status = clEnqueueWriteBuffer(queue, drifted, CL_FALSE, 0,
                                 sizeof(initial_state), initial_state, 0, 0, 0);
   if (status != CL_SUCCESS)
     return status;
@@ -295,7 +289,8 @@ static cl_int start_from_ice(void) {
   status = rebuild_neighbors();
   if (status != CL_SUCCESS)
     return status;
-  return forces_of_drifted();
+  COMPUTE_FORCES(particles);
+  return CL_SUCCESS;
 }
 
 /* The liquid fraction of state A: a fresh neighbor list, the order of

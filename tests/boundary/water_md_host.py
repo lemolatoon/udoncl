@@ -106,6 +106,10 @@ KERNELS = {
     "water_order": [8192, 2],
     "water_liquid_fraction": [2048, 1],
 }
+# Kernel -> its dispatch sites, one per static buffer combination: the
+# forces of state B in a step and of state A after a (re)start. Every other
+# kernel has one.
+DISPATCH_SITES = {"water_force": 2}
 # Udon heap material slots a program may declare.
 MATERIAL_SLOT_LIMIT = 512
 
@@ -147,13 +151,19 @@ def check_unity_artifact(artifact):
         assert len([arg for arg in kernel["args"] if arg.get("access") == "write"]) == 1, name
 
     # Every dispatch site has its own material slot in the Udon heap; the
-    # Host loops over steps instead of unrolling them, so the sites stay one
-    # per kernel.
+    # Host loops over steps instead of unrolling them, so a kernel has one
+    # site per static buffer combination it is launched on.
     sites = manifest["dispatch_sites"]
     materials = manifest["dispatch_materials"]
-    ids = {kernel["id"] for kernel in kernels.values()}
-    assert len(materials) == len(sites) == len(kernels), (len(materials), len(sites), len(kernels))
-    assert {material["kernel_id"] for material in materials} == ids, materials
+    for name, kernel in kernels.items():
+        expected = DISPATCH_SITES.get(name, 1)
+        site_count = sum(1 for site in sites if site["kernel_id"] == kernel["id"])
+        material_count = sum(1 for material in materials if material["kernel_id"] == kernel["id"])
+        assert site_count == material_count == expected, (name, site_count, material_count, expected)
+    assert len(materials) == len(sites) == sum(DISPATCH_SITES.get(name, 1) for name in kernels), (
+        len(materials),
+        len(sites),
+    )
     assert len(materials) <= MATERIAL_SLOT_LIMIT
 
     binding = (artifact / "binding.cs").read_text(encoding="utf-8")
@@ -375,8 +385,8 @@ def check_initialize_launches(particles, launches):
     count, build_list, mutual, force = launches
     assert count[2] == [particles] and build_list[2] == [particles, count[1]]
     assert mutual[2] == [build_list[1]]
-    # The forces of the initial state read state B, which holds it too.
-    assert force[2][1] == mutual[1] and force[2][0] != particles, force
+    # The forces of the initial state read state A.
+    assert force[2] == [particles, mutual[1]], force
 
 
 def simulate(device, state, steps, seed, temperature=DEFAULT_KELVIN):

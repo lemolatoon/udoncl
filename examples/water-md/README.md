@@ -161,9 +161,11 @@ reproduced. Like `initialize`, the phase starts the step count at 0.
 The Host binds fixed buffers at every dispatch site and loops over steps
 instead of unrolling them. The state ping-pongs between `particles` (A) and a
 private state B. Each step runs drift A → B, the forces of B, and kick B → A;
-the forces of A after a kick are those of B. Every kernel therefore has one
-dispatch site and one Udon heap material slot, which makes 8 of the 512 slots
-for the whole program:
+the forces of A after a kick are those of B. A (re)start computes the forces
+of A itself. Every static buffer combination of a kernel is one dispatch site
+with one Udon heap material slot: the force kernel has two (state A and state
+B) and every other kernel one, which makes 9 of the 512 slots for the whole
+program:
 
 | Work | Dispatches |
 | --- | --- |
