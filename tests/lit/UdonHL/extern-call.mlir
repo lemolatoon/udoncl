@@ -40,3 +40,18 @@ llvm.func @sqrtf(%x: f32) -> f32 {
   %r = udonhl.extern_call "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle"(%x) : (f32) -> f32
   llvm.return %r : f32
 }
+
+// A stub sees a udon_string_t or udon_int32_array_t as an LLVM pointer in
+// its reserved address space (200 or 201) until the Host recovery raises it.
+// CHECK-LABEL: llvm.func @log(
+// CHECK-NEXT: udonhl.extern_call "UnityEngineDebug.__Log__SystemObject__SystemVoid"(%{{.+}}) : (!llvm.ptr<200>) -> ()
+llvm.func @log(%message: !llvm.ptr<200>) {
+  udonhl.extern_call "UnityEngineDebug.__Log__SystemObject__SystemVoid"(%message) : (!llvm.ptr<200>) -> ()
+  llvm.return
+}
+// CHECK-LABEL: llvm.func @sort_range(
+// CHECK-NEXT: udonhl.extern_call "SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__SystemVoid"(%{{.+}}, %{{.+}}, %{{.+}}) : (!llvm.ptr<201>, i32, i32) -> ()
+llvm.func @sort_range(%array: !llvm.ptr<201>, %index: i32, %length: i32) {
+  udonhl.extern_call "SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__SystemVoid"(%array, %index, %length) : (!llvm.ptr<201>, i32, i32) -> ()
+  llvm.return
+}

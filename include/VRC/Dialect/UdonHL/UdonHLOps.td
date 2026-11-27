@@ -237,8 +237,11 @@ def UdonHL_ExternCallOp : Op<UdonHL_Dialect, "extern_call",
     Calls the static Udon extern named by `signature`, for example
     `UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle`. The operands are
     the extern's parameters in order and the optional result is its return
-    value. Every operand and result has an Udon storage type. The extern may
-    have any effect, so the operation is never merged or dropped.
+    value. Every operand and result has an Udon storage type. In an extern
+    stub (an `llvm.func` body) a `udon_string_t` or `udon_int32_array_t` is
+    an `!llvm.ptr<200>` or `!llvm.ptr<201>`, which the Host recovery raises
+    to the UdonHL object pointer. The extern may have any effect, so the
+    operation is never merged or dropped.
   }];
   let arguments = (ins StrAttr:$signature, Variadic<AnyType>:$args);
   let results = (outs Variadic<AnyType>:$results);

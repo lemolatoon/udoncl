@@ -243,6 +243,20 @@ llvm.func @sqrtf(%x: f32) -> f32 {
 }
 ```
 
+A stub sees a `udon_string_t` or `udon_int32_array_t` as `!llvm.ptr<200>`
+or `!llvm.ptr<201>` (the reserved address spaces of `udoncl/string.h` and
+`udoncl/array.h`), and passes it to the extern as the `SystemString` or
+`SystemInt32Array` object; `vrc-raise-llvm-raw-memory` raises the call with
+the stub. Raw C pointers (address space 0) are byte offsets, not Udon
+objects, and are rejected:
+
+```mlir
+llvm.func @sortRange(%array: !llvm.ptr<201>, %index: i32, %length: i32) {
+  udonhl.extern_call "SystemArray.__Sort__SystemArray_SystemInt32_SystemInt32__SystemVoid"(%array, %index, %length) : (!llvm.ptr<201>, i32, i32) -> ()
+  llvm.return
+}
+```
+
 Stage 1 uses externs for `float` math (`UnityEngineMathf`,
 `libraries/udonlibc/src/math/mathf.mlir`), `System.Array.Sort`,
 `System.String` construction and `UnityEngine.Debug.Log`. `spir_func` calls that

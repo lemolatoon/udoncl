@@ -62,3 +62,12 @@ func.func @raw_pointer(%p: !udonhl.ptr<0>) {
   udonhl.extern_call "UnityEngineDebug.__Log__SystemObject__SystemVoid"(%p) : (!udonhl.ptr<0>) -> ()
   return
 }
+
+// -----
+
+// Only the reserved object address spaces are Udon objects in a stub.
+llvm.func @llvm_device_pointer(%p: !llvm.ptr<1>) {
+  // expected-error @+1 {{operand #0 of type '!llvm.ptr<1>' has no Udon storage type}}
+  udonhl.extern_call "UnityEngineDebug.__Log__SystemObject__SystemVoid"(%p) : (!llvm.ptr<1>) -> ()
+  llvm.return
+}

@@ -6,6 +6,7 @@
 #include "udoncl/string.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
@@ -437,13 +438,21 @@ mlir::LogicalResult vrc::udonhl::Int32ArraySetOp::verify() {
 }
 
 namespace {
+bool isObjectAddressSpace(unsigned addressSpace) {
+  return addressSpace == UDONCL_STRING_ADDRESS_SPACE ||
+         addressSpace == UDONCL_INT32_ARRAY_ADDRESS_SPACE;
+}
+
 /// Whether a value of `type` can be passed to or returned from an Udon
 /// extern: a scalar, an Udon string or int array object, or a 1-D typed
-/// array. Raw C pointers and compiler handles are not Udon objects.
+/// array. Raw C pointers and compiler handles are not Udon objects. An
+/// extern stub (an llvm.func body) sees the objects as LLVM pointers in
+/// their reserved address space until the Host recovery raises it.
 bool isExternValueType(mlir::Type type) {
   if (auto pointer = mlir::dyn_cast<vrc::udonhl::PtrType>(type))
-    return pointer.getAddressSpace() == UDONCL_STRING_ADDRESS_SPACE ||
-           pointer.getAddressSpace() == UDONCL_INT32_ARRAY_ADDRESS_SPACE;
+    return isObjectAddressSpace(pointer.getAddressSpace());
+  if (auto pointer = mlir::dyn_cast<mlir::LLVM::LLVMPointerType>(type))
+    return isObjectAddressSpace(pointer.getAddressSpace());
   if (mlir::isa<vrc::vrc::BufferType, vrc::vrc::EventType,
                 vrc::vrc::DispatchDescType, vrc::udonhl::FrameType>(type))
     return false;

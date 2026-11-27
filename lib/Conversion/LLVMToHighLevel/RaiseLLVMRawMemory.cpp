@@ -172,6 +172,24 @@ struct CallPattern : OpConversionPattern<LLVM::CallOp> {
   }
 };
 
+/// An extern stub passes a udon_string_t or udon_int32_array_t as an LLVM
+/// pointer in its object address space; the raised call takes the UdonHL
+/// object pointer.
+struct ExternCallPattern : OpConversionPattern<::vrc::udonhl::ExternCallOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(::vrc::udonhl::ExternCallOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    SmallVector<Type> results;
+    if (failed(getTypeConverter()->convertTypes(op.getResultTypes(), results)))
+      return failure();
+    rewriter.replaceOpWithNewOp<::vrc::udonhl::ExternCallOp>(
+        op, results, op.getSignatureAttr(), adaptor.getArgs());
+    return success();
+  }
+};
+
 struct ReturnPattern : OpConversionPattern<LLVM::ReturnOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1095,11 +1113,17 @@ struct RaiseLLVMRawMemoryPass
       return llvm::none_of(op.getOperandTypes(), containsPointer);
     });
     target.addIllegalOp<LLVM::LLVMFuncOp, LLVM::CallOp, LLVM::ReturnOp>();
+    target.addDynamicallyLegalOp<::vrc::udonhl::ExternCallOp>(
+        [](::vrc::udonhl::ExternCallOp op) {
+          return llvm::none_of(op->getOperandTypes(), containsPointer) &&
+                 llvm::none_of(op->getResultTypes(), containsPointer);
+        });
 
     RewritePatternSet patterns(&getContext());
-    patterns.add<FunctionPattern, CallPattern, ReturnPattern, GlobalPattern,
-                 AllocaPattern, GEPPattern, LoadPattern, StorePattern,
-                 PtrToIntPattern, IntToPtrPattern>(converter, &getContext());
+    patterns.add<FunctionPattern, CallPattern, ExternCallPattern, ReturnPattern,
+                 GlobalPattern, AllocaPattern, GEPPattern, LoadPattern,
+                 StorePattern, PtrToIntPattern, IntToPtrPattern>(converter,
+                                                                 &getContext());
     patterns.add<NullPointerPattern, UndefPointerPattern, PointerComparePattern,
                  NullAddressSpaceCastPattern, PointerSelectPattern,
                  PointerBranchPattern, PointerCondBranchPattern,
