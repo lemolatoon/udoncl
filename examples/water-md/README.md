@@ -116,11 +116,21 @@ It is a 2048 × 4 RGBA32 float texture with four words per texel. Molecule
 texel `t` lies at (`t % 2048`, `t / 2048`). A display shader reads the
 RenderTexture directly, so U# reads no positions.
 
+The binding returns that RenderTexture from `GetParticlesTexture()`, with
+the constants `ParticlesElementCount` (32768), `ParticlesTextureWidth` (2048)
+and `ParticlesTextureHeight` (4). Call `EnsureDeviceBuffersCreated()` (every
+`Start*` method also does) before you read it, and assign it to the display
+material once: it is a RenderTexture asset of the imported library, the same
+for the life of the binding. Its texels are word-packed, not an image: with
+`rgba32_float` the r, g, b and a of a texel are four consecutive float words.
+A shader that draws while a step is in flight sees the state of some step;
+the binding makes no stronger promise (see the accessor's documentation in
+`binding.cs`).
+
 The binding also offers `TryWriteParticles(float[])` and
 `StartReadParticles(float[], receiver, event)`, for a full copy of 32768
 words. The protocol does not use them. A write replaces state A, but the
-forces and the neighbor list of the old state remain until the next rebuild
-or measurement.
+forces and the neighbor list of the old state remain until the next rebuild.
 
 ## How U# drives it
 
@@ -213,6 +223,3 @@ The CTest tests that need the native renderer
 
 - The Unity Package Sample: a U# component, the display shader that reads
   `particles`, and the network sync.
-- The public-buffer texture accessor. The binding exposes no RenderTexture
-  getter for `particles` yet, so a display material cannot be bound from U#
-  through the binding.
