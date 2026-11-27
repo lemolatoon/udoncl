@@ -33,7 +33,8 @@
 // CHECK: %[[ROUND:.+]] = llvm.call @roundf(%[[TRUNC]]) : (f32) -> f32
 // CHECK: %[[EVEN:.+]] = llvm.call @rintf(%[[ROUND]]) : (f32) -> f32
 // CHECK: %[[RINT:.+]] = llvm.call @rintf(%[[EVEN]]) : (f32) -> f32
-// CHECK: %[[SQRT:.+]] = llvm.call @sqrtf(%[[RINT]]) : (f32) -> f32
+// CHECK: %[[NEARBY:.+]] = llvm.call @rintf(%[[RINT]]) : (f32) -> f32
+// CHECK: %[[SQRT:.+]] = llvm.call @sqrtf(%[[NEARBY]]) : (f32) -> f32
 // CHECK: %[[EXP:.+]] = llvm.call @expf(%[[SQRT]]) : (f32) -> f32
 // CHECK: %[[EXP2:.+]] = llvm.call @exp2f(%[[EXP]]) : (f32) -> f32
 // CHECK: %[[LOG:.+]] = llvm.call @logf(%[[EXP2]]) : (f32) -> f32
@@ -58,10 +59,12 @@ module {
     %trunc = llvm.intr.trunc(%ceil) : (f32) -> f32
     %round = llvm.intr.round(%trunc) : (f32) -> f32
     // Without a floating-point environment the rounding mode is always to
-    // nearest, ties to even.
+    // nearest, ties to even, and nearbyint, which differs from rint only in
+    // not raising the inexact exception, is rint.
     %even = llvm.intr.roundeven(%round) : (f32) -> f32
     %rint = llvm.intr.rint(%even) : (f32) -> f32
-    %sqrt = llvm.intr.sqrt(%rint) : (f32) -> f32
+    %nearby = llvm.intr.nearbyint(%rint) : (f32) -> f32
+    %sqrt = llvm.intr.sqrt(%nearby) : (f32) -> f32
     %exp = llvm.intr.exp(%sqrt) : (f32) -> f32
     %exp2 = llvm.intr.exp2(%exp) : (f32) -> f32
     %log = llvm.intr.log(%exp2) : (f32) -> f32

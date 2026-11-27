@@ -23,7 +23,8 @@ namespace {
 /// The C library function an f32 math intrinsic computes, or an empty name.
 /// llvm.intr.fabs is expanded natively before import and is not listed.
 /// roundeven is rintf: without a floating-point environment the rounding
-/// mode is always to nearest, ties to even.
+/// mode is always to nearest, ties to even. nearbyint differs from rint only
+/// in not raising the inexact exception, so it is rintf too.
 StringRef mathLibcallName(Operation *op) {
   return llvm::TypeSwitch<Operation *, StringRef>(op)
       .Case([](LLVM::FFloorOp) { return "floorf"; })
@@ -32,6 +33,7 @@ StringRef mathLibcallName(Operation *op) {
       .Case([](LLVM::RoundOp) { return "roundf"; })
       .Case([](LLVM::RoundEvenOp) { return "rintf"; })
       .Case([](LLVM::RintOp) { return "rintf"; })
+      .Case([](LLVM::NearbyintOp) { return "rintf"; })
       .Case([](LLVM::SqrtOp) { return "sqrtf"; })
       .Case([](LLVM::ExpOp) { return "expf"; })
       .Case([](LLVM::Exp2Op) { return "exp2f"; })

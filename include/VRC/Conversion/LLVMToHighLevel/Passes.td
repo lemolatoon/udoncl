@@ -33,9 +33,10 @@ def RewriteIntrinsicsToLibcallsPass
     non-volatile llvm.intr.memmove back into an `llvm.call` of its C library
     function, and declares the function with the C calling convention when
     the module has no symbol of that name, so that a Host link library
-    resolves it like any other C call. roundeven and rint both become
-    @rintf: without a floating-point environment the rounding mode is
-    always to nearest, ties to even. Fast-math flags are dropped, and a
+    resolves it like any other C call. roundeven, rint and nearbyint
+    become @rintf: without a floating-point environment the rounding mode
+    is always to nearest, ties to even, and nothing observes the inexact
+    exception that only rint raises. Fast-math flags are dropped, and a
     64-bit memmove length is truncated to the 32-bit size_t of the Udon ABI.
     llvm.intr.fabs (expanded natively), memcpy and memset (raised natively)
     and the f64 and vector forms are left alone. A name taken by a symbol
