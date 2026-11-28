@@ -219,6 +219,26 @@ UDONCL_EXPORT int read__text(void) { return 1; }
     harness.rejected('variadic-export', None,
                      'UDONCL_EXPORT cannot be variadic: first', '--host-llvm',
                      variadic)
+    # U# has no function values: an export neither takes a function pointer
+    # that it calls nor returns the address of a function.
+    for name, source, diagnostic in [
+        ('called-parameter',
+         'UDONCL_EXPORT int first(int (*f)(int), int x) {\n'
+         '  return x ? f(x) : 0;\n}\n',
+         'UDONCL_EXPORT parameter f of first is a function pointer, which a '
+         'U# caller cannot pass'),
+        ('function-result',
+         'static int twice(int x) { return 2 * x; }\n'
+         'static int thrice(int x) { return 3 * x; }\n'
+         'typedef int (*unary)(int);\n'
+         'UDONCL_EXPORT unary first(int x) { return x ? twice : thrice; }\n',
+         'UDONCL_EXPORT first returns a function pointer, which U# cannot '
+         'hold'),
+    ]:
+        module = harness.host(f'export-{name}',
+                              f'#include <udoncl/export.h>\n{program}{source}')
+        harness.rejected(f'export-{name}', None, diagnostic, '--host-llvm',
+                         module)
 
     # UDONCL_PUBLIC(type) names a file-scope cl_mem variable as a public
     # Device buffer whose elements have that type.

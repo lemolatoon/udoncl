@@ -5,6 +5,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Support/raw_ostream.h"
@@ -30,6 +31,58 @@ std::optional<StringRef> annotationString(const ConstantStruct &entry) {
   if (!annotation || !annotation->isCString())
     return std::nullopt;
   return annotation->getAsCString();
+}
+
+/// The values that carry `value` through selects and phis, with `value`.
+SmallVector<const Value *> carriedValues(const Value *value) {
+  SmallVector<const Value *> values{value};
+  SmallPtrSet<const Value *, 8> seen{value};
+  for (size_t next = 0; next < values.size(); ++next)
+    for (const User *user : values[next]->users())
+      if ((isa<SelectInst>(user) &&
+           cast<SelectInst>(user)->getCondition() != values[next]) ||
+          isa<PHINode>(user))
+        if (seen.insert(user).second)
+          values.push_back(user);
+  return values;
+}
+
+/// Whether a parameter is called as a function pointer, through selects and
+/// phis.
+bool calledParameter(const Argument &argument) {
+  if (!argument.getType()->isPointerTy())
+    return false;
+  for (const Value *value : carriedValues(&argument))
+    for (const Use &use : value->uses())
+      if (auto *call = dyn_cast<CallBase>(use.getUser());
+          call && call->isCallee(&use))
+        return true;
+  return false;
+}
+
+/// Whether a function returns the address of a function, through selects
+/// and phis.
+bool returnsFunction(const Function &function) {
+  if (!function.getReturnType()->isPointerTy())
+    return false;
+  for (const BasicBlock &block : function)
+    if (auto *returned = dyn_cast<ReturnInst>(block.getTerminator())) {
+      SmallVector<const Value *> pending{returned->getReturnValue()};
+      SmallPtrSet<const Value *, 8> seen;
+      while (!pending.empty()) {
+        const Value *value = pending.pop_back_val()->stripPointerCasts();
+        if (!seen.insert(value).second)
+          continue;
+        if (isa<Function>(value))
+          return true;
+        if (auto *select = dyn_cast<SelectInst>(value))
+          pending.append({select->getTrueValue(), select->getFalseValue()});
+        else if (auto *phi = dyn_cast<PHINode>(value))
+          pending.append(phi->incoming_values().begin(),
+                         phi->incoming_values().end());
+      }
+    }
+  return false;
 }
 
 /// The element type a UDONCL_PUBLIC(type) annotation names.
@@ -207,6 +260,21 @@ mlir::FailureOr<HostAnnotations> readHostAnnotations(const llvm::Module &module,
     if (function->isVarArg()) {
       diagnostics << macro << " cannot be variadic: " << function->getName()
                   << "\n";
+      return mlir::failure();
+    }
+    // U# has no function values (Host function pointers are ids of the
+    // whole program).
+    for (const Argument &argument : function->args())
+      if (calledParameter(argument)) {
+        diagnostics << macro << " parameter " << argument.getName() << " of "
+                    << function->getName()
+                    << " is a function pointer, which a U# caller cannot "
+                       "pass\n";
+        return mlir::failure();
+      }
+    if (returnsFunction(*function)) {
+      diagnostics << macro << " " << function->getName()
+                  << " returns a function pointer, which U# cannot hold\n";
       return mlir::failure();
     }
     if (kind == kWhileBusyAnnotation) {
