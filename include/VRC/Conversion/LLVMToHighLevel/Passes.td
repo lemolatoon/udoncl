@@ -128,6 +128,29 @@ def ExpandScalarIntrinsicsPass
     alone.
   }];
 }
+def FoldUnreachableBranchesPass
+    : Pass<"vrc-fold-unreachable-branches", "mlir::ModuleOp"> {
+  let summary = "Fold LLVM branches into blocks that only hold llvm.unreachable";
+  let description = [{
+    Clang makes the default of a `switch` that covers every value its
+    condition can take a block that holds only `llvm.unreachable`, which is
+    the canonical LLVM form, and the Host recovery raises no
+    `llvm.unreachable`. Reaching such a block is undefined behavior, so
+    every branch into it is folded away:
+
+    - a switch whose default is such a block takes its last case as the
+      default (with that case's operands) and drops the case; a switch
+      whose default is reachable drops the cases into such a block; a
+      switch left without cases becomes an `llvm.br` to its default;
+    - an `llvm.cond_br` with one such successor becomes an `llvm.br` to
+      the other.
+
+    The blocks left without predecessors are erased. A block with any
+    other operation before `llvm.unreachable` (a call that does not return,
+    for example) is left alone, as is a block that every path reaches, for
+    the recovery to reject.
+  }];
+}
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
   let summary = "Raise proven scalar LLVM functions and CFG to func/arith/cf";
   let description = [{

@@ -5,6 +5,7 @@ add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   LowerHostVariadics.cpp
   RewriteIntrinsicsToLibcalls.cpp
   ExpandScalarIntrinsics.cpp
+  FoldUnreachableBranches.cpp
   RaiseLLVMToScalar.cpp
   RaiseLLVMMemory.cpp
   RaiseLLVMRawMemory.cpp

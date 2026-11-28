@@ -1848,6 +1848,8 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
   // Varargs are lowered on the whole linked program.
   cleanup.addPass(::vrc::createLowerHostVariadicsPass());
   cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
+  // Clang's switch defaults that are undefined behavior.
+  cleanup.addPass(::vrc::createFoldUnreachableBranchesPass());
   cleanup.addPass(createSROA());
   cleanup.addPass(createMem2Reg());
   cleanup.addPass(createCanonicalizerPass());
@@ -2859,6 +2861,8 @@ int main(int argc, char **argv) {
       // Varargs are lowered on the whole linked program.
       cleanup.addPass(::vrc::createLowerHostVariadicsPass());
       cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
+      // Clang's switch defaults that are undefined behavior.
+      cleanup.addPass(::vrc::createFoldUnreachableBranchesPass());
       cleanup.addPass(createSROA());
       cleanup.addPass(createMem2Reg());
       cleanup.addPass(createCanonicalizerPass());
