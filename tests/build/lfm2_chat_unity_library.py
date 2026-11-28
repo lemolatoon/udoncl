@@ -23,6 +23,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -60,6 +61,8 @@ onnx_fetch = fetcher("fetch_lfm2_onnx")
 tokenizer_fetch = fetcher("fetch_lfm2_tokenizer")
 model = Path(onnx_fetch.ensure(onnx_fetch.default_cache()))
 tokenizer = Path(tokenizer_fetch.ensure(tokenizer_fetch.default_cache()))
+# Embedding, Layers 4/8/12/16, and final RMSNorm of the pinned graph.
+capture_sites = {0: 251, 87: 234, 170: 234, 264: 234, 358: 4107, 360: 218}
 
 sdk = output / "sdk"
 run([args.cmake, "--install", Path(args.project_build).resolve(),
@@ -77,6 +80,7 @@ run([
     f"-DUDONCL_ONNX_FRONTEND_EXECUTABLE={Path(args.onnx_frontend).resolve().as_posix()}",
     f"-DUDONCL_LFM2_ONNX_MODEL={model.as_posix()}",
     f"-DUDONCL_LFM2_TOKENIZER_DIRECTORY={tokenizer.as_posix()}",
+    "-DUDONCL_LFM2_CAPTURE_DISPATCH_SITES=" + ";".join(map(str, capture_sites)),
 ], timeout=1800)
 print(f"configured in {time.perf_counter() - started:.0f} s")
 run([args.cmake, "--build", example, "--target", "lfm2-chat"], timeout=1800)
@@ -95,6 +99,30 @@ assert completion.index("wordReadbackObserver.SendCustomEvent(") < completion.in
 manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
 assert manifest["ready_for_unity"] is True
 assert manifest["program"]["texel_format"] == "rgba32_float", manifest["program"]
+host = assembly.read_text(encoding="utf-8")
+assert host.count("PUSH, __udoncl_capture_dispatch_enabled\n") == len(capture_sites)
+blit = (
+    'EXTERN, "VRCSDKBaseVRCGraphics.__Blit__UnityEngineTexture_'
+    'UnityEngineRenderTexture_UnityEngineMaterial__SystemVoid"'
+)
+for site, kernel in capture_sites.items():
+    assert manifest["dispatch_materials"][site]["kernel_id"] == kernel
+    assert f".export __udoncl_capture_dispatch_target_{site}\n" in host
+    draws = [
+        f"PUSH, __udoncl_target_dispatch_material_{site}",
+        f"PUSH, __udoncl_dispatch_material_{site}",
+        blit,
+        "PUSH, __udoncl_capture_dispatch_enabled",
+        r"JUMP_IF_FALSE, 0x[0-9A-Fa-f]+",
+        f"PUSH, __udoncl_target_dispatch_material_{site}",
+        f"PUSH, __udoncl_capture_dispatch_target_{site}",
+        "PUSH, __udoncl_capture_dispatch_material",
+        blit,
+    ]
+    pattern = "\n        ".join(
+        line if line.startswith("JUMP_IF_FALSE") else re.escape(line) for line in draws
+    )
+    assert re.search(pattern, host), (site, kernel)
 exports = {entry["public_name"] for entry in manifest["exports"]}
 assert exports == {
     "Initialize", "BeginMessage", "ContinueMessage", "Generate",

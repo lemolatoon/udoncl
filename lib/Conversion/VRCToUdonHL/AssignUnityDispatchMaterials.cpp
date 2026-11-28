@@ -20,6 +20,7 @@
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 
 using namespace mlir;
@@ -42,6 +43,14 @@ struct AssignUnityDispatchMaterialsPass
     Builder builder(module.getContext());
     // Material slot -> kernel id, in first-use order.
     llvm::MapVector<StringAttr, int32_t> materials;
+    llvm::DenseSet<int64_t> remaining;
+    for (int64_t site : captureSites) {
+      if (site < 0 || !remaining.insert(site).second) {
+        module.emitError() << "invalid or duplicate dispatch capture site "
+                           << site;
+        return signalPassFailure();
+      }
+    }
     int64_t assigned = 0;
     WalkResult result = module.walk([&](::vrc::vrc::DispatchOp dispatch) {
       auto slot = dispatch->getAttrOfType<StringAttr>(kMaterialSlotAttr);
@@ -49,6 +58,9 @@ struct AssignUnityDispatchMaterialsPass
         return WalkResult::advance();
       int32_t kernelId = static_cast<int32_t>(dispatch.getKernelId());
       if (maxMaterials <= 0 || assigned < maxMaterials) {
+        if (remaining.erase(assigned))
+          dispatch->setAttr("vrc.unity_dispatch_capture_site",
+                            builder.getI64IntegerAttr(assigned));
         slot = builder.getStringAttr("__udoncl_dispatch_material_" +
                                      std::to_string(assigned++));
         dispatch->setAttr(kMaterialSlotAttr, slot);
@@ -65,6 +77,11 @@ struct AssignUnityDispatchMaterialsPass
     });
     if (result.wasInterrupted())
       return signalPassFailure();
+    if (!remaining.empty()) {
+      module.emitError() << "dispatch capture site " << *remaining.begin()
+                         << " has no per-site material";
+      return signalPassFailure();
+    }
     numSharedMaterials = materials.size() - static_cast<size_t>(assigned);
     SmallVector<Attribute> entries;
     for (auto [slot, kernelId] : materials)

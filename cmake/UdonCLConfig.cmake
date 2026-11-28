@@ -731,7 +731,8 @@ function(udoncl_add_unity_library target)
   set(_options OMIT_INTERMEDIATE_IR ONNX_PUBLIC_TENSOR_BUFFERS)
   set(_one_value CONFIG OUTPUT_DIRECTORY RUNTIME_VALIDATION BINDING_NAMESPACE
       BINDING_CLASS DEVICE_TEXEL_FORMAT)
-  set(_multi_value LIBRARIES HOST_LIBRARIES DEVICE_LIBRARIES DEVICE_WORK_BUDGET)
+  set(_multi_value LIBRARIES HOST_LIBRARIES DEVICE_LIBRARIES DEVICE_WORK_BUDGET
+      CAPTURE_DISPATCH_SITES)
   cmake_parse_arguments(PARSE_ARGV 1 ARG "${_options}" "${_one_value}" "${_multi_value}")
   list(APPEND ARG_HOST_LIBRARIES ${ARG_LIBRARIES})
   list(APPEND ARG_DEVICE_LIBRARIES ${ARG_LIBRARIES})
@@ -763,6 +764,7 @@ function(udoncl_add_unity_library target)
   _udoncl_resolve_runtime_validation("${ARG_RUNTIME_VALIDATION}"
                                      _runtime_validation)
   list(JOIN ARG_DEVICE_WORK_BUDGET "," _device_work_budget)
+  list(JOIN ARG_CAPTURE_DISPATCH_SITES "," _capture_dispatch_sites)
 
   set(_host_modules)
   set(_host_seen_sources)
@@ -987,6 +989,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_BINDING_CLASS=${ARG_BINDING_CLASS}"
             "-DUDONCL_DEVICE_TEXEL_FORMAT=${ARG_DEVICE_TEXEL_FORMAT}"
             "-DUDONCL_DEVICE_WORK_BUDGET=${_device_work_budget}"
+            "-DUDONCL_CAPTURE_DISPATCH_SITES=${_capture_dispatch_sites}"
             -P "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
     DEPENDS "${UDONCLC_EXECUTABLE}" ${_host_module}

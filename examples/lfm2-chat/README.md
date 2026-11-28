@@ -124,6 +124,24 @@ table says otherwise.
   logits and the conv state in `initialize`, the mask and the KV cache in
   every run.
 
+## Capture intermediate activations
+
+A Unity exhibit can configure the pinned model with
+`-DUDONCL_LFM2_CAPTURE_DISPATCH_SITES="0;87;170;264;358;360"` to add GPU
+capture points after the embedding, layers 4, 8, 12, and 16, and final
+RMSNorm. These indices refer to the generated per-site materials. Verify
+the mapping against the artifact after any model or lowering change. The
+default build adds no capture instructions.
+
+The Host exports `__udoncl_capture_dispatch_material` and one
+`__udoncl_capture_dispatch_target_<site>` render texture slot per selected
+site. Set these to a capture material and separate initialized render
+textures before setting `__udoncl_capture_dispatch_enabled` to true. Each
+configured site Blits its just-written output through this material before
+the next Host operation can reuse the buffer. The supplied shader reads
+the dispatch output as `_MainTex`. Disable capture when the snapshots
+should be held. This adds no CPU readback.
+
 ## Tests
 
 `lfm2-chat-host` (`tests/boundary/lfm2_chat_host.py`) runs `lfm2_chat.c`
