@@ -1,7 +1,9 @@
 using Lemolatoon.Udoncl.Generated;
 using UdonSharp;
 using UnityEngine;
+using VRC.SDK3.UdonNetworkCalling;
 using VRC.SDKBase;
+using VRC.Udon.Common.Interfaces;
 
 // Melts an ice block of 4096 mW water molecules with the players' hands.
 // Every player runs the dynamics of examples/water-md on their own GPU and
@@ -10,6 +12,10 @@ using VRC.SDKBase;
 // heaters) into the 8 x 8 x 8 grid of target temperatures and periodically
 // measures the liquid fraction of every cell; both are synced, so a player
 // who joins late pre-melts the cells that melted before they came.
+//
+// The exhibit idles until a player sends _StartWater; the owner then starts
+// a run that every player initializes. _StopWater (owner only) ends it, and
+// _HeatWater asks the owner to heat a spot for a few seconds.
 //
 // Put this behaviour on a GameObject with a MeshFilter and a MeshRenderer
 // whose material uses "UdonCL/Samples/Water MD Particles". The box
@@ -33,6 +39,11 @@ public class WaterMd : UdonSharpBehaviour
     // fraction, as initialize_from_liquid_fraction heats only those cells.
     private const int PremeltLiquid = 500;
     private const int ClSuccess = 0;
+
+    // The grid initialize starts the Host with (0.1 K units, 230 K).
+    private const int InitialTemperature = 2300;
+    private const int NoRun = -1;
+    private const float ButtonRequestInterval = 1.0f;
 
     [SerializeField]
     private UdonclWaterMdBinding binding;
@@ -67,6 +78,14 @@ public class WaterMd : UdonSharpBehaviour
     [SerializeField]
     private Transform[] heaters = new Transform[0];
 
+    [Tooltip("Optional position of the Heat button's heat source inside the box.")]
+    [SerializeField]
+    private Transform desktopHeater;
+
+    [Tooltip("Seconds of heating from one Heat button press.")]
+    [SerializeField]
+    private float desktopHeatSeconds = 6.0f;
+
     [Tooltip("Seconds between the owner's updates of the heated cells.")]
     [SerializeField]
     private float gridInterval = 0.25f;
@@ -86,6 +105,16 @@ public class WaterMd : UdonSharpBehaviour
     [UdonSynced]
     private bool fractionMeasured;
 
+    [UdonSynced]
+    private bool running;
+
+    // Start increments this even if a client has not received the preceding Stop.
+    [UdonSynced]
+    private int runId;
+
+    private int localRunId = NoRun;
+    private bool ready;
+    private bool disabled;
     private bool initialized;
     private bool failed;
 
@@ -103,84 +132,168 @@ public class WaterMd : UdonSharpBehaviour
     private int[] uploadFraction;
     private int[] scratchGrid;
 
-    // The synced grid holds the owner's grid: this player owns it or has
-    // received it. Until then it is not uploaded.
-    private bool gridKnown;
-    private bool lateJoinChecked;
     private bool lateJoinPending;
     private bool measurePending;
     private float nextMeasureTime;
     private float nextGridTime;
+    private float nextStartRequest;
+    private float nextHeatRequest;
+    private float desktopHeatUntil;
     private VRCPlayerApi[] players;
+    private MeshRenderer displayRenderer;
+    private Mesh displayMesh;
     private Material material;
 
     private void OnEnable()
     {
-        // One frame later every behaviour, the binding included, is ready.
-        SendCustomEventDelayedFrames(nameof(InitializeWater), 1);
+        disabled = false;
+        SetDisplay(false);
+        SendCustomEventDelayedFrames(nameof(_EnableWater), 1);
+    }
+
+    public void _EnableWater()
+    {
+        if (disabled)
+            return;
+        ready = true;
+        SetDisplay(initialized && IsCurrentRun());
     }
 
     private void OnDisable()
     {
-        DisposeWater();
+        ready = false;
+        disabled = true;
+        SetDisplay(false);
+        _DisposeDisabledWater();
     }
 
-    public void DisposeWater()
+    public void _DisposeDisabledWater()
+    {
+        if (!disabled)
+            return;
+        if (inFlight || !DisposeWater())
+            SendCustomEventDelayedFrames(nameof(_DisposeDisabledWater), 1);
+        else
+            localRunId = NoRun;
+    }
+
+    private bool DisposeWater()
     {
         if (!initialized)
-            return;
+            return true;
         int openclStatus;
         int status = binding.TryDispose(out openclStatus);
         if (status == UdonclWaterMdBinding.StatusBusy)
-        {
-            // A command is in flight; dispose once it completes.
-            SendCustomEventDelayedFrames(nameof(DisposeWater), 1);
-            return;
-        }
+            return false;
         initialized = false;
-        inFlight = false;
-        if (status != UdonclWaterMdBinding.StatusSuccess || openclStatus != ClSuccess)
-            Debug.LogError(
-                "Water MD: Dispose failed with status "
-                    + status
-                    + " and OpenCL status "
-                    + openclStatus
-            );
+        Succeeded("Dispose", status, openclStatus);
+        return true;
     }
 
-    public void InitializeWater()
+    // The button requests Start from the current owner without taking ownership.
+    public void _StartWater()
     {
-        if (initialized || inFlight || failed)
+        if (!ready || running || !Networking.IsNetworkSettled || Time.time < nextStartRequest)
             return;
+        nextStartRequest = Time.time + ButtonRequestInterval;
+        if (Networking.IsOwner(gameObject))
+            _ReceiveWaterStart(runId);
+        else
+            SendCustomNetworkEvent(NetworkEventTarget.Owner, nameof(_ReceiveWaterStart), runId);
+    }
+
+    [NetworkCallable(maxEventsPerSecond: 1)]
+    public void _ReceiveWaterStart(int expectedRunId)
+    {
+        if (
+            !ready
+            || !Networking.IsNetworkSettled
+            || !Networking.IsOwner(gameObject)
+            || running
+            || expectedRunId != runId
+        )
+            return;
+        int cold = Mathf.Clamp(baseTemperature, 0, MaxTemperature);
+        for (int cell = 0; cell < Cells; cell++)
+        {
+            syncedGrid[cell] = cold;
+            syncedFraction[cell] = 0;
+        }
+        fractionMeasured = false;
+        desktopHeatUntil = 0.0f;
+        runId++;
+        running = true;
+        RequestSerialization();
+    }
+
+    // The underscore keeps this local UI event out of legacy network events.
+    public void _StopWater()
+    {
+        if (!Networking.IsOwner(gameObject) || !running)
+            return;
+        running = false;
+        desktopHeatUntil = 0.0f;
+        SetDisplay(false);
+        RequestSerialization();
+    }
+
+    public void _HeatWater()
+    {
+        if (!running || !Networking.IsNetworkSettled || Time.time < nextHeatRequest)
+            return;
+        nextHeatRequest = Time.time + ButtonRequestInterval;
+        if (Networking.IsOwner(gameObject))
+            _ReceiveDesktopHeat(runId);
+        else
+            SendCustomNetworkEvent(NetworkEventTarget.Owner, nameof(_ReceiveDesktopHeat), runId);
+    }
+
+    [NetworkCallable(maxEventsPerSecond: 1)]
+    public void _ReceiveDesktopHeat(int expectedRunId)
+    {
+        if (
+            !initialized
+            || failed
+            || !Networking.IsOwner(gameObject)
+            || !IsCurrentRun()
+            || expectedRunId != runId
+        )
+            return;
+        if (Time.time >= desktopHeatUntil)
+            desktopHeatUntil = Time.time + Mathf.Clamp(desktopHeatSeconds, 0.5f, 30.0f);
+    }
+
+    private bool IsCurrentRun()
+    {
+        return ready && running && localRunId == runId;
+    }
+
+    private void InitializeWater()
+    {
         if (binding == null)
         {
+            failed = true;
             Debug.LogError("Water MD: assign the UdonclWaterMdBinding instance.");
             return;
         }
-        appliedGrid = new int[Cells];
-        uploadGrid = new int[Cells];
-        uploadFraction = new int[Cells];
-        scratchGrid = new int[Cells];
-        players = new VRCPlayerApi[82];
-        for (int cell = 0; cell < Cells; cell++)
-            appliedGrid[cell] = baseTemperature;
-        if (Networking.IsOwner(gameObject))
+        if (appliedGrid == null)
         {
-            // The owner starts the shared grid; it never joins late.
-            for (int cell = 0; cell < Cells; cell++)
-                syncedGrid[cell] = baseTemperature;
-            gridKnown = true;
-            lateJoinChecked = true;
+            appliedGrid = new int[Cells];
+            uploadGrid = new int[Cells];
+            uploadFraction = new int[Cells];
+            scratchGrid = new int[Cells];
+            players = new VRCPlayerApi[82];
         }
+        for (int cell = 0; cell < Cells; cell++)
+            appliedGrid[cell] = InitialTemperature;
 
         // Initialize builds the ice block at rest at 230 K everywhere.
         inFlight = true;
-        int status = binding.StartInitialize(seed, this, nameof(OnWaterInitialized));
-        if (!Started("StartInitialize", status))
-            SendCustomEventDelayedFrames(nameof(InitializeWater), 1);
+        int status = binding.StartInitialize(seed, this, nameof(_OnWaterInitialized));
+        Started("StartInitialize", status);
     }
 
-    public void OnWaterInitialized()
+    public void _OnWaterInitialized()
     {
         inFlight = false;
         int openclStatus = ClSuccess;
@@ -190,11 +303,34 @@ public class WaterMd : UdonSharpBehaviour
         if (!Succeeded("Initialize", status, openclStatus))
             return;
         initialized = true;
+        if (!IsCurrentRun())
+            return;
         BindDisplay();
+        SetDisplay(true);
         // The Host starts at 230 K everywhere; upload any other grid.
         CheckGrid();
+        // Take the latest measured fraction at initialization, including
+        // when local GPU commands from an old run delayed this start.
+        if (fractionMeasured)
+        {
+            for (int cell = 0; cell < Cells; cell++)
+            {
+                if (syncedFraction[cell] <= PremeltLiquid)
+                    continue;
+                lateJoinPending = true;
+                break;
+            }
+        }
         nextMeasureTime = Time.time + measureInterval;
         nextGridTime = Time.time;
+    }
+
+    private void SetDisplay(bool visible)
+    {
+        if (displayRenderer == null)
+            displayRenderer = GetComponent<MeshRenderer>();
+        if (displayRenderer != null && displayRenderer.enabled != visible)
+            displayRenderer.enabled = visible;
     }
 
     // Builds the quad mesh the shader draws from vertex ids, and hands the
@@ -202,35 +338,38 @@ public class WaterMd : UdonSharpBehaviour
     private void BindDisplay()
     {
         MeshFilter filter = GetComponent<MeshFilter>();
-        MeshRenderer meshRenderer = GetComponent<MeshRenderer>();
-        if (filter == null || meshRenderer == null)
+        if (filter == null || displayRenderer == null)
         {
             Debug.LogWarning(
                 "Water MD: add a MeshFilter and a MeshRenderer to draw the molecules."
             );
             return;
         }
-        Mesh mesh = new Mesh();
-        mesh.vertices = new Vector3[Molecules * 4];
-        int[] triangles = new int[Molecules * 6];
-        for (int molecule = 0; molecule < Molecules; molecule++)
+        if (displayMesh == null)
         {
-            int vertex = molecule * 4;
-            int index = molecule * 6;
-            triangles[index] = vertex;
-            triangles[index + 1] = vertex + 1;
-            triangles[index + 2] = vertex + 2;
-            triangles[index + 3] = vertex;
-            triangles[index + 4] = vertex + 2;
-            triangles[index + 5] = vertex + 3;
+            displayMesh = new Mesh();
+            displayMesh.vertices = new Vector3[Molecules * 4];
+            int[] triangles = new int[Molecules * 6];
+            for (int molecule = 0; molecule < Molecules; molecule++)
+            {
+                int vertex = molecule * 4;
+                int index = molecule * 6;
+                triangles[index] = vertex;
+                triangles[index + 1] = vertex + 1;
+                triangles[index + 2] = vertex + 2;
+                triangles[index + 3] = vertex;
+                triangles[index + 4] = vertex + 2;
+                triangles[index + 5] = vertex + 3;
+            }
+            displayMesh.triangles = triangles;
+            Vector3 size = new Vector3(BoxX, BoxY, BoxZ) * metresPerAngstrom;
+            displayMesh.bounds = new Bounds(size * 0.5f, size);
+            filter.sharedMesh = displayMesh;
         }
-        mesh.triangles = triangles;
-        Vector3 size = new Vector3(BoxX, BoxY, BoxZ) * metresPerAngstrom;
-        mesh.bounds = new Bounds(size * 0.5f, size);
-        filter.sharedMesh = mesh;
 
         binding.EnsureDeviceBuffersCreated();
-        material = meshRenderer.material;
+        if (material == null)
+            material = displayRenderer.material;
         material.SetTexture("_Particles", binding.GetParticlesTexture());
         material.SetTexture("_Order", binding.GetOrderTexture());
         material.SetFloat("_ParticlesWidth", (float)UdonclWaterMdBinding.ParticlesTextureWidth);
@@ -241,8 +380,29 @@ public class WaterMd : UdonSharpBehaviour
 
     private void Update()
     {
-        if (!initialized || failed)
+        if (!ready)
             return;
+        if (!IsCurrentRun())
+        {
+            SetDisplay(false);
+            // Retire the old Host after its callback, even if a Start for a
+            // replacement run arrived before this client saw the Stop.
+            if (inFlight || !DisposeWater() || !running)
+                return;
+            localRunId = runId;
+            gridPending = false;
+            lateJoinPending = false;
+            measurePending = false;
+            failed = false;
+        }
+        if (failed)
+            return;
+        if (!initialized)
+        {
+            if (!inFlight)
+                InitializeWater();
+            return;
+        }
         if (Networking.IsOwner(gameObject) && Time.time >= nextGridTime)
         {
             nextGridTime = Time.time + gridInterval;
@@ -270,7 +430,7 @@ public class WaterMd : UdonSharpBehaviour
                 uploadGrid[cell] = syncedGrid[cell];
             gridPending = false;
             inFlight = true;
-            status = binding.StartSetTemperatureGrid(uploadGrid, this, nameof(OnGridSet));
+            status = binding.StartSetTemperatureGrid(uploadGrid, this, nameof(_OnGridSet));
             if (!Started("StartSetTemperatureGrid", status))
                 gridPending = true;
         }
@@ -283,7 +443,7 @@ public class WaterMd : UdonSharpBehaviour
             status = binding.StartInitializeFromLiquidFraction(
                 uploadFraction,
                 this,
-                nameof(OnPremelted)
+                nameof(_OnPremelted)
             );
             if (!Started("StartInitializeFromLiquidFraction", status))
                 lateJoinPending = true;
@@ -292,14 +452,14 @@ public class WaterMd : UdonSharpBehaviour
         {
             measurePending = false;
             inFlight = true;
-            status = binding.StartMeasureLiquidFraction(this, nameof(OnMeasured));
+            status = binding.StartMeasureLiquidFraction(this, nameof(_OnMeasured));
             if (!Started("StartMeasureLiquidFraction", status))
                 measurePending = true;
         }
         else
         {
             inFlight = true;
-            status = binding.StartStep(stepsPerFrame, this, nameof(OnStepped));
+            status = binding.StartStep(stepsPerFrame, this, nameof(_OnStepped));
             Started("StartStep", status);
         }
     }
@@ -339,7 +499,7 @@ public class WaterMd : UdonSharpBehaviour
         );
     }
 
-    public void OnStepped()
+    public void _OnStepped()
     {
         inFlight = false;
         int openclStatus = ClSuccess;
@@ -349,14 +509,14 @@ public class WaterMd : UdonSharpBehaviour
         Succeeded("Step", status, openclStatus);
     }
 
-    public void OnGridSet()
+    public void _OnGridSet()
     {
         inFlight = false;
         int openclStatus = ClSuccess;
         int status = binding.GetSetTemperatureGridStatus();
         if (status == UdonclWaterMdBinding.StatusSuccess)
             status = binding.TryGetSetTemperatureGridResult(out openclStatus);
-        if (!Succeeded("SetTemperatureGrid", status, openclStatus))
+        if (!Succeeded("SetTemperatureGrid", status, openclStatus) || !IsCurrentRun())
             return;
         for (int cell = 0; cell < Cells; cell++)
             appliedGrid[cell] = uploadGrid[cell];
@@ -364,25 +524,25 @@ public class WaterMd : UdonSharpBehaviour
         CheckGrid();
     }
 
-    public void OnPremelted()
+    public void _OnPremelted()
     {
         inFlight = false;
         int openclStatus = ClSuccess;
         int status = binding.GetInitializeFromLiquidFractionStatus();
         if (status == UdonclWaterMdBinding.StatusSuccess)
             status = binding.TryGetInitializeFromLiquidFractionResult(out openclStatus);
-        if (Succeeded("InitializeFromLiquidFraction", status, openclStatus))
+        if (Succeeded("InitializeFromLiquidFraction", status, openclStatus) && IsCurrentRun())
             Debug.Log("Water MD: pre-melted the cells that melted before this player joined.");
     }
 
-    public void OnMeasured()
+    public void _OnMeasured()
     {
         inFlight = false;
         int openclStatus = ClSuccess;
         int status = binding.GetMeasureLiquidFractionStatus();
         if (status == UdonclWaterMdBinding.StatusSuccess)
             status = binding.TryGetMeasureLiquidFractionResult(out openclStatus);
-        if (!Succeeded("MeasureLiquidFraction", status, openclStatus))
+        if (!Succeeded("MeasureLiquidFraction", status, openclStatus) || !IsCurrentRun())
             return;
         // The order texture now holds the order of every molecule.
         if (material != null)
@@ -398,36 +558,26 @@ public class WaterMd : UdonSharpBehaviour
 
     public override void OnDeserialization()
     {
-        gridKnown = true;
-        CheckGrid();
-        if (lateJoinChecked)
-            return;
-        // The first state this player receives: the cells that melted before
-        // they joined, if any did, are pre-melted once.
-        lateJoinChecked = true;
-        if (!fractionMeasured)
-            return;
-        for (int cell = 0; cell < Cells; cell++)
+        if (!IsCurrentRun())
         {
-            if (syncedFraction[cell] > PremeltLiquid)
-            {
-                lateJoinPending = true;
-                return;
-            }
+            SetDisplay(false);
+            return;
         }
+        CheckGrid();
     }
 
     public override void OnOwnershipTransferred(VRCPlayerApi player)
     {
         // The new owner keeps the synced grid and measures from now on.
-        lateJoinChecked = true;
+        desktopHeatUntil = 0.0f;
     }
 
     // Uploads the synced grid if the Host has another one.
     private void CheckGrid()
     {
-        if (!initialized || !gridKnown)
+        if (!initialized || !IsCurrentRun())
             return;
+        gridPending = false;
         for (int cell = 0; cell < Cells; cell++)
         {
             if (syncedGrid[cell] != appliedGrid[cell])
@@ -462,9 +612,18 @@ public class WaterMd : UdonSharpBehaviour
             if (heaters[index] != null)
                 HeatAround(heaters[index].position);
         }
+        if (Time.time < desktopHeatUntil)
+        {
+            Vector3 position =
+                desktopHeater != null
+                    ? desktopHeater.position
+                    : transform.TransformPoint(
+                        new Vector3(BoxX, BoxY, BoxZ) * (0.15f * metresPerAngstrom)
+                    );
+            HeatAround(position);
+        }
 
         // The owner's grid is whatever it computes now.
-        gridKnown = true;
         bool changed = false;
         for (int cell = 0; cell < Cells; cell++)
         {

@@ -18,8 +18,12 @@ target and melt; the rest stay at 230 K, which holds the ice.
 
 ## What it does
 
-- **Start.** `OnEnable` starts `Initialize` one frame later. Initialize builds
-  the ice block at rest on the floor of the box.
+- **Start and Stop.** The exhibit starts idle. Any player can press **Start**.
+  The owner starts a shared run and every client initializes a fresh ice
+  block at rest. The owner can stop the run for everyone. Each client hides
+  the display and waits for its current command to complete before releasing
+  the Host. A subsequent Start makes a new block, even if a client receives
+  the new Start before it receives the previous Stop.
 - **Every frame.** `StartStep(stepsPerFrame)` advances the dynamics by
   `stepsPerFrame` steps of 10 fs. The binding runs one command at a time, so
   while a command is in flight the next call returns `StatusBusy` and the
@@ -38,9 +42,12 @@ target and melt; the rest stay at 230 K, which holds the ice.
   surface film; in a long native run about 7 % of a resting block's
   molecules count as liquid at 230 K.
 - **Heating.** The owner of the behaviour maps the hands of every player
-  (`GetBonePosition` of both hands) and every **Heater** transform into the
-  grid. Every cell within **Heat Radius** of one gets **Heat Temperature**
-  (450 K by default); the others get **Base Temperature** (230 K). The grid
+  (`GetBonePosition` of both hands), every **Heater** transform, and any
+  **Heat** button pulse into the grid. The button heats a spot near a corner
+  of the ice for six seconds by default, using the same radius and
+  temperature as a hand. Every cell within **Heat Radius** of a heat source
+  gets **Heat Temperature** (450 K by default); the others get **Base
+  Temperature** (230 K). The grid
   is in 0.1 K units, the unit of `set_temperature_grid`. When the grid
   changes, the owner syncs it, and every player uploads it with
   `StartSetTemperatureGrid`, only on a change, and retries while the binding
@@ -55,9 +62,12 @@ target and melt; the rest stay at 230 K, which holds the ice.
   from the ice block and pre-melts every cell above 500 per mille for 5 ps.
   The melted cells come back liquid, but the shape the water flowed into
   does not.
-- **End.** `OnDisable` calls `TryDispose`, once no command is in flight.
+- **End.** **Stop** and disabling the behaviour call `TryDispose` once no
+  command is in flight: Stop for every player, disabling only for the
+  player whose behaviour it disables.
 
-The behaviour uses `BehaviourSyncMode.Manual` and syncs the grid
+The behaviour uses `BehaviourSyncMode.Manual` and syncs the run state
+(`running` and `runId`, which every Start increments), the grid
 (`syncedGrid`, 512 ints), the last measured fraction (`syncedFraction`, 512
 ints) and whether one was measured. Each player runs their own dynamics;
 the 4096 molecules are never synced, so the molecules of two players differ
@@ -78,12 +88,22 @@ while the melted cells agree.
    `WaterMd.cs`. If you copy the script elsewhere, create an UdonSharp
    program asset whose **Source Script** is the copy.
 3. Assign the `UdonclWaterMdBinding` scene instance to the **Binding** field
-   of `WaterMd`. Optionally add a child transform to **Heaters** to heat the
-   block without hands, for example in the Editor.
-4. Enter Play Mode. The ice block appears at the bottom of the box. Move a
-   hand (or a heater) into the block: within a few seconds the cells around
-   it melt and their molecules turn blue after the next measurement.
+   of `WaterMd`. You can assign a transform inside the box to **Desktop
+   Heater** to move the button's heat source. **Heaters** provides
+   additional always-on sources while the exhibit runs.
+4. Add **Start**, **Stop**, and **Heat** buttons. Target the `WaterMd`
+   UdonBehaviour with `SendCustomEvent(string)` and use `_StartWater`,
+   `_StopWater`, or `_HeatWater`, respectively. Leave the `WaterMd` GameObject
+   active so it can receive the control events while the exhibit is idle.
+5. Enter Play Mode and press **Start**. The ice appears at the bottom of
+   the box. Press **Heat**, or move a tracked hand into the ice. Within a few
+   seconds, cells around the heat source melt and their molecules turn blue
+   after the next measurement. Stop and start again to check that the ice
+   resets.
 
 Real multi-player sync is checked by hand only: build and test the world
-with two clients (**Build & Test** with a client count of 2), melt part of
-the block in one, then join with another client.
+with two clients (**Build & Test** with a client count of 2). Press
+**Start** and **Heat** in the client that is not the owner; both clients
+show the run. Once some cells have melted, join with another client: it
+shows about the same melted region. Check that only the owner can stop the
+exhibit and that the next Start shows fresh ice for everyone.
