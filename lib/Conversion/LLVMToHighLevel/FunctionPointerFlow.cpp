@@ -126,6 +126,34 @@ std::optional<StringRef> structureName(LLVM::LLVMStructType structure) {
   return name.take_until([](char c) { return c == '.'; });
 }
 
+/// Padding that Clang spells out in a literal structure.
+bool isPadding(Type type) {
+  if (auto array = dyn_cast<LLVM::LLVMArrayType>(type))
+    type = array.getElementType();
+  return type.isInteger(8);
+}
+
+/// Whether a TBAA structure type descriptor describes an LLVM structure:
+/// each member is at the offset of a field, and every other field is
+/// padding.
+bool describes(LLVM::TBAATypeDescriptorAttr descriptor,
+               LLVM::LLVMStructType structure, const DataLayout &layout) {
+  ArrayRef<LLVM::TBAAMemberAttr> members = descriptor.getMembers();
+  if (members.empty())
+    return false;
+  SmallVector<int64_t> offsets = fieldOffsets(structure, layout);
+  for (LLVM::TBAAMemberAttr member : members)
+    if (!llvm::is_contained(offsets, member.getOffset()))
+      return false;
+  for (auto [field, offset] : llvm::zip(structure.getBody(), offsets))
+    if (!isPadding(field) &&
+        llvm::none_of(members, [&](LLVM::TBAAMemberAttr member) {
+          return member.getOffset() == offset;
+        }))
+      return false;
+  return true;
+}
+
 } // namespace
 
 FunctionPointerFlow::FunctionPointerFlow(ModuleOp module, SymbolTable &symbols,
@@ -238,6 +266,59 @@ FunctionPointerLocation FunctionPointerFlow::locate(Value address,
   return location;
 }
 
+void FunctionPointerFlow::initializerFields(Type type, int64_t offset,
+                                            FunctionPointerLocation &location) {
+  // The outermost structure that holds the entry.
+  while (auto array = dyn_cast<LLVM::LLVMArrayType>(type)) {
+    uint64_t size = allocationSize(array.getElementType(), layout);
+    if (size == 0)
+      return;
+    offset %= static_cast<int64_t>(size);
+    type = array.getElementType();
+  }
+  auto structure = dyn_cast<LLVM::LLVMStructType>(type);
+  if (!structure)
+    return;
+  // The type descriptors of its layout: of its name when it has one,
+  // otherwise of every structure with that layout (Clang initializes a
+  // global with a literal structure that spells out the padding).
+  SmallVector<LLVM::TBAATypeDescriptorAttr> matching;
+  if (std::optional<StringRef> name = structureName(structure))
+    for (LLVM::TBAATypeDescriptorAttr descriptor :
+         structures.lookup(StringAttr::get(module.getContext(), *name)))
+      if (describes(descriptor, structure, layout))
+        matching.push_back(descriptor);
+  if (matching.empty())
+    for (const auto &[name, descriptors] : structures)
+      for (LLVM::TBAATypeDescriptorAttr descriptor : descriptors)
+        if (describes(descriptor, structure, layout))
+          matching.push_back(descriptor);
+  if (matching.empty())
+    return;
+  location.anyField = false;
+  for (LLVM::TBAATypeDescriptorAttr descriptor : matching) {
+    int64_t field = offset;
+    while (descriptor) {
+      location.fields.emplace_back(
+          StringAttr::get(module.getContext(), descriptor.getId()), field);
+      LLVM::TBAAMemberAttr containing;
+      for (LLVM::TBAAMemberAttr member : descriptor.getMembers())
+        if (member.getOffset() <= field)
+          containing = member;
+      if (!containing)
+        break;
+      field -= containing.getOffset();
+      descriptor =
+          dyn_cast<LLVM::TBAATypeDescriptorAttr>(containing.getTypeDesc());
+    }
+  }
+  llvm::sort(location.fields, [](const auto &left, const auto &right) {
+    return std::make_pair(left.first.getValue(), left.second) <
+           std::make_pair(right.first.getValue(), right.second);
+  });
+  location.fields.erase(llvm::unique(location.fields), location.fields.end());
+}
+
 void FunctionPointerFlow::readInitializers() {
   for (auto global : module.getOps<LLVM::GlobalOp>()) {
     Block *block = global.getInitializerBlock();
@@ -246,96 +327,44 @@ void FunctionPointerFlow::readInitializers() {
     auto returned = dyn_cast<LLVM::ReturnOp>(block->getTerminator());
     if (!returned || returned.getNumOperands() != 1)
       continue;
-    std::function<void(Value, Type, int64_t)> visit = [&](Value value,
-                                                          Type type,
-                                                          int64_t offset) {
-      if (auto address = value.getDefiningOp<LLVM::AddressOfOp>()) {
-        auto index = indices.find(symbols.lookup(address.getGlobalName()));
-        if (index == indices.end())
-          return;
-        FunctionPointerLocation location;
-        location.root = global;
-        location.offset = offset;
-        location.anyField = false;
-        // The fields of the entry: each identified structure on the way to
-        // it whose layout matches the TBAA type descriptor of its name.
-        Type current = global.getGlobalType();
-        int64_t field = offset;
-        while (true) {
-          if (auto structure = dyn_cast<LLVM::LLVMStructType>(current)) {
-            std::optional<StringRef> name = structureName(structure);
-            SmallVector<int64_t> offsets = fieldOffsets(structure, layout);
-            auto named = name ? StringAttr::get(module.getContext(), *name)
-                              : StringAttr();
-            bool matches =
-                named &&
-                llvm::any_of(
-                    structures.lookup(named),
-                    [&](LLVM::TBAATypeDescriptorAttr descriptor) {
-                      auto members = descriptor.getMembers();
-                      return members.size() == offsets.size() &&
-                             llvm::all_of(
-                                 llvm::zip(members, offsets), [](auto pair) {
-                                   return std::get<0>(pair).getOffset() ==
-                                          std::get<1>(pair);
-                                 });
-                    });
-            if (!matches) {
-              location.anyField = true;
-              break;
-            }
-            location.fields.emplace_back(named, field);
-            if (offsets.empty())
-              break;
-            unsigned selected = 0;
-            for (auto [index, start] : llvm::enumerate(offsets))
-              if (start <= field)
-                selected = index;
-            field -= offsets[selected];
-            current = structure.getBody()[selected];
-          } else if (auto array = dyn_cast<LLVM::LLVMArrayType>(current)) {
-            uint64_t size = allocationSize(array.getElementType(), layout);
-            if (size == 0)
-              break;
-            field %= static_cast<int64_t>(size);
-            current = array.getElementType();
-          } else {
-            break;
-          }
-        }
-        // An entry outside any structure may be read as any field.
-        if (location.fields.empty())
-          location.anyField = true;
-        if (location.anyField)
-          location.fields.clear();
-        FunctionSources sources = none();
-        sources.functions.set(index->second);
-        store(location, sources);
-        return;
-      }
-      auto insert = value.getDefiningOp<LLVM::InsertValueOp>();
-      if (!insert)
-        return;
-      visit(insert.getContainer(), type, offset);
-      Type element = type;
-      int64_t position = 0;
-      for (int64_t selected : insert.getPosition()) {
-        if (auto structure = dyn_cast<LLVM::LLVMStructType>(element)) {
-          if (selected < 0 ||
-              static_cast<size_t>(selected) >= structure.getBody().size())
+    std::function<void(Value, Type, int64_t)> visit =
+        [&](Value value, Type type, int64_t offset) {
+          if (auto address = value.getDefiningOp<LLVM::AddressOfOp>()) {
+            auto index = indices.find(symbols.lookup(address.getGlobalName()));
+            if (index == indices.end())
+              return;
+            FunctionPointerLocation location;
+            location.root = global;
+            location.offset = offset;
+            initializerFields(global.getGlobalType(), offset, location);
+            FunctionSources sources = none();
+            sources.functions.set(index->second);
+            store(location, sources);
             return;
-          position += fieldOffsets(structure, layout)[selected];
-          element = structure.getBody()[selected];
-        } else if (auto array = dyn_cast<LLVM::LLVMArrayType>(element)) {
-          element = array.getElementType();
-          position +=
-              selected * static_cast<int64_t>(allocationSize(element, layout));
-        } else {
-          return;
-        }
-      }
-      visit(insert.getValue(), element, offset + position);
-    };
+          }
+          auto insert = value.getDefiningOp<LLVM::InsertValueOp>();
+          if (!insert)
+            return;
+          visit(insert.getContainer(), type, offset);
+          Type element = type;
+          int64_t position = 0;
+          for (int64_t selected : insert.getPosition()) {
+            if (auto structure = dyn_cast<LLVM::LLVMStructType>(element)) {
+              if (selected < 0 ||
+                  static_cast<size_t>(selected) >= structure.getBody().size())
+                return;
+              position += fieldOffsets(structure, layout)[selected];
+              element = structure.getBody()[selected];
+            } else if (auto array = dyn_cast<LLVM::LLVMArrayType>(element)) {
+              element = array.getElementType();
+              position += selected *
+                          static_cast<int64_t>(allocationSize(element, layout));
+            } else {
+              return;
+            }
+          }
+          visit(insert.getValue(), element, offset + position);
+        };
     visit(returned.getOperand(0), global.getGlobalType(), 0);
   }
 }

@@ -247,3 +247,53 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
     llvm.return %r : i32
   }
 }
+
+// -----
+
+// Clang initializes a global with a literal structure that spells out the
+// padding: its entries have the fields of every type descriptor with that
+// layout, so `get` (offset 8) and `flush` (offset 12) stay apart.
+
+#root = #llvm.tbaa_root<id = "Simple C/C++ TBAA">
+#char = #llvm.tbaa_type_desc<id = "omnipotent char", members = {<#root, 0>}>
+#any = #llvm.tbaa_type_desc<id = "any pointer", members = {<#char, 0>}>
+#short = #llvm.tbaa_type_desc<id = "short", members = {<#char, 0>}>
+#int = #llvm.tbaa_type_desc<id = "int", members = {<#char, 0>}>
+#file = #llvm.tbaa_type_desc<id = "__file", members = {<#short, 0>, <#char, 2>, <#any, 4>, <#any, 8>, <#any, 12>, <#int, 16>}>
+#get = #llvm.tbaa_tag<base_type = #file, access_type = #any, offset = 8>
+#flush = #llvm.tbaa_tag<base_type = #file, access_type = #any, offset = 12>
+
+// CHECK-LABEL: llvm.func @call_get(
+// CHECK: llvm.call @get_in(
+// CHECK-LABEL: llvm.func @call_flush(
+// CHECK: llvm.call @flush_out(
+module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
+  llvm.func @get_in(%p: !llvm.ptr) -> i32 {
+    %0 = llvm.mlir.constant(1 : i32) : i32
+    llvm.return %0 : i32
+  }
+  llvm.func @flush_out(%p: !llvm.ptr) -> i32 {
+    %0 = llvm.mlir.constant(2 : i32) : i32
+    llvm.return %0 : i32
+  }
+  llvm.mlir.global internal @streams() {addr_space = 0 : i32, alignment = 4 : i64} : !llvm.array<2 x struct<(i16, i8, i8, ptr, ptr, ptr, i32)>> {
+    %0 = llvm.mlir.zero : !llvm.array<2 x struct<(i16, i8, i8, ptr, ptr, ptr, i32)>>
+    %1 = llvm.mlir.addressof @get_in : !llvm.ptr
+    %2 = llvm.insertvalue %1, %0[0, 4] : !llvm.array<2 x struct<(i16, i8, i8, ptr, ptr, ptr, i32)>>
+    %3 = llvm.mlir.addressof @flush_out : !llvm.ptr
+    %4 = llvm.insertvalue %3, %2[1, 5] : !llvm.array<2 x struct<(i16, i8, i8, ptr, ptr, ptr, i32)>>
+    llvm.return %4 : !llvm.array<2 x struct<(i16, i8, i8, ptr, ptr, ptr, i32)>>
+  }
+  llvm.func @call_get(%p: !llvm.ptr) -> i32 {
+    %q = llvm.getelementptr inbounds %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    %f = llvm.load %q {alignment = 4 : i64, tbaa = [#get]} : !llvm.ptr -> !llvm.ptr
+    %r = llvm.call %f(%p) : !llvm.ptr, (!llvm.ptr) -> i32
+    llvm.return %r : i32
+  }
+  llvm.func @call_flush(%p: !llvm.ptr) -> i32 {
+    %q = llvm.getelementptr inbounds %p[12] : (!llvm.ptr) -> !llvm.ptr, i8
+    %f = llvm.load %q {alignment = 4 : i64, tbaa = [#flush]} : !llvm.ptr -> !llvm.ptr
+    %r = llvm.call %f(%p) : !llvm.ptr, (!llvm.ptr) -> i32
+    llvm.return %r : i32
+  }
+}

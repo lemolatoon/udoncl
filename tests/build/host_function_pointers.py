@@ -10,6 +10,10 @@ and with NULL, and calls them, through the real pipeline. It evaluates every
 export with the interpreter of udon_uasm.py for pairs of arguments and
 compares the results with the same C compiled natively by the pinned Clang.
 
+Streams like Picolibc's FILE keep put, get and flush pointers of which get
+and flush have one signature; their struct-path TBAA fields keep a flush
+from reaching get, which calls flush, so the program is not recursive.
+
 A UDONCL_NOINLINE sort called with a constant comparator is cloned for each
 comparator (vrc-specialize-host-function-pointer-arguments): its compare is
 a direct, inlined call, so the Host has no function id left to dispatch on,
@@ -171,6 +175,71 @@ UDONCL_EXPORT int sorted_either(int a, int b) {
 }
 '''
 
+# Streams like Picolibc's FILE: put, get and flush pointers, where get and
+# flush have one signature and get calls the flush of another stream. Their
+# struct-path TBAA fields keep the flush call from reaching get, which would
+# be a recursion; a put that is only ever null is never called.
+STREAMS = '''#include <udoncl/export.h>
+
+UDONCL_PROGRAM("host_function_pointers_streams");
+
+struct file;
+typedef int (*put_fn)(char, struct file *);
+typedef int (*get_fn)(struct file *);
+struct file {
+  unsigned short unget;
+  unsigned char flags;
+  put_fn put;
+  get_fn get;
+  get_fn flush;
+  int value;
+};
+
+static int flush_out(struct file *f) {
+  f->value = (int)((unsigned)f->value + 100u);
+  return 0;
+}
+static int flush(struct file *f) { return f->flush ? f->flush(f) : 0; }
+static struct file out_stream;
+static int get_in(struct file *f) {
+  flush(&out_stream);
+  return f->value++;
+}
+static int put_out(char c, struct file *f) {
+  f->value = (int)((unsigned)f->value * 3u + (unsigned)c);
+  return c;
+}
+static struct file in_stream = {0, 1, 0, get_in, 0, 5};
+static struct file out_stream = {0, 2, put_out, 0, flush_out, 0};
+
+static int get(struct file *f) { return f->get(f); }
+static int put(int c, struct file *f) { return f->put((char)c, f); }
+static struct file *pick(int which) {
+  return which ? &in_stream : &out_stream;
+}
+
+UDONCL_EXPORT int stream(int a, int b) {
+  in_stream.value = 5;
+  out_stream.value = 0;
+  put(a, &out_stream);
+  int got = get(&in_stream);
+  flush(pick(b & 1));
+  return (int)((unsigned)out_stream.value + (unsigned)got * 7u +
+               (unsigned)in_stream.value);
+}
+
+struct sink {
+  int (*put)(char, struct sink *);
+  int count;
+};
+static struct sink unset;
+
+UDONCL_EXPORT int guarded(int a, int b) {
+  unset.count = b;
+  return unset.put ? unset.put((char)a, &unset) : unset.count;
+}
+'''
+
 ARGUMENTS = [0, 1, -1, 2, 7, 100, -100, 65535, 2147483647, -2147483648]
 
 
@@ -282,8 +351,8 @@ def main():
         shutil.rmtree(output)
     output.mkdir(parents=True)
 
-    for name, source in [('host', HOST), ('sort', SORT),
-                         ('sort_dynamic', SORT_DYNAMIC)]:
+    for name, source in [('host', HOST), ('streams', STREAMS),
+                         ('sort', SORT), ('sort_dynamic', SORT_DYNAMIC)]:
         program, manifest, artifact = compile_program(args, output, name,
                                                       source)
         check(program, manifest, native_results(args, output, name, source),

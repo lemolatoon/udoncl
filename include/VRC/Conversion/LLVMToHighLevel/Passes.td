@@ -163,9 +163,11 @@ def LowerHostFunctionPointersPass
     allocas) never alias, a dynamic index makes any offset of its object,
     and accesses through pointers of unknown origin are told apart by
     their struct-path TBAA fields (the base structure of the access and
-    the structures nested at its offset; an identified `struct.<tag>`
-    global initializer has the fields of the TBAA type descriptor `<tag>`
-    with its layout), as Clang's strict aliasing states. A callee with an
+    the structures nested at its offset; an entry of a global initializer
+    has the fields of the TBAA type descriptor `<tag>` of its identified
+    `struct.<tag>` with that layout, or else of every type descriptor with
+    the layout of its structure, whose padding Clang spells out in a
+    literal structure), as Clang's strict aliasing states. A callee with an
     origin the analysis does not follow (an integer cast to a pointer, the
     result of a declared function, an aggregate, a va_arg) may be every
     address-taken function of the signature. Function pointers copied by

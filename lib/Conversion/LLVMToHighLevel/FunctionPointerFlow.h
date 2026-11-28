@@ -72,6 +72,10 @@ private:
   FunctionPointerLocation locate(mlir::Value address, mlir::ArrayAttr tags);
   llvm::SmallVector<mlir::LLVM::LLVMFuncOp>
   candidates(const FunctionSources &sources, mlir::LLVM::LLVMFunctionType type);
+  /// Fills the fields of the initializer entry at `offset` of a global of
+  /// `type`.
+  void initializerFields(mlir::Type type, int64_t offset,
+                         FunctionPointerLocation &location);
   void readInitializers();
   bool transfer(mlir::Operation *op);
 
