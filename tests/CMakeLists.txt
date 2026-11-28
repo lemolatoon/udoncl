@@ -1251,6 +1251,18 @@ add_test(NAME udonlibc-printf
     ${udonlibc_printf_arguments}
 )
 set_tests_properties(udonlibc-printf PROPERTIES TIMEOUT 600)
+# Constant-format printf calls expanded into the UdonLibC output primitives,
+# compared with the generic path of the same Host C.
+add_test(NAME udonlibc-printf-expand
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_printf_expand.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-printf-expand"
+    ${udonlibc_printf_arguments}
+)
+set_tests_properties(udonlibc-printf-expand PROPERTIES TIMEOUT 600)
 add_test(NAME udonlibc-cmake-package
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_package.py"

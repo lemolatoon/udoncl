@@ -84,6 +84,11 @@ PRINTF_LINKED = ['snprintf', 'vsnprintf', '__udonlibc_string_vfprintf',
                  '__dtoa_engine', '__dtox_engine']
 PRINTF_INT_LINKED = ['__i_snprintf', '__i_vsnprintf',
                      '__udonlibc_string_i_vfprintf']
+# The output primitives of an expanded snprintf(text, n, "%d", x), the same
+# in both variants; the other primitives are not linked.
+PRINT_LINKED = ['__udonlibc_string_print_int32', '__udonlibc_string_print_end']
+PRINT_UNUSED = ['__udonlibc_string_print_int64',
+                '__udonlibc_string_print_text', '__udonlibc_print_int32']
 # The exports of the stdio buffer backend (UdonLibC::stdio_buffer).
 STDIO_BUFFER_EXPORTS = ['UdonlibcStdioDrain', 'UdonlibcStdioPending',
                         'UdonlibcStdioFeed']
@@ -302,7 +307,8 @@ def main():
 
     # snprintf links the copy of vfprintf for strings and no stdio hook;
     # UdonLibC::printf_int links the integer variant instead, without the
-    # float engines.
+    # float engines. The call with a constant format links only the string
+    # output primitives it uses.
     uasm_lines = {}
     for unity, linked, unused in [
             ('printf_unity', PRINTF_LINKED, PRINTF_INT_LINKED),
@@ -310,9 +316,10 @@ def main():
         run([args.cmake, '--build', consumer, '--target', unity], check=True)
         artifact = consumer / 'udoncl' / unity / 'artifact'
         uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
-        check_exports(uasm, ['FormatNumber', 'TextByte'])
-        check_linked(artifact, [*linked, '__udonlibc_put_string'],
-                     [*unused, 'vfprintf', 'udonlibc_write'])
+        check_exports(uasm, ['FormatNumber', 'FormatWith', 'TextByte'])
+        check_linked(artifact,
+                     [*linked, *PRINT_LINKED, '__udonlibc_put_string'],
+                     [*unused, *PRINT_UNUSED, 'vfprintf', 'udonlibc_write'])
         uasm_lines[unity] = len(uasm.splitlines())
     print(f'printf_uasm_lines={uasm_lines}')
 

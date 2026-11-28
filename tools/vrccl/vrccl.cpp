@@ -330,6 +330,12 @@ cl::list<std::string> hostLinkLibraries(
     cl::desc("Host library MLIR (.mlir or .mlirbc) whose definitions "
              "resolve the undefined references of the C Host, like an "
              "archive; may be repeated"));
+cl::opt<bool> noHostPrintfExpansion(
+    "no-host-printf-expansion",
+    cl::desc("Keep every printf-family call of the Host on the generic "
+             "vfprintf path instead of expanding constant formats into "
+             "UdonLibC output primitives"),
+    cl::init(false));
 cl::opt<std::string>
     hostBufferPlan("host-buffer-plan",
                    cl::desc("Final linked Host mutable-buffer plan JSON"));
@@ -1732,9 +1738,31 @@ LogicalResult rewriteUnityHostLibcallIntrinsics(ModuleOp host,
   return manager.run(host);
 }
 
+/// True when a link library publicly defines the function `name`.
+bool linkLibrariesDefine(ArrayRef<::vrc::HostLibrary> libraries,
+                         StringRef name) {
+  return llvm::any_of(libraries, [&](::vrc::HostLibrary library) {
+    auto function = library.module.lookupSymbol<LLVM::LLVMFuncOp>(name);
+    return function && !function.isExternal() &&
+           function.getLinkage() != LLVM::Linkage::Private &&
+           function.getLinkage() != LLVM::Linkage::Internal;
+  });
+}
+
 /// Links the --host-link-library modules into the imported C Host
 /// (vrc::linkHostLibraries): only the library definitions it transitively
 /// references are pulled in, and they are raised together with the Host.
+///
+/// When the libraries are UdonLibC's (they define its printf output
+/// primitives), the constant-format printf calls of the Host and of every
+/// link library are expanded into those primitives first
+/// (vrc-expand-constant-format-printf). Expanding before linking lets the
+/// archive semantics pull in the primitives the expansion introduces, and
+/// the vfprintf engine only for the calls that keep the generic path. The
+/// library modules are this compilation's own copies, so a library emitted
+/// with --emit-host-link-library is expanded when it is linked, against the
+/// UdonLibC it is linked with. --no-host-printf-expansion keeps every call
+/// on the generic path.
 LogicalResult linkUnityHostLinkLibraries(ModuleOp host, MLIRContext &context) {
   if (hostLinkLibraries.empty())
     return success();
@@ -1746,6 +1774,17 @@ LogicalResult linkUnityHostLinkLibraries(ModuleOp host, MLIRContext &context) {
       return failure();
     libraries.push_back({path, *module});
     modules.push_back(std::move(module));
+  }
+  if (!noHostPrintfExpansion &&
+      linkLibrariesDefine(libraries, "__udonlibc_print_text") &&
+      linkLibrariesDefine(libraries, "__udonlibc_string_print_text")) {
+    PassManager expansion(&context);
+    expansion.addPass(::vrc::createExpandConstantFormatPrintfPass());
+    if (failed(expansion.run(host)))
+      return failure();
+    for (OwningOpRef<ModuleOp> &module : modules)
+      if (failed(expansion.run(*module)))
+        return failure();
   }
   if (failed(::vrc::linkHostLibraries(host, libraries)))
     return failure();

@@ -12,6 +12,10 @@ A Host that formats only into strings defines no stdio hook. A second Host
 defines udonlibc_write over two capture buffers and checks printf, fprintf,
 vprintf and vfprintf on stdout and stderr, a write that fails part of the
 way and stdin, which is not open for writing.
+
+Every program is compiled with --no-host-printf-expansion, so the calls with
+a constant format keep the generic path too; udonlibc_printf_expand.py
+compares that path with the expansion of constant formats.
 """
 
 import argparse
@@ -418,7 +422,14 @@ class Runner:
         return data[:count]
 
 
-def compile_program(args, output, name, text, definitions=()):
+# The generic path for every call, also those with a constant format.
+GENERIC = ['--no-host-printf-expansion']
+
+
+def compile_program(args, output, name, text, definitions=(), flags=GENERIC):
+    """Compiles Host C linked with the UdonLibC link libraries, with the
+    udonclc `flags`, and returns its Udon assembly program, its manifest and
+    the assembly text."""
     source = output / f'{name}.c'
     source.write_text(text, encoding='utf-8')
     module = output / f'{name}.bc'
@@ -435,7 +446,7 @@ def compile_program(args, output, name, text, definitions=()):
         str(module),
         *(item for library in args.link_library
           for item in ('--host-link-library', str(library))),
-        '-o', str(artifact),
+        *flags, '-o', str(artifact),
     ], text=True, capture_output=True)
     assert result.returncode == 0, (result.stdout, result.stderr)
     manifest = json.loads((artifact / 'manifest.json').read_text(
