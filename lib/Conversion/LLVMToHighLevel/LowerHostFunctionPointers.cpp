@@ -18,6 +18,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include <algorithm>
 #include <string>
 
 using namespace mlir;
@@ -170,6 +171,8 @@ struct LowerHostFunctionPointersPass
       return function;
     };
 
+    // The calls that replace the indirect calls, and their candidates.
+    SmallVector<IndirectCall> sites;
     for (IndirectCall &entry : indirect) {
       LLVM::CallOp call = entry.call;
       Location loc = call.getLoc();
@@ -195,6 +198,7 @@ struct LowerHostFunctionPointersPass
       }
       call.replaceAllUsesWith(direct.getResults());
       call.erase();
+      sites.push_back({direct, entry.candidates});
     }
 
     // Ids for the functions whose address remains, and for the candidates
@@ -257,6 +261,52 @@ struct LowerHostFunctionPointersPass
       LLVM::SwitchOp::create(builder, loc, id, unreachable, ValueRange(),
                              values, destinations, operands);
     }
+
+    if (failed(rejectRecursion(module, symbols, sites)))
+      return signalPassFailure();
+  }
+
+  /// Rejects an indirect call that a candidate calls back: the Host has no
+  /// recursion. The cycle is named without the dispatchers.
+  static LogicalResult rejectRecursion(ModuleOp module, SymbolTable &symbols,
+                                       MutableArrayRef<IndirectCall> sites) {
+    llvm::DenseMap<Operation *, SmallVector<Operation *>> callees;
+    module.walk([&](LLVM::CallOp call) {
+      if (std::optional<StringRef> callee = call.getCallee())
+        if (auto function = symbols.lookup<LLVM::LLVMFuncOp>(*callee))
+          callees[call->getParentOfType<LLVM::LLVMFuncOp>()].push_back(
+              function);
+    });
+    bool recursive = false;
+    for (IndirectCall &site : sites) {
+      Operation *caller = site.call->getParentOfType<LLVM::LLVMFuncOp>();
+      for (LLVM::LLVMFuncOp candidate : site.candidates) {
+        // The shortest path of calls from the candidate back to the caller.
+        llvm::DenseMap<Operation *, Operation *> parents{{candidate, nullptr}};
+        SmallVector<Operation *> queue{candidate};
+        for (size_t next = 0; next < queue.size() && !parents.count(caller);
+             ++next)
+          for (Operation *callee : callees.lookup(queue[next]))
+            if (parents.try_emplace(callee, queue[next]).second)
+              queue.push_back(callee);
+        if (!parents.count(caller))
+          continue;
+        SmallVector<StringRef> cycle;
+        for (Operation *node = caller; node; node = parents.lookup(node))
+          if (!node->hasAttr("vrc.indirect_call_dispatch"))
+            cycle.push_back(cast<LLVM::LLVMFuncOp>(node).getSymName());
+        std::reverse(cycle.begin(), cycle.end());
+        InFlightDiagnostic diagnostic = site.call.emitError(
+            "an indirect call makes the Host call graph recursive: ");
+        diagnostic << cast<LLVM::LLVMFuncOp>(caller).getSymName();
+        for (StringRef name : cycle)
+          diagnostic << " -> " << name;
+        diagnostic << "; the Host does not support recursion";
+        recursive = true;
+        break;
+      }
+    }
+    return failure(recursive);
   }
 };
 

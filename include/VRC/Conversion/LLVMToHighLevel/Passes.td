@@ -155,8 +155,10 @@ def LowerHostFunctionPointersPass
     direct call; a call without a candidate (through a pointer that is only
     ever null) is undefined behavior and is removed, a result being zero.
 
-    An indirect call of a variadic function, and a call of a function
-    through its own address with another signature, are errors.
+    An indirect call of a variadic function, a call of a function through
+    its own address with another signature, and an indirect call that one
+    of its candidates calls back (the Host has no recursion; the diagnostic
+    names the functions of the cycle) are errors.
   }];
 }
 def RewriteIntrinsicsToLibcallsPass
