@@ -211,6 +211,14 @@ UDONCL_EXPORT int read__text(void) { return 1; }
             f'parameter-{name}', None,
             'of UDONCL_EXPORT scale cannot name a U# parameter; rename the C '
             'parameter', '--host-llvm', module)
+    # The variadic arguments of a Host function are a raw-heap buffer of its
+    # caller, which a U# caller does not have.
+    variadic = harness.host(
+        'variadic-export', f'#include <udoncl/export.h>\n{program}'
+        'UDONCL_EXPORT int first(int n, ...) { return n; }\n')
+    harness.rejected('variadic-export', None,
+                     'UDONCL_EXPORT cannot be variadic: first', '--host-llvm',
+                     variadic)
 
     # UDONCL_PUBLIC(type) names a file-scope cl_mem variable as a public
     # Device buffer whose elements have that type.

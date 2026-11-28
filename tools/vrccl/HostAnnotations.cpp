@@ -190,6 +190,13 @@ mlir::FailureOr<HostAnnotations> readHostAnnotations(const llvm::Module &module,
                   << function->getName() << "\n";
       return mlir::failure();
     }
+    // The variadic arguments are a raw-heap buffer of the caller, which a
+    // U# caller does not have.
+    if (function->isVarArg()) {
+      diagnostics << macro << " cannot be variadic: " << function->getName()
+                  << "\n";
+      return mlir::failure();
+    }
     if (kind == kWhileBusyAnnotation) {
       if (!annotations.whileBusy.insert(function->getName().str()).second) {
         diagnostics << "duplicate UDONCL_EXPORT_WHILE_BUSY annotation: "
