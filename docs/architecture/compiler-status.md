@@ -69,7 +69,14 @@ Gates and evidence are recorded in [validation.md](../validation.md).
   `UDONCL_NOINLINE` function (also one of a Host link library), which stays
   one Udon body that its callers jump to and return from. Clang's own
   `noinline` cannot ask for this: the Host flags (`-fno-inline`) give it to
-  every function.
+  every function. Host C takes function addresses, stores them in tables
+  and structures and calls through them: a function pointer is an id of
+  the whole program, and an indirect call is a switch over the ids of the
+  functions that can reach it, which a constant folds into a direct call
+  and which a `UDONCL_NOINLINE` callee avoids by being cloned for each
+  constant function argument
+  ([host-libc.md](host-libc.md#function-pointers-stage-3)). Recursion
+  through a function pointer is rejected, as is any recursion.
 - ONNX models compile through the C++ ONNX-dialect path.
   `udoncl_add_onnx_host_library` runs `scripts/compile_onnx_mlir.py` with the
   repository ONNX frontend on the pinned ONNX-MLIR SDK, specializes the model

@@ -940,7 +940,8 @@ va stack.
 
 ## Function pointers (stage 3)
 
-Status: design agreed 2026-11-28; implementation in progress.
+Status: the compiler part is implemented (2026-11-28); `qsort`, `bsearch`
+and Picolibc `FILE` streams come next.
 
 - Function pointers are a general Host compiler feature, for user code as
   well as the library: taking `&f`, storing it in variables, structures,
@@ -948,46 +949,107 @@ Status: design agreed 2026-11-28; implementation in progress.
   it, calling through it, null checks and equality comparisons.
 - A function pointer is a dense integer id. 0 is `NULL`, and every function
   whose address the whole linked program takes gets a unique id from 1 to
-  N, so `==` and casts between function pointer types keep working. The
-  ids are assigned on the LLVM dialect after `LinkHostLibraries` (the whole
-  program is visible) and before the raise passes: a function address
-  becomes `inttoptr` of its constant id, which a global initializer holds
-  as plain data, so the raw heap image needs no new relocation kind.
-- An indirect call becomes a direct call of a dispatcher function of its
-  signature: a `switch` on the id with one direct call of each candidate.
-  The dispatcher holds only direct calls, so the whole-program inliner,
-  SCCP and constant folding (a constant id folds the switch, which
+  N in module order (`vrc.function_id`), so `==` and casts between function
+  pointer types keep working.
+- Pipeline: udonclc runs `vrc-specialize-host-function-pointer-arguments`
+  and then `vrc-lower-host-function-pointers`
+  (`lib/Conversion/LLVMToHighLevel`) on the LLVM dialect of the linked C
+  Host, after `LinkHostLibraries` and `vrc-zero-poison-call-arguments` and
+  before `vrc-lower-host-variadics` and the raise passes. The whole program
+  is visible there, so the ids are unique. A function address becomes
+  `llvm.inttoptr` of its constant id, which a global initializer holds as
+  plain data (`vrc-raise-llvm-raw-memory` reads an integer cast to a
+  pointer as that integer), so the raw heap image needs no new relocation
+  kind and is planned as before. The OpenCL AOT runtime
+  (`--host-library-llvm`) is recovered and linked on its own, so it is not
+  lowered and takes no addresses; a link library emitted with
+  `--emit-host-link-library` keeps its addresses until a Host links it.
+- An indirect call becomes a direct call of a dispatcher of its signature
+  and candidates (`__udoncl_indirect_call_<n>`, `vrc.indirect_call_dispatch`),
+  whose first argument is the id (`ptrtoint` of the callee): a switch on the
+  id with one direct call of each candidate. The dispatcher holds only
+  direct calls, so the whole-program inliner (which inlines it into every
+  call site), SCCP and constant folding (`udonhl.ptrtoint` of
+  `udonhl.inttoptr` folds, so a constant id folds the switch and
   devirtualizes the call), the bank and recursion checks, the may-suspend
-  propagation and the static Device resource discovery keep working
+  propagation and the static Device resource discovery work on it
   unchanged. `__udoncl_async_resume_dispatch` (`AsyncHost.cpp`) is the
   precedent. Calling an id that is not a candidate, including 0, is
   undefined behavior: the switch default is `llvm.unreachable`, which
-  `vrc-fold-unreachable-branches` folds into the last case.
+  `vrc-fold-unreachable-branches` folds into the last case, so the last
+  candidate costs no comparison.
 - Candidates: a candidate has exactly the signature of the call (opaque
   pointers make the classes coarse: `i32(ptr, ptr)` for every comparator).
-  A whole-program value-flow analysis narrows each call site to the
-  address-taken functions that can reach its callee: through constants,
-  selects and block arguments, the arguments and results of direct and
-  indirect calls, and pointer loads and stores, distinguishing the memory
-  they go through by the global (or alloca) and offset and by the
-  structure field. It falls back to every address-taken function of the
-  signature when the callee has an origin the analysis does not follow. A
-  call left with one candidate is a direct call; one left with none (a
-  callee that is only ever null) is undefined behavior and is removed.
-  Recursion that remains through an indirect call is rejected with a
-  diagnostic that names the functions of the cycle.
-- Optimizations: an indirect call of a known constant callee becomes a
-  direct call, and a `UDONCL_NOINLINE` function called with a constant
-  function pointer argument is cloned for that constant (function
-  specialization), so that its indirect calls become direct: `qsort(a, n,
-  size, compare)` then compares without a dispatch. Only `UDONCL_NOINLINE`
-  callees are specialized; every other function is inlined into its callers,
-  where SCCP folds the dispatch.
-- Rejected with a diagnostic at first: taking the address of a may-suspend
-  function, a function pointer parameter or result of a `UDONCL_EXPORT`
-  (the U# boundary has no function values), and an indirect call of a
-  variadic function.
+  A flow-insensitive, interprocedural analysis of the whole program
+  (`FunctionPointerFlow.cpp`) narrows each call to the address-taken
+  functions that can reach its callee: through selects, block arguments,
+  the arguments and results of direct calls and of the candidates of
+  indirect calls, pointer loads and stores, `memcpy` and `memmove`, and
+  global initializers.
+  - Memory is a set of locations with the functions stored there. Two
+    different objects (globals or allocas) never alias, and a dynamic
+    index makes any offset of its object, so two constant tables keep
+    their own candidates.
+  - Accesses through pointers of unknown origin are told apart by Clang's
+    struct-path TBAA tags: the base structure of the access with its
+    offset, and the structures nested at that offset. Two accesses with
+    such tags alias only when they share one of these (structure, offset)
+    pairs; an access without a structure (a scalar tag,
+    `-fno-strict-aliasing`, `memcpy`) may be any field. This is the strict
+    aliasing that Clang's own TBAA metadata states. A global initializer
+    entry has the fields of the type descriptor of its identified
+    `struct.<tag>`, or else of every type descriptor with the layout of its
+    structure (Clang initializes a global with a literal structure that
+    spells out the padding). So the `get` and `flush` pointers of a `FILE`
+    (one signature) have separate candidates, and a `get` that flushes
+    another stream is not a recursion.
+  - A callee with an origin the analysis does not follow (an integer cast
+    to a pointer, the result of a declared function, an aggregate, a
+    `va_arg`) may be every address-taken function of the signature.
+    Function pointers copied by non-pointer accesses (bytes or integers)
+    are not followed: one moved that way into an object of another
+    structure type is not a candidate there.
+  - A call left with one candidate is a direct call; one left with none (a
+    callee that is only ever null, such as an unset `put`) is undefined
+    behavior and is removed, a result being zero.
+- An indirect call that one of its candidates calls back, directly or
+  through other calls, is rejected (the Host has no recursion) with the
+  cycle, without the dispatchers: "an indirect call makes the Host call
+  graph recursive: start -> back -> middle -> start; the Host does not
+  support recursion".
+- Optimizations: an indirect call of a known constant callee is a direct
+  call. `vrc-specialize-host-function-pointer-arguments` clones a
+  `UDONCL_NOINLINE` function for each list of function addresses that a
+  call passes it as arguments: the internal clone `<callee>__<function>`
+  takes the other arguments and uses the address in place of the parameter,
+  calls with the same addresses share it, and its own calls are
+  specialized in turn. `sort(a, n, compare)` then has one body per
+  comparator, each with a direct, inlined compare and no id at all. Only
+  `UDONCL_NOINLINE` callees are specialized; every other function is
+  inlined into its callers, where SCCP folds the dispatch of a constant.
+- Rejected with a diagnostic:
+  - taking the address of a function that may suspend, directly or through
+    its callees (`vrc-lower-host-to-async`: "cannot take the address of
+    may-suspend Host function 'f'"), since its dispatcher would make every
+    indirect call of the signature a suspension;
+  - an export whose pointer parameter is called or that returns the address
+    of a function, while the annotations are read ("UDONCL_EXPORT parameter
+    f of first is a function pointer, which a U# caller cannot pass"): U#
+    has no function values;
+  - an indirect call of a variadic function, and a call of a function
+    through its own address with another signature.
 - No recursion support is added.
+- Cost, measured with the interpreter of `tests/build/udon_uasm.py`: a
+  direct, inlined `twice(b)` executes 8 Udon instructions (1 extern).
+  `table[a & 1](b)` over a constant table of two functions executes 41 to
+  42 (7 externs): about 20 load the id from the raw heap (4 externs) and
+  about 11 are the switch (one `SystemInt32.__op_Equality`, a
+  `JUMP_IF_FALSE` and jumps); each further candidate tested adds about 6
+  instructions and one comparison. A devirtualized call (a constant, a
+  single candidate or a specialized `UDONCL_NOINLINE` function) costs
+  nothing over the direct call: `apply(twice, b)` of a `UDONCL_NOINLINE`
+  `apply` executes 22 instructions (the Udon call and return), the same
+  call with an id from a table of four 62 to 74.
 
 ## Stages
 
@@ -1087,6 +1149,22 @@ library functions.
   library emitted with `--emit-host-link-library` that calls snprintf. The
   expanded string Host links no engine and has no va stack, and one
   expanded snprintf call is less than half the size of the generic one.
+- `host-function-pointers` compiles Host C that keeps function pointers
+  in a constant table, a structure initializer, a structure filled through
+  a pointer, a global restored by a structure copy and locals, passes them
+  to helpers, selects them, compares them with each other and with NULL
+  and calls them; streams like Picolibc's `FILE` whose `get` calls the
+  `flush` of another stream; and a `UDONCL_NOINLINE` sort called with
+  constant comparators and with one chosen at run time. It runs every
+  export with the interpreter of `tests/build/udon_uasm.py` and compares
+  the results with the same C compiled natively by the pinned Clang. The
+  sort with constant comparators has one clone per comparator and no
+  function id left (`host.async-runtime.mlir`), and the one with a run-time
+  comparator keeps its dispatched body. The lit tests of the passes cover
+  the ids, the dispatchers, the narrowing (constants through calls,
+  selects and block arguments, two tables, the TBAA fields of structures
+  and of literal structure initializers), the specialization and the
+  diagnostics.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
