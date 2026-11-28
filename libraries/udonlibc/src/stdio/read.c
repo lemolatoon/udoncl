@@ -9,16 +9,15 @@
 static size_t read_bytes(FILE *stream, unsigned char *bytes, size_t n) {
   size_t done = 0;
   while (done < n) {
-    if (UDONLIBC_STREAM_FLAGS(stream) & UDONLIBC_STREAM_EOF)
+    if (stream->flags & UDONLIBC_FILE_EOF)
       break;
-    int count =
-        udonlibc_read(UDONLIBC_STREAM_FD(stream), bytes + done, n - done);
+    int count = udonlibc_read(stream->fd, bytes + done, n - done);
     if (count == 0) {
-      UDONLIBC_STREAM_FLAGS(stream) |= UDONLIBC_STREAM_EOF;
+      stream->flags |= UDONLIBC_FILE_EOF;
       break;
     }
     if (count < 0) {
-      UDONLIBC_STREAM_FLAGS(stream) |= UDONLIBC_STREAM_ERROR;
+      stream->flags |= UDONLIBC_FILE_ERROR;
       break;
     }
     done += (size_t)count;
@@ -43,8 +42,7 @@ char *fgets(char *s, int n, FILE *stream) {
     unsigned char byte;
     if (read_bytes(stream, &byte, 1) != 1) {
       // Nothing was read before the end of the file, or a read failed.
-      if (length == 0 ||
-          (UDONLIBC_STREAM_FLAGS(stream) & UDONLIBC_STREAM_ERROR))
+      if (length == 0 || (stream->flags & UDONLIBC_FILE_ERROR))
         return NULL;
       break;
     }
@@ -61,7 +59,7 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
     return 0;
   size_t n = size * nmemb;
   if (n / size != nmemb) {
-    UDONLIBC_STREAM_FLAGS(stream) |= UDONLIBC_STREAM_ERROR;
+    stream->flags |= UDONLIBC_FILE_ERROR;
     return 0;
   }
   return read_bytes(stream, ptr, n) / size;

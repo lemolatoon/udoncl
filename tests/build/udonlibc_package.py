@@ -62,10 +62,13 @@ EXPORTS = [
 # Host defines no udonlibc_flush, so fflush calls the default of the link
 # library.
 STDIO_EXPORTS = ['Print', 'Echo', 'SinkByte']
-# puts writes its newline with fputc.
+# puts writes its newline with fputc. The streams are reached through
+# __udonlibc_stream, and the output goes through the shared primitives
+# __udonlibc_write and __udonlibc_put.
 STDIO_LINKED = ['puts', 'fputs', 'fputc', 'fwrite', 'fgets', 'clearerr',
                 'fflush', 'udonlibc_write', 'udonlibc_read', 'udonlibc_flush',
-                'strlen', 'strncpy']
+                'strlen', 'strncpy', '__udonlibc_stream', '__udonlibc_write',
+                '__udonlibc_put']
 STDIO_UNUSED = ['fread', 'fgetc', 'putc', 'putchar', 'getc', 'getchar',
                 'feof', 'ferror']
 # malloc, free, calloc and realloc over the arena of UdonLibC::heap, whose

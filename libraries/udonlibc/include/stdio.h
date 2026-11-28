@@ -7,12 +7,13 @@
  * scanf families need varargs. Stage 3 replaces this header with tinystdio
  * once indirect calls are lowered (docs/architecture/host-libc.md).
  *
- * FILE is opaque: the three streams are its only objects. A stream is one
- * byte of __udonlibc_streams, which holds its end-of-file and error
- * indicators, and its index is the stream's file descriptor (0 stdin,
- * 1 stdout, 2 stderr). The streams are not FILE structures because udonclc
- * links a Host declaration of a library global only if both have the same
- * type, and the Host's incomplete FILE is not the library's FILE.
+ * FILE is opaque. The library's FILE is layout-compatible with Picolibc's
+ * struct __file (its flags byte, with null put, get and flush pointers),
+ * followed by a sink: a stream or a string buffer. The three
+ * streams are FILEs of the library, returned by __udonlibc_stream(fd) for
+ * the file descriptors 0 (stdin), 1 (stdout) and 2 (stderr): udonclc links
+ * a Host declaration of a library global only if both have the same type,
+ * and the Host's FILE is incomplete.
  *
  * Every function reads and writes through the link-time hooks
  * udonlibc_write and udonlibc_read (<udonlibc/stdio_hooks.h>), which exactly
@@ -48,10 +49,10 @@ typedef __FILE FILE;
 
 #define EOF (-1)
 
-extern unsigned char __udonlibc_streams[3];
-#define stdin ((FILE *)&__udonlibc_streams[0])
-#define stdout ((FILE *)&__udonlibc_streams[1])
-#define stderr ((FILE *)&__udonlibc_streams[2])
+FILE *__udonlibc_stream(int __fd) __attribute__((__const__));
+#define stdin (__udonlibc_stream(0))
+#define stdout (__udonlibc_stream(1))
+#define stderr (__udonlibc_stream(2))
 
 int fputc(int __c, FILE *__stream);
 int putc(int __c, FILE *__stream);

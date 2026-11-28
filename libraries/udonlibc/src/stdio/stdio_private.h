@@ -1,19 +1,56 @@
-// The streams of the UdonLibC <stdio.h>. A FILE points to one byte of
-// __udonlibc_streams: the byte holds the stream's end-of-file and error
-// indicators, and its index is the stream's file descriptor.
+// The UdonLibC FILE and its sinks.
+//
+// A FILE is layout-compatible with Picolibc's struct __file (file_layout.h),
+// so Picolibc's vfprintf reads and sets its flags, and its put, get and
+// flush pointers stay null. After them, the sink selects where the bytes
+// go:
+// - UDONLIBC_SINK_STREAM: stdin, stdout or stderr, whose fd is passed to the
+//   link-time hooks udonlibc_write, udonlibc_read and udonlibc_flush;
+// - UDONLIBC_SINK_STRING: the buffer of snprintf and sprintf. Every byte is
+//   accepted, and pos stores the first `space` of them.
+// __udonlibc_write and __udonlibc_put write to either sink; they are the
+// output primitives of every stdio and printf function.
 #ifndef UDONLIBC_STDIO_PRIVATE_H
 #define UDONLIBC_STDIO_PRIVATE_H
 
+#include <stdint.h>
 #include <stdio.h>
 #include <udonlibc/stdio_hooks.h>
 
-#define UDONLIBC_STREAM_FLAGS(stream) (*(unsigned char *)(stream))
-#define UDONLIBC_STREAM_FD(stream)                                             \
-  ((int)((unsigned char *)(stream) - __udonlibc_streams))
+#include "file_layout.h"
 
 enum {
-  UDONLIBC_STREAM_EOF = 1,
-  UDONLIBC_STREAM_ERROR = 2,
+  UDONLIBC_SINK_STREAM = 0,
+  UDONLIBC_SINK_STRING = 1,
 };
+
+struct __file {
+  // Picolibc's struct __file (__ungetc_t is 16 bits). UdonLibC has no
+  // ungetc and stores no function address.
+  uint16_t unget;
+  uint8_t flags; // UDONLIBC_FILE_READ, _WRITE, _ERROR, _EOF
+  int (*put)(char, struct __file *);
+  int (*get)(struct __file *);
+  int (*flush)(struct __file *);
+  // UdonLibC.
+  int sink;     // UDONLIBC_SINK_STREAM or UDONLIBC_SINK_STRING
+  int fd;       // a stream: 0 (stdin), 1 (stdout) or 2 (stderr)
+  char *pos;    // a string: where the next byte is stored
+  size_t space; // a string: how many more bytes are stored
+};
+
+UDONLIBC_CHECK_FILE_LAYOUT(struct __file);
+_Static_assert(__builtin_offsetof(struct __file, sink) >=
+                   UDONLIBC_FILE_PICOLIBC_BYTES,
+               "UdonLibC fields follow the Picolibc FILE");
+
+// Writes n bytes to the stream's sink. A stream calls udonlibc_write again
+// for the rest of a partial write; a return of 0 or -1 sets the error
+// indicator. A string stores what fits. Returns the bytes written.
+size_t __udonlibc_write(FILE *stream, const void *bytes, size_t n);
+
+// Writes one byte (vfprintf's output). Returns the byte as an unsigned char,
+// or EOF with the error indicator set.
+int __udonlibc_put(char c, FILE *stream);
 
 #endif

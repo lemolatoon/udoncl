@@ -340,14 +340,27 @@ lowered for Udon unless marked otherwise.
   `putc`, `putchar`, `fputs`, `puts`, `fwrite`, `fflush`, `fgetc`, `getc`,
   `getchar`, `fgets`, `fread`, `feof`, `ferror`, `clearerr`, `EOF` and the
   streams `stdin`, `stdout` and `stderr`, and declares nothing else.
-  - `FILE` is opaque (`struct __file`, spelled as in Picolibc's `wchar.h`).
-    The streams are its only objects: each is one byte of the library array
-    `__udonlibc_streams[3]`, which holds the stream's end-of-file and error
-    indicators, and its index is the stream's file descriptor (0, 1, 2).
-    They are not `FILE` structures because `LinkHostLibraries` links a
-    Host declaration of a library global only if both have the same type,
-    and the Host's incomplete `struct __file` is not the library's (which
+  - `FILE` is opaque to the Host (`struct __file`, spelled as in
+    Picolibc's `wchar.h`). In the library (`src/stdio/stdio_private.h`) it
+    is layout-compatible with Picolibc's tinystdio `struct __file`, which
+    Picolibc's `vfprintf` reads: the 16-bit `unget`, the `flags` byte with
+    Picolibc's bits (`__SRD`, `__SWR`, `__SERR`, `__SEOF`) and the `put`,
+    `get` and `flush` pointers, which stay null, so no function address is
+    stored as data. `src/stdio/file_layout.h` holds the shared offsets and
+    bits, which the UdonLibC and Picolibc sides check with static
+    assertions. After them come the UdonLibC fields: the sink, a stream
+    (`fd`, passed to the hooks) or a string buffer (`pos` and the bytes of
+    `space` left, for `snprintf`), and `__udonlibc_write` and
+    `__udonlibc_put` write to either.
+  - The streams are three `FILE`s of the library, which
+    `__udonlibc_stream(fd)` returns (`stdin` is `__udonlibc_stream(0)`, a
+    `__const__` function that the Host inlines to the address). The Host
+    never declares the array, because `LinkHostLibraries` links a Host
+    declaration of a library global only if both have the same type, and
+    the Host's incomplete `struct __file` is not the library's (which
     `llvm-link` also merges with an isomorphic structure such as `div_t`).
+    `stdin` is open for reading (`__SRD`) and `stdout` and `stderr` for
+    writing (`__SWR`); `clearerr` clears only the indicators.
   - Every function reads and writes through two link-time hooks declared
     in `<udonlibc/stdio_hooks.h>`: `int udonlibc_write(int fd, const void
     *buf, size_t n)` and `int udonlibc_read(int fd, void *buf, size_t n)`.

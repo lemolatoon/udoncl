@@ -96,6 +96,28 @@ static void check_streams(void) {
   CHECK(EOF < 0);
 }
 
+// The streams are layout-compatible with Picolibc's struct __file, which
+// Picolibc's vfprintf reads: the flags byte follows the 16-bit unget buffer
+// and holds __SRD (1) for stdin and __SWR (2) for stdout and stderr, and the
+// put, get and flush pointers after it are null.
+static void check_layout(void) {
+  reset();
+  const FILE *streams[] = {stdin, stdout, stderr};
+  for (int fd = 0; fd < 3; ++fd) {
+    const unsigned char *bytes = (const unsigned char *)streams[fd];
+    CHECK(bytes[2] == (fd == 0 ? 0x01 : 0x02));
+    void *const *functions = (void *const *)(bytes + sizeof(void *));
+    CHECK(!functions[0] && !functions[1] && !functions[2]);
+  }
+  // Setting and clearing the indicators keeps the open mode.
+  putchar('a');
+  write_fails = 1;
+  CHECK(putchar('a') == EOF);
+  CHECK(((const unsigned char *)stdout)[2] == (0x02 | 0x04));
+  clearerr(stdout);
+  CHECK(((const unsigned char *)stdout)[2] == 0x02);
+}
+
 static void check_output(void) {
   reset();
   CHECK(putchar('A') == 'A');
@@ -291,6 +313,7 @@ static void check_fread(void) {
 int udonlibc_stdio_tests(udonlibc_test_failure *failure) {
   report = failure;
   check_streams();
+  check_layout();
   check_output();
   check_short_writes();
   check_write_errors();
