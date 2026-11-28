@@ -26,11 +26,18 @@
   `64e8c412e1c40fa6eb1a72d2b5cdbcbfe6ceca4cbea454edbad54557ffc747fa`).
   `third_party/picolibc` vendors, unmodified and in the upstream layout, only
   the `libc/` string, ctype, stdlib, errno, strto*, nano-malloc and header
-  files that UdonLibC uses, plus `picolibc.h.in` and `COPYING.picolibc`; file
-  digests are in its `SOURCE.json`. Licenses are per file: mostly BSD-style
-  (3-clause and 2-clause, including University of California and NetBSD
-  Foundation notices) and permissive Newlib notices (Cygnus Support, Red Hat,
-  Arm and others). `COPYING.picolibc` lists every file's copyright and
+  files that UdonLibC uses, the tinystdio printf engine (`libc/stdio`
+  `vfprintf.c` with its `vfprintf_*.c` fragments, `vfiprintf.c`,
+  `ultoa_invert.c`, `dtoa.h`, `dtoa_engine.c` and `dtox_engine.c`) with the
+  headers it includes (`libm/common/math_config.h`, `libc/stdlib/local.h`,
+  `libc/include/math.h`, `fenv.h` and their `machine/` headers), plus
+  `picolibc.h.in` and `COPYING.picolibc`; file digests are in its
+  `SOURCE.json`. Licenses are per file: mostly BSD-style (3-clause and
+  2-clause, including University of California and NetBSD Foundation
+  notices; the printf files carry the 3-clause notices of Alexander Popov,
+  Joerg Wunsch, Helmut Wallner, Dmitry Xmelkov and Keith Packard, and
+  `math_config.h` that of Arm), the permissive notice of SiFive (`fenv.h`)
+  and permissive Newlib notices (Cygnus Support, Red Hat, Arm and others). `COPYING.picolibc` lists every file's copyright and
   license; retain these notices when redistributing builds. The UdonCL
   install puts it into `share/licenses/UdonCL/Picolibc.COPYING` next to the
   UdonLibC headers and link library built from these files.
