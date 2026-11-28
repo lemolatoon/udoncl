@@ -192,3 +192,37 @@ func.func @sorted_in_place() -> i32 {
   %first = "udonhl.load"(%ranked) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
   return %first : i32
 }
+
+// -----
+
+// The va stack is a tracked cell: an address passed as a variadic argument
+// is followed into the callee, whose store through it reaches @written, and
+// no untracked store is assumed, so @untouched still folds.
+"udonhl.global"() <{sym_name = "written", storage_type = i32, initial_value = 5 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "untouched", storage_type = i32, initial_value = 9 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+
+func.func private @clear(%list: i32) {
+  %word = udonhl.va_stack_get[%list] : i32
+  %pointer = "udonhl.inttoptr"(%word) : (i32) -> !udonhl.ptr<0>
+  %zero = arith.constant 0 : i32
+  "udonhl.store"(%zero, %pointer) <{alignment = 4 : i64}> : (i32, !udonhl.ptr<0>) -> ()
+  return
+}
+
+// CHECK-LABEL: func.func @through_va_stack() -> i32
+// CHECK: %[[WRITTEN:.*]] = "udonhl.load"
+// CHECK-NOT: udonhl.load
+// CHECK: %[[UNTOUCHED:.*]] = arith.constant 9 : i32
+// CHECK: arith.addi %[[WRITTEN]], %[[UNTOUCHED]]
+func.func @through_va_stack() -> i32 {
+  %written = udonhl.address_of @written : !udonhl.ptr<0>
+  %address = "udonhl.ptrtoint"(%written) : (!udonhl.ptr<0>) -> i32
+  %base = arith.constant 0 : i32
+  udonhl.va_stack_set %address, [%base] : i32
+  call @clear(%base) : (i32) -> ()
+  %value = "udonhl.load"(%written) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  %untouched_address = udonhl.address_of @untouched : !udonhl.ptr<0>
+  %untouched = "udonhl.load"(%untouched_address) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  %sum = arith.addi %value, %untouched : i32
+  return %sum : i32
+}

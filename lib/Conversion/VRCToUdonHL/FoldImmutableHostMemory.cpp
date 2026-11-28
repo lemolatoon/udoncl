@@ -258,6 +258,8 @@ private:
   llvm::DenseMap<Operation *, Object *> objectOf;
   llvm::DenseMap<Value, Info> infos;
   llvm::DenseMap<Operation *, Info> returns;
+  /// What the words of the va stack may be.
+  Info vaStack;
   /// Some store goes through an address the analysis lost.
   bool unknownStore = false;
   bool changed = false;
@@ -557,6 +559,9 @@ private:
     if (isa<arith::CmpIOp, arith::CmpFOp, runtime::AssignedBufferOp,
             runtime::StaticBufferOp, memref::LoadOp>(operation))
       return Info::anyInteger();
+    // A variadic argument holds what some variadic call stored.
+    if (isa<host::VaStackGetOp>(operation))
+      return vaStack;
     // Any other computation: an address that enters it is no longer
     // followed, and an operation with effects may also store through it.
     bool lost = false;
@@ -674,6 +679,14 @@ private:
       return join(operation->getResult(0), Info::anyInteger());
     if (auto store = dyn_cast<memref::StoreOp>(operation))
       return escape(infoOf(store.getValueToStore()));
+    // The va stack is one more tracked cell, which every word of it shares:
+    // an address passed as a variadic argument is followed into its callee.
+    if (auto set = dyn_cast<host::VaStackSetOp>(operation)) {
+      Info value = infoOf(set.getValue());
+      if (vaStack.join(value))
+        changed = true;
+      return;
+    }
     if (operation->getNumRegions() != 0 || operation->getNumSuccessors() != 0) {
       // Structured or unknown control flow is not expected in Host code.
       for (Value operand : operation->getOperands())
