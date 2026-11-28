@@ -4,6 +4,7 @@ variables, and compile variants of its Host that must be rejected."""
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,90 @@ def main():
         assert buffer['source'] == {
             'kind': 'host_variable', 'symbol': name}, buffer
     assert len(buffers) == 3, buffers
+    # Each public buffer has a texture accessor and the constants of its
+    # shape; the accessor returns the buffer's entry in deviceBuffers, which
+    # EnsureDeviceBuffersCreated, now public, creates.
+    binding = (artifact / 'binding.cs').read_text(encoding='utf-8')
+    assert (
+        '        /// <summary>\n'
+        '        /// Creates the RenderTexture of every Device buffer that is '
+        'not created yet.\n'
+        '        /// Call it before reading or sampling the texture of a '
+        'public Device buffer.\n'
+        '        /// </summary>\n'
+        '        public int EnsureDeviceBuffersCreated()\n') in binding, binding
+    for index, buffer in enumerate(buffers):
+        name = buffer['name']
+        suffix = name[0].upper() + name[1:]
+        accessor = f'<see cref="Get{suffix}Texture"/>'
+        assert (
+            f'        /// <summary>Elements of {accessor}.</summary>\n'
+            f'        public const int {suffix}ElementCount = 32;\n'
+            f'        /// <summary>Width in texels of {accessor}.</summary>\n'
+            f'        public const int {suffix}TextureWidth = '
+            f'{buffer["width"]};\n'
+            f'        /// <summary>Height in texels of {accessor}.</summary>\n'
+            f'        public const int {suffix}TextureHeight = '
+            f'{buffer["height"]};\n') in binding, (name, binding)
+        assert (
+            '        /// <summary>\n'
+            '        /// The RenderTexture of the Device buffer of the Host '
+            f'variable <c>{name}</c> (UDONCL_PUBLIC): 32 float elements '
+            '(float32).\n'
+            '        /// Its texels are word-packed, not an image: each '
+            'rgba8_unorm texel holds one 32-bit word, its bytes in r, g, b '
+            'and a (low byte first), and the words run row-major from '
+            'texel 0.\n'
+            '        /// The contents are valid only while no command is in '
+            'flight: no export or readback of this binding reports '
+            'StatusBusy.\n'
+            '        /// Call EnsureDeviceBuffersCreated first. A write from '
+            'outside the binding races with the Host.\n'
+            '        /// </summary>\n'
+            f'        public RenderTexture Get{suffix}Texture()\n'
+            '        {\n'
+            '            if (deviceBuffers == null || deviceBuffers.Length '
+            f'<= {index})\n'
+            '                return null;\n'
+            f'            return deviceBuffers[{index}];\n'
+            '        }\n') in binding, (name, binding)
+    # An editor-only Inspector follows the binding class: UdonSharp and
+    # player builds skip it. It tabulates the public buffers from constants,
+    # summarizes the Host and selects it, and never draws the binding's
+    # serialized arrays.
+    class_end = binding.index('\n    }\n\n#if !COMPILER_UDONSHARP && UNITY_EDITOR\n')
+    inspector = binding[class_end:]
+    assert inspector.endswith('\n#endif\n}\n'), inspector
+    assert inspector.count('#if ') == 1 and inspector.count('#endif') == 1
+    for fragment in [
+        '    [UnityEditor.CustomEditor(typeof(UdonclPublicBuffersBinding))]\n'
+        '    internal sealed class UdonclPublicBuffersBindingEditor : '
+        'UnityEditor.Editor\n',
+        'if (UdonSharpEditor.UdonSharpGUI.'
+        'DrawDefaultUdonSharpBehaviourHeader(target))\n',
+        'private const int SynchronousExports = 2;\n',
+        'private const int AsynchronousExports = 1;\n',
+        'private const int DeviceBuffers = 3;\n',
+        'private static readonly string[] PublicBufferNames = '
+        '{ "x", "y", "result" };\n',
+        'private static readonly string[] PublicBufferElementTypes = '
+        '{ "float32", "float32", "float32" };\n',
+        'private static readonly int[] PublicBufferElementCounts = '
+        '{ 32, 32, 32 };\n',
+        'private static readonly string[] PublicBufferAccess = '
+        '{ "input", "input", "output" };\n',
+        'private static readonly string[] PublicBufferTexelFormats = '
+        '{ "rgba8_unorm", "rgba8_unorm", "rgba8_unorm" };\n',
+        'private static readonly int[] PublicBufferIndices = { 0, 1, 2 };\n',
+        'serializedObject.FindProperty("program")',
+        'serializedObject.FindProperty("deviceBuffers")',
+        'UnityEngine.GUILayout.Button("Select Host program")',
+        'UnityEditor.Selection.activeObject = host.gameObject;',
+    ]:
+        assert fragment in inspector, (fragment, inspector)
+    for drawn in ['DrawDefaultInspector', 'staticTensors', 'PropertyField',
+                  'deviceBufferLogicalBytes']:
+        assert drawn not in inspector, (drawn, inspector)
     recovered = (artifact / 'frontend.recovered.mlir').read_text(
         encoding='utf-8')
     readiness = next(
@@ -177,6 +262,14 @@ def main():
                 '        /// U# writes and reads it; so does the Device.\n'
                 '        /// </summary>\n'
                 f'        {method}') in read_write_binding, read_write_binding
+    # An inout buffer has one texture accessor.
+    assert read_write_binding.count(
+        'public RenderTexture GetResultTexture()') == 1, read_write_binding
+    # Public buffers whose names differ only in case have the same
+    # accessor: the binding rejects the collision.
+    rejected(
+        'texture-collision', re.sub(r'\bresult\b', 'X', host),
+        'generated U# member collision: GetXTexture')
     # A variable must hold the buffer of exactly one clCreateBuffer.
     rejected(
         'two-sites',

@@ -839,8 +839,14 @@ def main():
     assert 'public int TryGetRunResult(out int result)' in mnist_binding
     assert 'public int StartReadLogits(' in mnist_binding
     assert 'public int GetLastReadbackStatus()' in mnist_binding
+    # The public buffers have texture accessors, so the binding exposes the
+    # creation of their textures.
+    assert 'public RenderTexture GetImageTexture()' in mnist_binding
+    assert 'public RenderTexture GetLogitsTexture()' in mnist_binding
+    assert 'public const int ImageElementCount = 784;' in mnist_binding
+    assert 'public const int LogitsElementCount = 10;' in mnist_binding
     ensure_buffers = mnist_binding.split(
-        'private int EnsureDeviceBuffersCreated()', 1
+        'public int EnsureDeviceBuffersCreated()', 1
     )[1].split('private int UploadWords(', 1)[0]
     assert 'if (deviceBuffers == null)' in ensure_buffers
     assert 'if (buffer == null)' in ensure_buffers
@@ -2268,6 +2274,15 @@ def main():
         binding_source)
     assert 'program.SendCustomEvent("__0_SquarePlusOne")' in binding_source
     assert 'VRCWrapperGenerator' not in binding_source
+    # A binding without Device buffers still has its editor-only Inspector,
+    # with an empty buffer table.
+    assert ('#if !COMPILER_UDONSHARP && UNITY_EDITOR\n'
+            '    /// <summary>\n'
+            '    /// Inspector of <see cref="UdonclHelloKernelBinding"/>') in (
+        binding_source)
+    assert 'private static readonly string[] PublicBufferNames = { };' in (
+        binding_source)
+    assert 'private const int DeviceBuffers = 0;' in binding_source
     assembly = (unity_artifact / 'host.uasm').read_text(encoding='utf-8')
     assert_host_storage_finalization(unity_artifact)
     assert '.export __0_SquarePlusOne' in assembly

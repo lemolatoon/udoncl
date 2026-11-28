@@ -16,6 +16,7 @@ endif()
 add_test(NAME mlir-lit
   COMMAND "${CMAKE_COMMAND}" -E env
     "UDONCL_LIT_VRC_OPT=$<TARGET_FILE:vrc-opt>"
+    "UDONCL_LIT_VRC_TRANSLATE=$<TARGET_FILE:vrc-translate>"
     "UDONCL_LIT_FILECHECK=$<TARGET_FILE:FileCheck>"
     "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/run_lit.py" -sv
     "${CMAKE_CURRENT_BINARY_DIR}/lit")
@@ -726,6 +727,18 @@ add_test(NAME llvm-memory-diagnostics
   COMMAND vrc-opt --vrc-raise-llvm-memory --split-input-file --verify-diagnostics
     "${CMAKE_CURRENT_SOURCE_DIR}/recovery/memory-invalid.mlir"
 )
+# One recovered LLVM fixture each, run natively against its original.
+foreach(fixture IN ITEMS byte-offset-table two-dimensional-table
+                        equality-latch start-latch)
+  add_test(NAME llvm-recovery-${fixture}
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/recovery/differential.py"
+      $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
+      "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
+      "${PROJECT_BINARY_DIR}/tests/recovery-${fixture}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}.ll"
+      "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}-harness.c")
+endforeach()
 add_test(NAME host-runtime-lowering
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
     $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
@@ -984,6 +997,34 @@ add_test(NAME water-md-reference
     --header "${PROJECT_SOURCE_DIR}/examples/water-md/water_md.h"
 )
 set_tests_properties(water-md-reference PROPERTIES TIMEOUT 600)
+# The CartPole example's policy (examples/cartpole), trained from its fixed
+# seed; the script fails unless ONNX Runtime reproduces the trained logits and
+# the policy survives the held-out pushes.
+add_test(NAME cartpole-policy
+  COMMAND Python3::Interpreter
+    "${PROJECT_SOURCE_DIR}/examples/cartpole/train_policy.py"
+    --output "${PROJECT_BINARY_DIR}/tests/cartpole-policy"
+)
+set_tests_properties(cartpole-policy PROPERTIES TIMEOUT 300
+  FIXTURES_SETUP cartpole-policy)
+# The CartPole example built as a user CMake project on that policy, the
+# members of its generated binding, and the U# exhibit's calls into it.
+add_test(NAME cartpole-example-unity-library
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/cartpole_example.py"
+    --model "${PROJECT_BINARY_DIR}/tests/cartpole-policy/cartpole.onnx"
+    --output "${PROJECT_BINARY_DIR}/tests/cartpole-example"
+    --cmake "${CMAKE_COMMAND}"
+    --generator "${CMAKE_GENERATOR}"
+    --make-program "${CMAKE_MAKE_PROGRAM}"
+    --compiler $<TARGET_FILE:vrccl>
+    --optimizer $<TARGET_FILE:vrc-opt>
+    --frontend $<TARGET_FILE:udoncl-onnx-frontend>
+    --clang "${VRC_TEST_CLANG}"
+    --llvm-link "${VRC_TEST_LLVM_LINK}"
+)
+set_tests_properties(cartpole-example-unity-library PROPERTIES TIMEOUT 1800
+  FIXTURES_REQUIRED cartpole-policy)
 add_test(NAME build-parallelism
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
 )
@@ -1004,6 +1045,12 @@ add_test(NAME precommit-unity-menus
     "${CMAKE_CURRENT_SOURCE_DIR}/build/precommit_unity_menus.py"
     "${PROJECT_SOURCE_DIR}"
 )
+add_test(NAME precommit-lifecycle-cleanup
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/precommit_lifecycle_cleanup.py"
+    "${PROJECT_SOURCE_DIR}"
+)
+set_tests_properties(precommit-lifecycle-cleanup PROPERTIES TIMEOUT 300)
 add_test(NAME commit-validation-cleanup
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_cleanup.py"
@@ -1493,6 +1540,68 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-host PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-example-artifact)
+  # Long runs of the Host: the default target holds the ice block, and a
+  # heated corner leaves the far cells ice.
+  add_test(NAME water-md-ice-holds
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
+      --runner $<TARGET_FILE:water-md-host-runner>
+      --kernel-runner $<TARGET_FILE:water-md-runner>
+      --check ice_holds
+      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
+  set_tests_properties(water-md-ice-holds PROPERTIES TIMEOUT 3600
+    FIXTURES_REQUIRED water-md-example-artifact)
+  # At the default gravity and friction the melted block slumps and spreads
+  # over the floor.
+  add_test(NAME water-md-liquid-slumps
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
+      --runner $<TARGET_FILE:water-md-host-runner>
+      --kernel-runner $<TARGET_FILE:water-md-runner>
+      --check liquid_slumps
+      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
+  set_tests_properties(water-md-liquid-slumps PROPERTIES TIMEOUT 1800
+    FIXTURES_REQUIRED water-md-example-artifact)
+  # The Water MD Package Sample: the package bundles the current
+  # examples/water-md artifact, and the sample calls only what its
+  # generated binding declares.
+  add_test(NAME water-md-sample
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_water_md_sample.py"
+      "${PROJECT_SOURCE_DIR}"
+      "${PROJECT_BINARY_DIR}/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact")
+  set_tests_properties(water-md-sample PROPERTIES TIMEOUT 300
+    FIXTURES_REQUIRED water-md-example-artifact)
+  # Minimal Host C programs of Host lowering bugs (tests/build/host_lowering):
+  # each builds as a Unity library through the package, and the same Host C,
+  # linked natively, runs over an OpenCL API that draws the artifact's kernel
+  # shaders on the native renderer.
+  foreach(case IN ITEMS two_buffers constant_table constant_rows
+                        equality_latch clear_kernel buffer_helper two_rows
+                        kernel_names)
+    string(REPLACE "_" "-" name "host-lowering-${case}")
+    add_executable(${name}-runner boundary/host_lowering_runner.cpp
+      "${CMAKE_CURRENT_SOURCE_DIR}/build/host_lowering/${case}.c")
+    target_compile_features(${name}-runner PRIVATE cxx_std_20)
+    set_target_properties(${name}-runner PROPERTIES
+      CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+    target_include_directories(${name}-runner PRIVATE
+      "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
+      "${PROJECT_SOURCE_DIR}/include")
+    target_link_libraries(${name}-runner PRIVATE VRCNativeOpenCLRuntime)
+    add_test(NAME ${name}
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_lowering.py" ${case}
+        --cmake "${CMAKE_COMMAND}"
+        --generator "${CMAKE_GENERATOR}"
+        --make-program "${CMAKE_MAKE_PROGRAM}"
+        --compiler $<TARGET_FILE:vrccl>
+        --clang "${VRC_TEST_CLANG}"
+        --llvm-link "${VRC_TEST_LLVM_LINK}"
+        --runner $<TARGET_FILE:${name}-runner>
+        --output "${PROJECT_BINARY_DIR}/tests/${name}")
+    set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
+  endforeach()
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)
@@ -1517,6 +1626,28 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         $<TARGET_FILE:word-texel-kernel>
         "${PROJECT_BINARY_DIR}/tests/word-texel")
     set_tests_properties(word-texel-execution PROPERTIES TIMEOUT 1800)
+    # A user kernel whose word lanes take different branches, built as a
+    # Unity library with rgba32_float texels and checked against the CPU.
+    add_executable(word-texel-lane-merge-runner
+      boundary/word_texel_lane_merge.cpp)
+    target_compile_features(word-texel-lane-merge-runner PRIVATE cxx_std_20)
+    set_target_properties(word-texel-lane-merge-runner PROPERTIES
+      CXX_EXTENSIONS OFF)
+    target_link_libraries(word-texel-lane-merge-runner PRIVATE
+      VRCNativeOpenCLRuntime)
+    add_test(NAME word-texel-lane-merge-execution
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/word_texel_lane_merge.py"
+        --cmake "${CMAKE_COMMAND}"
+        --generator "${CMAKE_GENERATOR}"
+        --make-program "${CMAKE_MAKE_PROGRAM}"
+        --compiler $<TARGET_FILE:vrccl>
+        --clang "${VRC_TEST_CLANG}"
+        --llvm-link "${VRC_TEST_LLVM_LINK}"
+        --runner $<TARGET_FILE:word-texel-lane-merge-runner>
+        --output "${PROJECT_BINARY_DIR}/tests/word-texel-lane-merge")
+    set_tests_properties(word-texel-lane-merge-execution PROPERTIES
+      TIMEOUT 600)
   endif()
   add_executable(onnx-fusion-kernels boundary/onnx_fusion.cpp)
   target_compile_features(onnx-fusion-kernels PRIVATE cxx_std_20)
@@ -1557,6 +1688,21 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
   set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
+  # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
+  # library and run natively against the ONNX Runtime logits and actions of
+  # its training report, an exact logit tie included.
+  add_test(NAME cartpole-native
+    COMMAND Python3::Interpreter
+      "${PROJECT_SOURCE_DIR}/examples/cartpole/check_native.py"
+      --model "${PROJECT_BINARY_DIR}/tests/cartpole-policy/cartpole.onnx"
+      --report "${PROJECT_BINARY_DIR}/tests/cartpole-policy/report.json"
+      --compiler $<TARGET_FILE:vrccl>
+      --optimizer $<TARGET_FILE:vrc-opt>
+      --frontend $<TARGET_FILE:udoncl-onnx-frontend>
+      --runner $<TARGET_FILE:onnx-host-trace>
+      --output "${PROJECT_BINARY_DIR}/tests/cartpole-native")
+  set_tests_properties(cartpole-native PROPERTIES TIMEOUT 600
+    FIXTURES_REQUIRED cartpole-policy)
   # The real LFM2.5-1.2B-JP q4 graph, compiled by udoncl_add_onnx_host_library
   # for a 32768-token conversation, decoding the ORT oracle reply one token
   # per run natively against ONNX Runtime.

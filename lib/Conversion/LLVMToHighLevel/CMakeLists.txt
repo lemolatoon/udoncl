@@ -1,4 +1,5 @@
 add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
+  BindOpenCLUserKernelLaunches.cpp
   Import.cpp
   FrontendMetadata.cpp
   FunctionPointerFlow.cpp

@@ -348,6 +348,13 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                 )
             );
             Assert.NotNull(hostProgram);
+            Assert.AreSame(
+                hostProgram,
+                PublicMnistOnnxRuntimeLifecycleTests.AssertHostOnChild(
+                    prefab,
+                    hostProgram.programSource
+                )
+            );
             // The named transfer methods index deviceBuffers by constant;
             // the binding has no buffer id table to fill.
             Assert.IsFalse(

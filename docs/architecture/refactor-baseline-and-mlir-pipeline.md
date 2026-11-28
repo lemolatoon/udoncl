@@ -1102,16 +1102,50 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   kernels it leaves out the dispatch paths of the UdonCL libraries the Device
   libraries define no kernel of. A kernel's arguments must be its `__global`
   buffers (inputs, then the output) followed by int, uint or float scalars.
-- **Launch binding.** Before the Host C is raised, every
-  `clEnqueueNDRangeKernel` of a user kernel becomes a call of its entry
+- **Launch binding.** Right after the Host C is imported, and before it is
+  raised, `vrc-bind-opencl-user-kernel-launches` turns every
+  `clEnqueueNDRangeKernel` of a user kernel into a call of its entry
   point with the values the last dominating `clSetKernelArg` of each
   argument set, so the static Device resource analysis sees the buffers of
   the launch; a `cl_mem` passed by address must live in a Host global or a
   singleton local cell. A launch that may run more than one kernel, a global
   work offset, or an argument without a dominating four-byte
-  `clSetKernelArg` fails the build with the kernel and function.
+  `clSetKernelArg` fails the build with the kernel and function. A 0 the
+  Host clears a kernel object with (after `clReleaseKernel`) is no kernel:
+  the bound call of a launch whose kernel object may be 0 runs only for a
+  kernel, and the launch returns `CL_INVALID_KERNEL` for 0, as
+  `clEnqueueNDRangeKernel` does. Launches of one kernel may pass different
+  static buffers: right before the kernel
+  bindings are resolved, `vrc-specialize-static-dispatch-functions` clones
+  the entry point for every further combination of buffers its callers
+  pass, so each combination is its own dispatch site with its own material
+  (section 7b). A launch inside a Host helper on a `cl_mem` the helper is
+  passed names one buffer per call site of the helper: the pass first
+  clones the helpers between such launches and the exports, callers first,
+  for every further combination of buffers their call sites give the
+  launches, and the resource provenance inside each copy keeps only the
+  call paths through the call sites that call it.
+- **Linking.** udonclc recovers the Host C and the linked runtime as
+  separate modules and links them with `vrc-link-host-libraries`: it nests
+  the recovered library in the Host, marked `udoncl.host_library`, and the
+  pass merges it (the runtime-free Host C into an ONNX Host the same way).
+  As in the LLVM linker, only symbols of external linkage resolve by name:
+  a private or internal symbol of either module named like a symbol of the
+  other is renamed, the library's first, so the string literals clang names
+  `@.str`, `@.str.1`, ... in every module stay apart and the runtime's
+  kernel name table compares with its own. A library function definition
+  replaces the Host's declaration of it, with the same type, a symbol
+  both modules define fails the build ("Host library redefines ..."), and
+  a library declaration of a symbol the Host defines is dropped. Weak and
+  linkonce symbols never reach the linking: the recovery rejects every
+  linkage other than external, internal and private. This is the object
+  form of the pass; its archive form (the `libraries` option, or
+  `vrc::linkHostLibraries`, which udonclc calls) links the
+  `--host-link-library` modules into the C Host before recovery
+  ([host-libc.md](host-libc.md), "Linking at the MLIR level").
 - **Entry.** The NDRange is the constant global work size every
-  `clEnqueueNDRangeKernel` of the kernel passes; `vrc.device_dispatch` on
+  `clEnqueueNDRangeKernel` of the kernel passes, which the launch binding
+  records (`udoncl.opencl_user_launch_sizes`); `vrc.device_dispatch` on
   the dispatch intrinsic hands it to `LowerOpenCLAOTIntrinsics`, and the
   derived Device kernel entry has the gather profile when the kernel
   reads a buffer (otherwise one invocation) and no further access contract.

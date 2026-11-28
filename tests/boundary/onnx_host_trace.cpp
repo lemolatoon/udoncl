@@ -115,10 +115,19 @@ public:
         throw std::runtime_error(name + ": " + std::to_string(a.size()) +
                                  " arguments");
     };
-    if (name == "udonblas_arena_sgemm_strided_batched" ||
-        name == "udonblas_arena_sgemm_strided_batched_large" ||
-        name == "udonblas_arena_sgemm_strided_batched_wide" ||
-        name == "udonblas_arena_sgemm_strided_batched_deep") {
+    if (name == "udonblas_arena_sgemm") {
+      expect(9);
+      forEachWord2D(a[2], udonblas_arena_sgemm_cpu_gid_x,
+                    udonblas_arena_sgemm_cpu_gid_y, [&] {
+                      udonblas_arena_sgemm(
+                          floats(a[0]), floats(a[1]), floats(a[2]), asInt(a[3]),
+                          asInt(a[4]), asInt(a[5]), asInt(a[6]), asInt(a[7]),
+                          asFloat(a[8]));
+                    });
+    } else if (name == "udonblas_arena_sgemm_strided_batched" ||
+               name == "udonblas_arena_sgemm_strided_batched_large" ||
+               name == "udonblas_arena_sgemm_strided_batched_wide" ||
+               name == "udonblas_arena_sgemm_strided_batched_deep") {
       expect(13);
       auto kernel = name == "udonblas_arena_sgemm_strided_batched"
                         ? udonblas_arena_sgemm_strided_batched
@@ -161,6 +170,15 @@ public:
                              asInt(a[3]), asInt(a[4]), asInt(a[5]),
                              asInt(a[6]));
       });
+    } else if (name == "udondnn_large_activation") {
+      expect(9);
+      forEachWord2D(a[2], udondnn_large_pointwise_cpu_gid_x,
+                    udondnn_large_pointwise_cpu_gid_y, [&] {
+                      udondnn_large_activation_forward(
+                          floats(a[0]), floats(a[1]), floats(a[2]), asInt(a[3]),
+                          asInt(a[4]), asInt(a[5]), asFloat(a[6]),
+                          asFloat(a[7]), asFloat(a[8]));
+                    });
     } else if (name == "udondnn_large_op_tensor") {
       expect(15);
       forEachWord2D(a[3], udondnn_large_pointwise_cpu_gid_x,

@@ -1,4 +1,5 @@
 // RUN: %vrc-opt --split-input-file --vrc-link-host-libraries="libraries=%/S/Inputs/link-host-libraries-libc.mlir,%/S/Inputs/link-host-libraries-libm.mlir" %s | %FileCheck %s --implicit-check-not=unused_function --implicit-check-not=udoncl.library_marker --implicit-check-not="llvm.func @strlen(" --implicit-check-not="internal @udonlibc_write" --implicit-check-not="internal @abs"
+// RUN: %vrc-opt --split-input-file --vrc-link-host-libraries %s | %FileCheck %s --check-prefix=OBJECT
 
 // Archive linking: every program symbol is kept, and only the undefined
 // references of the program are resolved from public library definitions,
@@ -146,5 +147,52 @@ module {
     %id = llvm.call @__vrc_opencl_get_global_id(%x) : (i32) -> i32
     llvm.call @abort() : () -> ()
     llvm.return %id : i32
+  }
+}
+
+// -----
+
+// Object linking, checked by the OBJECT run without libraries (the archive
+// run links this case too, and has nothing to pull for it).
+//
+// A recovered Host library that udonclc nests in the Host, marked
+// `udoncl.host_library`, is merged into it: its definition of a function
+// the Host declares replaces the declaration, its declaration of a function
+// the Host defines is dropped, its other symbols and the module attributes
+// the Host does not have are appended, and the library module is gone.
+
+// OBJECT: module attributes {udoncl.host = "host", udoncl.runtime = "runtime"} {
+// OBJECT-NOT: module
+// OBJECT-NOT: func.func private @clCreateKernel
+// OBJECT-LABEL: func.func @initialize() -> i32
+// OBJECT: call @clCreateKernel(%{{.*}}) : (i32) -> i32
+// OBJECT-LABEL: func.func @host_helper(
+// OBJECT-NOT: func.func private @host_helper
+// OBJECT-LABEL: func.func @clCreateKernel(
+// OBJECT: call @host_helper(%{{.*}}) : (i32) -> i32
+// OBJECT: call @runtime_only(%{{.*}}) : (i32) -> i32
+// OBJECT-LABEL: func.func private @runtime_only(
+// OBJECT-NOT: udoncl.host_library
+module attributes {udoncl.host = "host"} {
+  func.func private @clCreateKernel(i32) -> i32
+  func.func @initialize() -> i32 {
+    %one = arith.constant 1 : i32
+    %kernel = call @clCreateKernel(%one) : (i32) -> i32
+    return %kernel : i32
+  }
+  func.func @host_helper(%value: i32) -> i32 {
+    return %value : i32
+  }
+  module attributes {udoncl.host_library, udoncl.host = "library",
+                     udoncl.runtime = "runtime"} {
+    func.func private @host_helper(i32) -> i32
+    func.func @clCreateKernel(%value: i32) -> i32 {
+      %helped = call @host_helper(%value) : (i32) -> i32
+      %result = call @runtime_only(%helped) : (i32) -> i32
+      return %result : i32
+    }
+    func.func private @runtime_only(%value: i32) -> i32 {
+      return %value : i32
+    }
   }
 }

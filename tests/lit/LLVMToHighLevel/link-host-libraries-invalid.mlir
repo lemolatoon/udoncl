@@ -1,5 +1,6 @@
 // RUN: not %vrc-opt --split-input-file --vrc-link-host-libraries="libraries=%/S/Inputs/link-host-libraries-libc.mlir,%/S/Inputs/link-host-libraries-libm.mlir,%/S/Inputs/link-host-libraries-alias.mlir" %s 2>&1 | %FileCheck %s
 // RUN: not %vrc-opt --split-input-file --vrc-link-host-libraries="libraries=%/S/Inputs/link-host-libraries-missing.mlir" %s 2>&1 | %FileCheck %s --check-prefix=MISSING
+// RUN: %vrc-opt --split-input-file --verify-diagnostics --vrc-link-host-libraries %s
 
 // MISSING: error: cannot load host library '{{.*}}link-host-libraries-missing.mlir'
 
@@ -74,4 +75,37 @@ llvm.func @putchar(i32) -> i32
 llvm.func @main(%c: i32) -> i32 {
   %r = llvm.call @putchar(%c) : (i32) -> i32
   llvm.return %r : i32
+}
+
+// -----
+
+// Object linking errors, checked by the --verify-diagnostics run without
+// libraries; the archive cases above link nothing in that run.
+
+// A library definition of a function the Host declares with another type.
+module {
+  // expected-error @+1 {{Host library definition has a mismatched ABI for clFinish: expected '(i32) -> i32', recovered '(i32, i32) -> i32'}}
+  func.func private @clFinish(i32) -> i32
+  module attributes {udoncl.host_library} {
+    func.func @clFinish(%queue: i32, %flags: i32) -> i32 {
+      return %queue : i32
+    }
+  }
+}
+
+// -----
+
+// An external definition in both the Host and the library.
+module {
+  func.func @udoncl_entry() -> i32 {
+    %one = arith.constant 1 : i32
+    return %one : i32
+  }
+  module attributes {udoncl.host_library} {
+    // expected-error @+1 {{Host library redefines udoncl_entry, which the Host defines}}
+    func.func @udoncl_entry() -> i32 {
+      %two = arith.constant 2 : i32
+      return %two : i32
+    }
+  }
 }

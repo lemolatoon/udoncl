@@ -282,9 +282,19 @@ LogicalResult MemoryPlan::addGlobal(LLVM::GlobalOp op) {
   if (!alignment || alignment > INT64_MAX ||
       byteStride(array) != static_cast<uint64_t>(*count) * bytes)
     return reject(op, "global array layout is outside the typed contract");
+  // The memref is flat, so is its initial value: the rows of a nested array
+  // in order.
+  auto flatType = RankedTensorType::get({*count}, leaf);
+  ElementsAttr flat = elements;
+  if (elements.getShapedType() != flatType) {
+    auto dense = dyn_cast<DenseElementsAttr>(elements);
+    if (!dense)
+      return success();
+    flat = dense.reshape(flatType);
+  }
   unsigned index = allocations.size();
   allocations.push_back({MemRefType::get({*count}, leaf), *count, bytes,
-                         alignment, op.getSymName().str(), elements,
+                         alignment, op.getSymName().str(), flat,
                          op.getConstant()});
   globalAllocations.try_emplace(op.getSymName(), index);
   return success();
@@ -466,6 +476,10 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
   Value next;
   Value explicitBound;
   int64_t explicitAdjustment = 0;
+  // The backedge is taken while the compared index differs from the bound.
+  bool equalityBound = false;
+  // The backedge is taken while the compared index equals the bound.
+  bool equalityContinue = false;
   unsigned edges = 0;
   Block *backedge = nullptr;
   for (Block &block : *header->getParent()) {
@@ -511,6 +525,8 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
                 branch.getCondition().getDefiningOp<LLVM::ICmpOp>()) {
           bool trueEdge = index == 0;
           Value compared, candidateBound;
+          bool equality = false;
+          bool continues = false;
           if ((trueEdge &&
                compare.getPredicate() == LLVM::ICmpPredicate::ult) ||
               (!trueEdge &&
@@ -523,10 +539,36 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
                       compare.getPredicate() == LLVM::ICmpPredicate::ule)) {
             compared = compare.getRhs();
             candidateBound = compare.getLhs();
+          } else if ((trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::ne) ||
+                     (!trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::eq)) {
+            // clang's latch of `while (++i != n)`: exit on i + 1 == n.
+            equality = true;
+            bool left = compare.getLhs() == incoming || compare.getLhs() == iv;
+            compared = left ? compare.getLhs() : compare.getRhs();
+            candidateBound = left ? compare.getRhs() : compare.getLhs();
+          } else if ((trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::eq) ||
+                     (!trueEdge &&
+                      compare.getPredicate() == LLVM::ICmpPredicate::ne)) {
+            // clang's latch of a two-iteration `for (i = 0; i < 2u; ++i)`:
+            // continue while i == 0.
+            continues = true;
+            bool left = compare.getLhs() == incoming || compare.getLhs() == iv;
+            compared = left ? compare.getLhs() : compare.getRhs();
+            candidateBound = left ? compare.getRhs() : compare.getLhs();
           }
           if (compared == incoming || compared == iv) {
             explicitBound = candidateBound;
-            explicitAdjustment = compared == incoming ? -1 : 0;
+            // A backedge taken while the index equals the bound enters the
+            // header with the bound plus one (the next index, the bound).
+            if (continues)
+              explicitAdjustment = compared == incoming ? 0 : 1;
+            else
+              explicitAdjustment = compared == incoming ? -1 : 0;
+            equalityBound = equality;
+            equalityContinue = continues;
           }
         }
       }
@@ -539,8 +581,23 @@ MemoryPlan::boundedLatchLoop(BlockArgument iv, Operation *at, unsigned depth) {
                      backedge->getTerminator(), depth + 1);
   if (!upper || upper->min < 0 || upper->max >= INT32_MAX)
     return std::nullopt;
+  // A backedge taken only while the index equals the bound enters the header
+  // with a value of the bound (adjusted), whatever the bound does from one
+  // iteration to the next: the index is its start or one of those.
+  if (equalityContinue)
+    return Interval{std::min(*start, upper->min + explicitAdjustment),
+                    std::max(*start, upper->max + explicitAdjustment)};
   int64_t maximum = upper->max + explicitAdjustment;
   if (maximum < *start)
+    return std::nullopt;
+  // An equality exit bounds the index only when the index, stepping by one
+  // from its start, must meet the bound: the bound is loop invariant and the
+  // start does not pass its smallest value. Otherwise the index would run
+  // past the bound until the nuw increment wraps.
+  if (equalityBound &&
+      ((!constant(explicitBound) &&
+        !dominance.properlyDominates(explicitBound.getParentBlock(), header)) ||
+       *start > upper->min + explicitAdjustment))
     return std::nullopt;
   return Interval{*start, maximum};
 }
@@ -652,7 +709,8 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
   PointerInfo info = *base;
   Type type = gep.getElemType(), leaf;
   auto &allocation = allocations[info.allocation];
-  auto allocationUnits = [&](Type current) -> FailureOr<int64_t> {
+  // The byte stride of a dense scalar or array type the GEP steps over.
+  auto denseBytes = [&](Type current) -> FailureOr<int64_t> {
     auto leaves = leafCount(current, leaf);
     if (failed(leaves))
       return failure();
@@ -660,23 +718,20 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
     uint64_t currentBytes = byteStride(current);
     if (!leafBytes || leafBytes > INT64_MAX)
       return failure();
-    auto denseBytes =
-        llvm::checkedMul(*leaves, static_cast<int64_t>(leafBytes));
-    if (!denseBytes || currentBytes != static_cast<uint64_t>(*denseBytes) ||
-        currentBytes % allocation.bytes)
+    auto dense = llvm::checkedMul(*leaves, static_cast<int64_t>(leafBytes));
+    if (!dense || currentBytes != static_cast<uint64_t>(*dense) ||
+        !currentBytes || currentBytes > INT32_MAX)
       return failure();
-    uint64_t units = currentBytes / allocation.bytes;
-    if (!units || units > INT32_MAX)
-      return failure();
-    return static_cast<int64_t>(units);
+    return static_cast<int64_t>(currentBytes);
   };
-  auto size = allocationUnits(type);
-  if (failed(size))
+  auto stride = denseBytes(type);
+  if (failed(stride))
     return reject(gep,
                   "GEP type reinterpretation or padded layout is unsupported");
   uint64_t abi = abiAlignment(type);
-  if (!abi || (static_cast<uint64_t>(*size) * allocation.bytes) % abi)
+  if (!abi || static_cast<uint64_t>(*stride) % abi)
     return reject(gep, "padded GEP allocation stride is unsupported");
+  int64_t elementBytes = static_cast<int64_t>(allocation.bytes);
   bool first = true;
   for (auto index : gep.getIndices()) {
     if (!first) {
@@ -684,8 +739,8 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
       if (!array)
         return reject(gep, "GEP descent requires an array type");
       type = array.getElementType();
-      size = allocationUnits(type);
-      if (failed(size))
+      stride = denseBytes(type);
+      if (failed(stride))
         return reject(
             gep, "GEP type reinterpretation or padded layout is unsupported");
     }
@@ -699,17 +754,30 @@ FailureOr<PointerInfo> MemoryPlan::resolve(Value pointer, Operation *at,
       c = constant(dynamic);
     }
     if (c) {
-      auto offset = llvm::checkedMulAdd(*c, *size, info.offset);
+      // A constant step of any type (clang adds constant offsets as i8
+      // GEPs) is a whole number of allocation elements or a reinterpretation.
+      auto bytes = llvm::checkedMul(*c, *stride);
+      if (!bytes)
+        return reject(gep, "GEP offset arithmetic overflows");
+      if (*bytes % elementBytes)
+        return reject(
+            gep, "GEP type reinterpretation or padded layout is unsupported");
+      auto offset = llvm::checkedAdd(*bytes / elementBytes, info.offset);
       if (!offset)
         return reject(gep, "GEP offset arithmetic overflows");
       info.offset = *offset;
     } else {
+      // A run-time index steps whole allocation elements.
+      if (*stride % elementBytes)
+        return reject(
+            gep, "GEP type reinterpretation or padded layout is unsupported");
+      int64_t size = *stride / elementBytes;
       auto bounds = range(dynamic, gep);
       if (!bounds || bounds->min < 0 ||
-          bounds->max > INT32_MAX / allocation.bytes / *size)
+          bounds->max > INT32_MAX / allocation.bytes / size)
         return reject(
             gep, "GEP index bounds are not proven without signed overflow");
-      info.terms.push_back({dynamic, *size});
+      info.terms.push_back({dynamic, size});
     }
     auto bounds = range(info, gep);
     if (!bounds || bounds->min < 0 || bounds->max > allocation.count)

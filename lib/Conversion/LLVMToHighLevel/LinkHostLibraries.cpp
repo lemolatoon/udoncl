@@ -431,6 +431,90 @@ LogicalResult HostLinker::materialize() {
 }
 
 //===----------------------------------------------------------------------===//
+// Object linking of nested recovered Host libraries
+//===----------------------------------------------------------------------===//
+
+constexpr StringLiteral objectLibraryAttribute = "udoncl.host_library";
+
+/// Merges the recovered Host library `library`, nested in `destination`, into
+/// it and erases it, as the LLVM linker links an object file: the whole
+/// library is kept, only symbols of external linkage resolve by name, and a
+/// local symbol of either module that shares a name with a symbol of the
+/// other is renamed, the library's own first. Recovery accepts only external,
+/// internal and private linkage (weak and linkonce symbols fail it), so there
+/// is nothing else to resolve.
+LogicalResult linkObjectLibrary(ModuleOp destination, ModuleOp library) {
+  for (NamedAttribute attribute : library->getAttrs())
+    if (attribute.getName() != objectLibraryAttribute &&
+        !destination->hasAttr(attribute.getName()))
+      destination->setAttr(attribute.getName(), attribute.getValue());
+
+  SymbolTable symbols(destination);
+  SymbolTable librarySymbols(library);
+  // Rename every colliding local symbol before anything moves, so each
+  // module's references still name its own symbols: a library local takes
+  // a name neither module has, and so does a Host local that a library
+  // declaration or external definition shares its name with.
+  for (Operation &operation : library.getBody()->getOperations()) {
+    auto symbol = dyn_cast<SymbolOpInterface>(&operation);
+    if (!symbol)
+      continue;
+    Operation *existing = symbols.lookup(symbol.getName());
+    if (!existing)
+      continue;
+    FailureOr<StringAttr> renamed =
+        classifySymbol(&operation) == SymbolRole::LocalDefinition
+            ? librarySymbols.renameToUnique(&operation, {&symbols})
+        : classifySymbol(existing) == SymbolRole::LocalDefinition
+            ? symbols.renameToUnique(existing, {&librarySymbols})
+            : FailureOr<StringAttr>(StringAttr());
+    if (failed(renamed))
+      return operation.emitError("cannot rename Host library symbol ")
+             << symbol.getName();
+  }
+
+  for (Operation &operation :
+       llvm::make_early_inc_range(library.getBody()->getOperations())) {
+    auto symbol = dyn_cast<SymbolOpInterface>(&operation);
+    if (!symbol) {
+      operation.moveBefore(destination.getBody(), destination.getBody()->end());
+      continue;
+    }
+    // Only a declaration or an external definition of either side is left
+    // under a shared name: a library function replaces the Host's
+    // declaration of it, an external definition in both modules fails, as
+    // in the LLVM linker, and any other library symbol is dropped for the
+    // Host's.
+    if (Operation *existing = symbols.lookup(symbol.getName())) {
+      auto existingFunction = dyn_cast<func::FuncOp>(existing);
+      auto libraryFunction = dyn_cast<func::FuncOp>(&operation);
+      if (classifySymbol(&operation) == SymbolRole::PublicDefinition &&
+          classifySymbol(existing) == SymbolRole::PublicDefinition)
+        return operation.emitError("Host library redefines ")
+               << symbol.getName() << ", which the Host defines";
+      if (existingFunction && libraryFunction &&
+          existingFunction.isDeclaration()) {
+        if (existingFunction.getFunctionType() !=
+            libraryFunction.getFunctionType())
+          return existingFunction.emitError(
+                     "Host library definition has a mismatched ABI for ")
+                 << symbol.getName() << ": expected "
+                 << existingFunction.getFunctionType() << ", recovered "
+                 << libraryFunction.getFunctionType();
+        symbols.erase(existingFunction);
+      } else {
+        operation.erase();
+        continue;
+      }
+    }
+    operation.moveBefore(destination.getBody(), destination.getBody()->end());
+    symbols.insert(&operation);
+  }
+  library.erase();
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // Pass
 //===----------------------------------------------------------------------===//
 
@@ -462,11 +546,24 @@ struct LinkHostLibrariesPass
   }
 
   void runOnOperation() override {
+    // Objects first, then archives, as in the LLVM linker: the archive
+    // members resolve the references of the Host and of every merged
+    // object.
+    ModuleOp module = getOperation();
+    SmallVector<ModuleOp> objects;
+    for (ModuleOp object : module.getOps<ModuleOp>())
+      if (object->hasAttr(objectLibraryAttribute))
+        objects.push_back(object);
+    for (ModuleOp object : objects)
+      if (failed(linkObjectLibrary(module, object)))
+        return signalPassFailure();
+
+    if (!loaded || loaded->empty())
+      return;
     SmallVector<HostLibrary> views;
-    if (loaded)
-      for (LoadedHostLibrary &library : *loaded)
-        views.push_back({library.path, library.module.get()});
-    if (failed(linkHostLibraries(getOperation(), views)))
+    for (LoadedHostLibrary &library : *loaded)
+      views.push_back({library.path, library.module.get()});
+    if (failed(linkHostLibraries(module, views)))
       signalPassFailure();
   }
 

@@ -721,9 +721,21 @@ also holds when the C Host is combined with `--host-mlir` or
 `--host-library-llvm`, and for `--plan-host-buffer-capacity`. The OpenCL AOT
 runtime (`--host-library-llvm`) and the Host MLIR (`--host-mlir`, ONNX) are
 not resolved against the link libraries for now; `--host-link-library`
-without `--host-llvm` is an error. It is designed to also replace `linkUnityHostLibrary` after
-recovery (func dialect) for ONNX-derived modules and operator libraries; that
-switch is a separate task because it touches the real-model gates.
+without `--host-llvm` is an error.
+
+The same pass also links whole objects, as the LLVM linker links object files
+before it searches archives: every `builtin.module` marked
+`udoncl.host_library` nested in the program is merged first, in full, and the
+archive libraries of its `libraries` option are searched after that.
+udonclc's `linkUnityHostLibrary` uses the object form after recovery (func
+dialect) to link the recovered OpenCL AOT runtime into the Host and the
+runtime-free Host C into an ONNX Host. The two forms differ where object and
+archive linking differ: a symbol that both the program and a nested object
+define publicly fails ("Host library redefines ..."), while a program
+definition wins over an archive library definition, which is then never
+pulled. Local symbols stay apart in both: a colliding static is renamed
+([refactor-baseline-and-mlir-pipeline.md](refactor-baseline-and-mlir-pipeline.md),
+"Linking").
 
 ## Udon externs
 

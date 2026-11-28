@@ -111,6 +111,8 @@ Gates and evidence are recorded in [validation.md](../validation.md).
 - `udoncl-translate --import-llvm input.ll`: LLVM dialect import with preserved frontend metadata and optional JSON sidecar.
 - `vrc-lower-udonhl-to-udonasm` and `udoncl-translate --emit-udon-assembly`:
   an incremental scalar/CFG backend for real Udon opcodes and textual `.uasm`.
+- `udoncl-translate --emit-fragment-hlsl`: the fragment HLSL of every
+  lowered `vrcgpu.kernel`, for FileCheck tests of the HLSL emitters.
 - `vrc-raise-llvm-memory` / `vrc-raise-llvm-to-scalar` MLIR Passes and the `vrc-recover-high-level` pipeline: proven fixed local arrays, scalar/CFG conversion and upstream SCF structuring.
 
 Known limits of the Host C the static lowering accepts (each is a compile

@@ -32,8 +32,39 @@ All notable changes to this package are recorded here.
   serialization always carries every token; the oldest log text is dropped
   to stay within VRChat's 280,496-byte limit.
 
+- `UdonclHostProgramAsset`, the Udon Assembly program asset type of a Host
+  program. Its Inspector shows a summary and draws the read-only source, the
+  disassembly and the public variables only on request; a refresh assembles
+  with the package's heap-sized assembler. Imports create Host programs of
+  this type, and the reload finalizer and the next import convert the stock
+  `UdonAssemblyProgramAsset` of an earlier import in place, keeping its GUID.
+
+- Texture accessors of public Device buffers in generated bindings:
+  `Get<Name>Texture()` returns the buffer's word-packed `RenderTexture`, with
+  the constants `<Name>ElementCount`, `<Name>TextureWidth` and
+  `<Name>TextureHeight`. `EnsureDeviceBuffersCreated()` is public in a
+  binding with public buffers.
+- An editor-only Inspector in every generated `binding.cs`: a Host summary,
+  a table of the public Device buffers with their textures, and a **Select
+  Host program** button, without the binding's serialized arrays.
+- A one-click import of the packaged `examples/water-md` artifact
+  (**Tools → udoncl → Examples → Import Water MD**).
+- A Water MD Package Sample (`WaterMd`) on that artifact. Players melt an
+  ice block of 4096 mW water molecules with their hands; a shader draws the molecules from
+  `GetParticlesTexture()` and colours them by `GetOrderTexture()`, and the
+  temperature grid and the measured liquid fraction are synced, so a late
+  joiner pre-melts the cells that melted before.
+
 ### Changed
 
+- A binding prefab keeps its Host program's `UdonBehaviour` on the child
+  GameObject `Host` instead of its root, so selecting the root no longer
+  draws the Host program source inspector. The binding's `program` field
+  still references that behaviour.
+- The reload finalizer retries a binding whose U# programs UdonSharp has
+  not compiled yet, once a second for up to 120 passes, and then warns
+  with the reason for each binding it could not finish. It used to skip such
+  a binding until the next assembly reload.
 - The TinyLlama Chat Package Sample uses the minimal TinyLlama chat example
   (`examples/tinyllama-chat`, binding `UdonclTinyllamaChatBinding`): `OnEnable`
   starts `Initialize`, `Interact` sends a message (`BeginMessage`,

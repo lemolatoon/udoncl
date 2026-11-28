@@ -2,15 +2,67 @@
 #define VRC_LLVM_TO_HIGH_LEVEL_PASSES
 include "mlir/Pass/PassBase.td"
 
-def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
-  let summary = "Resolve undefined Host symbols from library modules with archive semantics";
+def BindOpenCLUserKernelLaunchesPass : Pass<"vrc-bind-opencl-user-kernel-launches", "mlir::ModuleOp"> {
+  let summary = "Bind the clEnqueueNDRangeKernel calls of OpenCL user kernels to their runtime entry points";
   let description = [{
-    Dialect-agnostic archive linking of Host library modules into a program.
-    Every program symbol is kept. Symbols the program references but only
-    declares (or does not have) are resolved from the public definitions of
-    the libraries, transitively: the references of a pulled definition are
-    resolved from the program first, then from the libraries. A program
-    definition wins over a library definition; two libraries that define a
+    Runs on an imported Host C before recovery. Consumes the
+    `udoncl.opencl_user_kernels` module attribute udonclc builds from the
+    kernels the Host creates by a constant name and its UDONCL_PUBLIC
+    variables: a dictionary of `kernels`, each with its `name`, `id`,
+    `buffer_count`, `scalar_kinds` and `buffer_element_types`, and of
+    `public_globals`, each with its `symbol` and `element_type`.
+
+    Every clEnqueueNDRangeKernel whose kernel object holds one user kernel
+    becomes a call of `__vrc_enqueue_user_<id>_<buffers>_<name>` with the
+    values the last dominating clSetKernelArg of each argument set, loaded
+    right after that call, so the static Device resource analysis sees every
+    buffer the launch reads and writes. A 0 the Host clears a kernel object
+    with is no kernel; when the kernel object of a launch may be 0, the
+    bound call runs only for a kernel and the launch returns
+    CL_INVALID_KERNEL for 0, as clEnqueueNDRangeKernel does. A launch that
+    may run more than one
+    kernel, has a global work offset, or has an argument without a
+    dominating four-byte clSetKernelArg in its function fails, naming the
+    kernel and the function, and so does a UDONCL_PUBLIC variable passed to
+    a buffer argument of another element type.
+
+    Before binding, it records the constant global work size the launches of
+    every user kernel pass in the module attribute
+    `udoncl.opencl_user_launch_sizes`: `global_sizes` maps a kernel to its
+    three extents, `unresolved` maps a kernel to the reason its size is not
+    one constant, and `unresolved_function` names a function launching a
+    kernel that is not a known clCreateKernel result.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
+  let summary = "Link Host library modules into a Host: nested objects whole, library files as archives";
+  let description = [{
+    Dialect-agnostic linking of Host library modules into a program, in two
+    steps that follow the LLVM linker's treatment of object files and
+    archives.
+
+    Objects. Every `builtin.module` marked `udoncl.host_library` that is
+    nested in the module is merged, in order, into it and erased: udonclc
+    nests the recovered runtime-free Host C into an ONNX Host and the
+    recovered OpenCL AOT runtime into the Host. Module attributes the Host
+    does not have are copied. Only symbols of external linkage resolve by
+    name: a private or internal symbol of either module (a private function
+    definition, an internal `udonhl.global`, a `memref.global`) named like a
+    symbol of the other is renamed to a name neither module has, the
+    library's first, and the references of its own module follow. A library
+    function replaces a Host function declaration of the same type (a
+    different type fails, naming both), an external definition in both
+    modules fails, and any other library symbol of external linkage is
+    dropped for the Host's. Every other library operation is appended.
+
+    Archives. The modules of the `libraries` option (.mlir or .mlirbc) are
+    then searched with archive semantics. Every program symbol is kept.
+    Symbols the program references but only declares (or does not have) are
+    resolved from the public definitions of the libraries, transitively: the
+    references of a pulled definition are resolved from the program first,
+    then from the libraries. A program definition wins over a library
+    definition, which is then never pulled; two libraries that define a
     needed symbol are an error. Library statics pulled along are renamed
     when their name is taken, so they never bind to program symbols. Every
     pulled symbol becomes internal (LLVM linkage) or private (visibility).
@@ -21,6 +73,7 @@ def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
     ListOption<"libraries", "libraries", "std::string",
                "Host library modules (.mlir or .mlirbc) to resolve undefined symbols from">
   ];
+  let dependentDialects = ["mlir::func::FuncDialect"];
 }
 def ExpandConstantFormatPrintfPass
     : Pass<"vrc-expand-constant-format-printf", "mlir::ModuleOp"> {

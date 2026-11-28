@@ -11,6 +11,7 @@ namespace Lemolatoon.Udoncl.Editor
     {
         private const string MnistArchive = "onnx-mnist.zip.bytes";
         private const string SaxpyArchive = "saxpy.zip.bytes";
+        private const string WaterMdArchive = "water-md.zip.bytes";
         private const string MnistControllerTemplate = "generic-onnx-mnist-test-controller.cs.txt";
         private const string TransformerControllerTemplate =
             "generic-onnx-transformer-test-controller.cs.txt";
@@ -55,6 +56,12 @@ namespace Lemolatoon.Udoncl.Editor
             Import(MnistArchive);
         }
 
+        [MenuItem("Tools/udoncl/Examples/Import Water MD")]
+        private static void ImportWaterMd()
+        {
+            Import(WaterMdArchive);
+        }
+
         [MenuItem("Tools/udoncl/Internal/Prepare Packaged Example Validation")]
         public static void PreparePackagedExampleValidation()
         {
@@ -79,6 +86,9 @@ namespace Lemolatoon.Udoncl.Editor
             {
                 PrepareValidationExample(MnistArchive, "generic_onnx_mnist");
             }
+            // The Water MD Package Sample is its usage example, so the
+            // import installs no generated controller.
+            PrepareValidationExample(WaterMdArchive, "water_md", false);
             EnsureValidationSceneSaved();
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         }
@@ -889,7 +899,11 @@ namespace Lemolatoon.Udoncl.Editor
 
         internal static string Extract(string archiveName)
         {
-            if (archiveName != MnistArchive && archiveName != SaxpyArchive)
+            if (
+                archiveName != MnistArchive
+                && archiveName != SaxpyArchive
+                && archiveName != WaterMdArchive
+            )
                 throw new ArgumentException(
                     "Unknown packaged example archive.",
                     nameof(archiveName)
@@ -1018,7 +1032,11 @@ namespace Lemolatoon.Udoncl.Editor
             return sourcePath;
         }
 
-        private static void PrepareValidationExample(string archiveName, string programName)
+        private static void PrepareValidationExample(
+            string archiveName,
+            string programName,
+            bool requireUsageExample = true
+        )
         {
             string expected = "Assets/udoncl-generated/" + programName;
             if (AssetDatabase.IsValidFolder(expected))
@@ -1034,7 +1052,7 @@ namespace Lemolatoon.Udoncl.Editor
                     throw new InvalidOperationException(
                         "Packaged example imported to an unexpected path: " + destination
                     );
-                if (string.IsNullOrEmpty(InstallUsageExample(destination)))
+                if (requireUsageExample && string.IsNullOrEmpty(InstallUsageExample(destination)))
                     throw new InvalidOperationException(
                         "Packaged example did not generate its U# controller: " + programName
                     );

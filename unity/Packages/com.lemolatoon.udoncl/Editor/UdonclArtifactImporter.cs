@@ -559,8 +559,15 @@ namespace Lemolatoon.Udoncl.Editor
 
         internal static void InitializeUdonBehaviours(GameObject target)
         {
-            foreach (UdonBehaviour behaviour in target.GetComponents<UdonBehaviour>())
-                behaviour.InitializeUdonContent();
+            // A binding prefab keeps its Host program on a child GameObject;
+            // the Host is initialized before the behaviours that call it.
+            UdonBehaviour[] behaviours = target.GetComponentsInChildren<UdonBehaviour>(true);
+            foreach (UdonBehaviour behaviour in behaviours)
+                if (behaviour.gameObject != target)
+                    behaviour.InitializeUdonContent();
+            foreach (UdonBehaviour behaviour in behaviours)
+                if (behaviour.gameObject == target)
+                    behaviour.InitializeUdonContent();
         }
 
         internal static string GetUdonBehaviourGlobalObjectId(GameObject target)
@@ -1271,7 +1278,7 @@ namespace Lemolatoon.Udoncl.Editor
             );
         }
 
-        private static UdonAssemblyProgramAsset CreateOrUpdateProgramAsset(
+        internal static UdonclHostProgramAsset CreateOrUpdateProgramAsset(
             AssetImportTransaction transaction,
             string programRoot,
             string assembly
@@ -1282,15 +1289,13 @@ namespace Lemolatoon.Udoncl.Editor
             string programPath = programDirectory + "/host_program.asset";
             transaction.Track(programPath);
 
-            UdonAssemblyProgramAsset programAsset =
-                AssetDatabase.LoadAssetAtPath<UdonAssemblyProgramAsset>(programPath);
+            UdonclHostProgramAsset programAsset = LoadOrMigrateProgramAsset(
+                transaction,
+                programPath
+            );
             if (programAsset == null)
             {
-                if (AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(programPath) != null)
-                    throw new InvalidDataException(
-                        "An incompatible asset already occupies " + programPath
-                    );
-                programAsset = ScriptableObject.CreateInstance<UdonAssemblyProgramAsset>();
+                programAsset = ScriptableObject.CreateInstance<UdonclHostProgramAsset>();
                 programAsset.name = "host_program";
                 AssetDatabase.CreateAsset(programAsset, programPath);
             }
@@ -1370,7 +1375,7 @@ namespace Lemolatoon.Udoncl.Editor
                 serializedProgramPath,
                 ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate
             );
-            programAsset = AssetDatabase.LoadAssetAtPath<UdonAssemblyProgramAsset>(programPath);
+            programAsset = AssetDatabase.LoadAssetAtPath<UdonclHostProgramAsset>(programPath);
             IUdonProgram compiledProgram = programAsset?.SerializedProgramAsset?.RetrieveProgram();
             if (compiledProgram == null)
                 throw new InvalidDataException(
@@ -1378,6 +1383,48 @@ namespace Lemolatoon.Udoncl.Editor
                 );
             EditorUtility.SetDirty(programAsset);
             return programAsset;
+        }
+
+        /// <summary>
+        /// The Host program asset at <paramref name="programPath"/>, or null
+        /// when the path is free. An earlier import's stock SDK
+        /// <c>UdonAssemblyProgramAsset</c> is converted in place, keeping its
+        /// GUID; if Unity cannot convert it, it is deleted with its serialized
+        /// program so that the caller creates a new asset. Any other asset at
+        /// the path is rejected.
+        /// </summary>
+        private static UdonclHostProgramAsset LoadOrMigrateProgramAsset(
+            AssetImportTransaction transaction,
+            string programPath
+        )
+        {
+            UnityEngine.Object existing = AssetDatabase.LoadMainAssetAtPath(programPath);
+            if (existing == null)
+                return null;
+            if (existing is UdonclHostProgramAsset hostProgram)
+                return hostProgram;
+            if (!UdonclHostProgramAsset.IsStockProgram(existing))
+                throw new InvalidDataException(
+                    "An incompatible asset ("
+                        + existing.GetType().FullName
+                        + ") already occupies "
+                        + programPath
+                        + "; move or delete it and import again."
+                );
+            UdonclHostProgramAsset converted = UdonclHostProgramAsset.ConvertInPlace(programPath);
+            if (converted != null)
+                return converted;
+            string guid = AssetDatabase.AssetPathToGUID(programPath);
+            string serializedProgramPath = "Assets/SerializedUdonPrograms/" + guid + ".asset";
+            transaction.Track(serializedProgramPath);
+            Debug.LogWarning(
+                "Unity could not convert the Host program "
+                    + programPath
+                    + " in place; it is replaced by a new asset with a new GUID."
+            );
+            AssetDatabase.DeleteAsset(serializedProgramPath);
+            AssetDatabase.DeleteAsset(programPath);
+            return null;
         }
 
         private static Material CreateOrUpdateMaterial(

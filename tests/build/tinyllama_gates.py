@@ -419,6 +419,29 @@ assert gates.is_transient_failure(TRANSIENT)
 assert not gates.is_transient_failure(PERMANENT)
 assert not gates.is_transient_failure("tinyllama_gate=passed\n")
 assert gates.last_error("no traceback") is None
+# A project the gate could not restore after the Editor exited is an
+# infrastructure failure, even after passing tests: the session reruns on a
+# rebuilt project copy.
+CLEANUP = """\
+unity_mcp_tests=passed tests=1 cleanup=failed
+unity_mcp_cleanup=failed error=Unity cleanup failed: could not remove C:\\g\\Assets\\udoncl-generated
+Traceback (most recent call last):
+  File "precommit.py", line 1359, in run_unity_mcp_gate
+precommit.UnityCleanupError: Unity cleanup failed: could not remove C:\\g\\Assets\\udoncl-generated \
+after 9 attempts; C:\\g\\Assets\\udoncl-generated\\lfm2_chat\\a.bin is locked: [WinError 32] in use
+"""
+assert gates.is_transient_failure(CLEANUP)
+# MCP for Unity refuses run_tests while the Editor still runs an earlier test
+# job of this session (one it reported as never started); a fresh Editor
+# has none.
+TESTS_RUNNING = """\
+unity_mcp_tests=retry reason=transient_test_start_timeout
+Traceback (most recent call last):
+  File "precommit.py", line 619, in start_unity_tests
+RuntimeError: MCP tool run_tests failed: {'success': False, 'error': 'tests_running', \
+'data': {'reason': 'tests_running', 'retry_after_ms': 5000}}
+"""
+assert gates.is_transient_failure(TESTS_RUNNING)
 
 # Leftover Editors are matched by the exact project path only.
 project_path = Path(tempfile.gettempdir()) / "gates-project"
@@ -612,6 +635,34 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates run ") as temporary:
     assert lines[1].split()[-1] == "match"
     assert lines[2].split()[:2] == ["chat", "FAIL"], lines[2]
     assert lines[-1].startswith("chat: RuntimeError: Unity tests did not succeed"), lines[-1]
+
+    # A Windows console (cp932) cannot encode every character of an LFM2
+    # reply. The table is still printed, with the characters replaced, and
+    # summary.txt keeps them exactly.
+    japanese = run / "lfm2chat" / "attempt-1"
+    japanese.mkdir(parents=True)
+    reply = "こんにちは�\U0001f600"
+    (japanese / "driver.log").write_text(
+        f"Traceback (most recent call last):\nRuntimeError: LFM2 reply {reply!r} differs\n",
+        encoding="utf-8",
+    )
+    gates.write_manifest(
+        run, {"kind": "run", "settings": {"gates": ["conv", "lfm2chat"]}, "heavy": []}
+    )
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp932", newline="")
+    saved_stdout = sys.stdout
+    sys.stdout = console
+    try:
+        code = gates.main(["summarize", "--out", str(run)])
+    finally:
+        sys.stdout = saved_stdout
+    console.flush()
+    printed = console.buffer.getvalue().decode("cp932")
+    assert code == 0
+    table = (run / "summary.txt").read_text(encoding="utf-8")
+    assert f"lfm2chat: RuntimeError: LFM2 reply {reply!r} differs" in table, table
+    assert "lfm2chat: RuntimeError: LFM2 reply 'こんにちは??' differs" in printed, printed
+    assert printed.replace("??", "�\U0001f600") == table
 
 # A never-opened project copy is warmed up first: an MCP session started on
 # an empty Library never compiled the focused test assembly and ran 0 tests.

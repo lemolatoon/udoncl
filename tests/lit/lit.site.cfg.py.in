@@ -2,6 +2,7 @@ import os
 
 config.udoncl_obj_root = r"@CMAKE_BINARY_DIR@"
 config.vrc_opt = os.environ["UDONCL_LIT_VRC_OPT"]
+config.vrc_translate = os.environ["UDONCL_LIT_VRC_TRANSLATE"]
 config.filecheck = os.environ["UDONCL_LIT_FILECHECK"]
 
 lit_config.load_config(
