@@ -678,6 +678,63 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
   raw heap, and a helper that uses them provides a native implementation of
   its own operation.
 
+## Varargs and printf (stage 2)
+
+Status: design agreed 2026-11-28; implementation in progress.
+
+- Scope: the `printf` family (`printf`, `fprintf`, `sprintf`, `snprintf`
+  and their `v` forms). `scanf` is deferred.
+- Varargs are a compiler feature, so a variadic Host C function with
+  `va_start`, `va_arg`, `va_end` and `va_copy` works like `printf`. Clang
+  `-target spir` keeps the `va_arg` instruction (no backend fixes a
+  layout, and `va_list` is a 4-byte `void *`), promotes `char` and `short`
+  to `int` and `float` to `double` in the caller, and passes a structure
+  as a pointer to a `byval` copy. LLVM's `ExpandVariadics` does not
+  support `spir` and skips `printf`.
+- `vrc-lower-host-variadics` (`lib/Conversion/LLVMToHighLevel`) lowers them
+  on the LLVM dialect after `LinkHostLibraries` and before the cleanup and
+  raise passes, so it sees the whole linked program:
+  - Every variadic function, defined or declared, takes a trailing `ptr`
+    in place of `...`.
+  - Each variadic call stores its promoted variadic arguments into a
+    buffer, an entry-block `alloca` of the caller (raw heap, since its
+    address escapes), and passes the buffer's address.
+  - `va_start` stores that pointer into the `va_list`, `va_copy` copies its
+    4 bytes, `va_end` does nothing, and `va_arg` loads at the current
+    pointer and advances it by the slot size.
+  - `vrc-raise-llvm-raw-memory` rejects a variadic function, a variadic
+    call or a `va_*` operation that reaches it, instead of dropping the
+    `...`.
+- Slots are 4-byte aligned: an `int` (or smaller) or a pointer takes 4
+  bytes, a `long long` or `double` 8 bytes (two words, no 8-byte
+  alignment). A structure argument is its `byval` pointer.
+- A `double` is passed as its i64 bits; general `double` stays
+  unsupported. The caller's `fpext float to double` whose result only
+  reaches a slot becomes one conversion, `System.Convert.ToDouble(Single)`
+  then `System.BitConverter.DoubleToInt64Bits`, whose `SystemDouble` is a
+  transient of the lowering. A `va_arg double` truncated to `float`
+  becomes `BitConverter.Int64BitsToDouble` then `Convert.ToSingle(Double)`;
+  one bitcast to `i64`, how Picolibc reads it, is an i64 load. Any other
+  `double` use is an error.
+- printf is Picolibc's `vfprintf.c`, unmodified, through a wrapper TU that
+  defines `my_putc` as a direct call (`stream->put` is vfprintf's only
+  indirect call) and neutralizes `__strong_reference` (`LinkHostLibraries`
+  does not link aliases). Floats use the non-exact `dtoa_engine` (integer
+  only, no Ryu tables) and `%a` the `dtox_engine`. Every specifier except
+  `%n` and wide characters is supported; `%f %e %g %a` format a `float`
+  promoted to `double`, so the digits have float precision. Positional
+  arguments (`%1$d`) are supported: the double variant always includes them.
+- The UdonLibC `FILE` becomes layout-compatible with Picolibc's
+  `struct __file`: the `flags` byte at the same offset (`__SWR`, `__SERR`)
+  and `put`, `get` and `flush` left null, so no function address is stored
+  as data. An UdonLibC sink-kind field after it selects the
+  `udonlibc_write` stream or a string buffer (`snprintf`, `sprintf`), and
+  `my_putc` dispatches on it. UdonLibC defines its own `printf` wrappers,
+  since Picolibc's store `put` pointers.
+- `UdonLibC::libc` links the default double variant. An integer-only light
+  variant target (`UdonLibC::printf_int`, without the float and positional
+  code) replaces it for small Hosts.
+
 ## Stages
 
 1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number
@@ -690,7 +747,8 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
    (`UdonLibC::stdio_debuglog`); a user may define the hooks instead. Last, `malloc`/`free`/`calloc`/`realloc` use
    nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB,
    `UdonLibC::heap`). Exhaustion returns `NULL` with `errno = ENOMEM`.
-2. Varargs in the compiler, then the `printf` family.
+2. Varargs in the compiler (`vrc-lower-host-variadics`), then the `printf`
+   family (see above).
 3. Indirect calls lowered to a switch over function ids, then `qsort`,
    `bsearch` and Picolibc `FILE` streams.
 
