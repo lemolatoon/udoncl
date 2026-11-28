@@ -997,6 +997,16 @@ add_test(NAME water-md-reference
     --header "${PROJECT_SOURCE_DIR}/examples/water-md/water_md.h"
 )
 set_tests_properties(water-md-reference PROPERTIES TIMEOUT 600)
+# The CartPole example's policy (examples/cartpole), trained from its fixed
+# seed; the script fails unless ONNX Runtime reproduces the trained logits and
+# the policy survives the held-out pushes.
+add_test(NAME cartpole-policy
+  COMMAND Python3::Interpreter
+    "${PROJECT_SOURCE_DIR}/examples/cartpole/train_policy.py"
+    --output "${PROJECT_BINARY_DIR}/tests/cartpole-policy"
+)
+set_tests_properties(cartpole-policy PROPERTIES TIMEOUT 300
+  FIXTURES_SETUP cartpole-policy)
 add_test(NAME build-parallelism
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
 )
