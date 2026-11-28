@@ -88,6 +88,6 @@ UDONCL_NOINLINE int __udonlibc_string_print_int64(char *s, size_t n, int count,
                                                   int precision, int flags);
 // Stores the terminator after the first min(count, n - 1) bytes, unless n is
 // 0, and returns count: the result of snprintf and sprintf.
-int __udonlibc_string_print_end(char *s, size_t n, int count);
+UDONCL_NOINLINE int __udonlibc_string_print_end(char *s, size_t n, int count);
 
 #endif

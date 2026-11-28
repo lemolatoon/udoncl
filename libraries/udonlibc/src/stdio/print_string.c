@@ -15,7 +15,10 @@ static size_t room(size_t n, int at) {
   return (size_t)at < limit ? limit - (size_t)at : 0;
 }
 
-static int store(char *s, size_t n, int at, const char *bytes, size_t length) {
+// The stores of the primitives are out of line, so each output of a
+// conversion is one call.
+static UDONCL_NOINLINE int store(char *s, size_t n, int at, const char *bytes,
+                                 size_t length) {
   size_t stored = room(n, at);
   if (stored > length)
     stored = length;
@@ -24,7 +27,8 @@ static int store(char *s, size_t n, int at, const char *bytes, size_t length) {
   return 1;
 }
 
-static int fill(char *s, size_t n, int at, char c, size_t length) {
+static UDONCL_NOINLINE int fill(char *s, size_t n, int at, char c,
+                                size_t length) {
   size_t stored = room(n, at);
   if (stored > length)
     stored = length;
