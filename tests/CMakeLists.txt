@@ -1007,6 +1007,24 @@ add_test(NAME cartpole-policy
 )
 set_tests_properties(cartpole-policy PROPERTIES TIMEOUT 300
   FIXTURES_SETUP cartpole-policy)
+# The CartPole example built as a user CMake project on that policy, and the
+# members of its generated binding.
+add_test(NAME cartpole-example-unity-library
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/cartpole_example.py"
+    --model "${PROJECT_BINARY_DIR}/tests/cartpole-policy/cartpole.onnx"
+    --output "${PROJECT_BINARY_DIR}/tests/cartpole-example"
+    --cmake "${CMAKE_COMMAND}"
+    --generator "${CMAKE_GENERATOR}"
+    --make-program "${CMAKE_MAKE_PROGRAM}"
+    --compiler $<TARGET_FILE:vrccl>
+    --optimizer $<TARGET_FILE:vrc-opt>
+    --frontend $<TARGET_FILE:udoncl-onnx-frontend>
+    --clang "${VRC_TEST_CLANG}"
+    --llvm-link "${VRC_TEST_LLVM_LINK}"
+)
+set_tests_properties(cartpole-example-unity-library PROPERTIES TIMEOUT 1800
+  FIXTURES_REQUIRED cartpole-policy)
 add_test(NAME build-parallelism
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
 )
