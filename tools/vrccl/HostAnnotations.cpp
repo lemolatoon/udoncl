@@ -18,6 +18,7 @@ constexpr StringLiteral kExportAnnotation = "udoncl.export";
 constexpr StringLiteral kWhileBusyAnnotation = "udoncl.export_while_busy";
 constexpr StringLiteral kPublicAnnotation = "udoncl.public";
 constexpr StringLiteral kProgramAnnotation = "udoncl.program";
+constexpr StringLiteral kNoInlineAnnotation = "udoncl.noinline";
 
 /// The annotation string of a llvm.global.annotations entry, if it has one.
 std::optional<StringRef> annotationString(const ConstantStruct &entry) {
@@ -181,6 +182,17 @@ mlir::FailureOr<HostAnnotations> readHostAnnotations(const llvm::Module &module,
       return mlir::failure();
     }
     StringRef kind = *annotation;
+    if (kind == kNoInlineAnnotation) {
+      // Clang records the annotation of a definition, also one written on
+      // an earlier declaration of it.
+      if (function->isDeclaration()) {
+        diagnostics << "UDONCL_NOINLINE requires a linked Host definition: "
+                    << function->getName() << "\n";
+        return mlir::failure();
+      }
+      annotations.noInline.insert(function->getName().str());
+      continue;
+    }
     if (kind != kExportAnnotation && kind != kWhileBusyAnnotation)
       continue;
     StringRef macro = kind == kExportAnnotation ? "UDONCL_EXPORT"

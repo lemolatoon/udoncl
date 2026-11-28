@@ -32,6 +32,8 @@ struct HostAnnotations {
   std::vector<std::string> exports;
   /// UDONCL_EXPORT_WHILE_BUSY definitions; a subset of `exports`.
   std::set<std::string> whileBusy;
+  /// UDONCL_NOINLINE definitions.
+  std::set<std::string> noInline;
   /// UDONCL_PUBLIC variables, in annotation order.
   std::vector<PublicGlobal> publicGlobals;
   /// __attribute__((constructor)) and __attribute__((destructor)) functions,
@@ -44,7 +46,8 @@ struct HostAnnotations {
 };
 
 /// Reads the UdonCL annotations of `module` without changing it. An export
-/// annotation on something other than a function with a linked definition,
+/// or UDONCL_NOINLINE annotation on something other than a function with a
+/// linked definition,
 /// a UDONCL_PUBLIC annotation on something other than a file-scope,
 /// non-static pointer variable definition, and more than one UDONCL_PROGRAM
 /// are errors.

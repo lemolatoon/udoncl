@@ -65,6 +65,11 @@ Gates and evidence are recorded in [validation.md](../validation.md).
   format and Device work budget. Every Device buffer resolves at compile time
   to one compiler-assigned Unity Texture; for an ONNX Host udonclc derives the
   buffers from the ONNX execution plan and binding, with no exception.
+  udonclc inlines every synchronous Host call except a call of a
+  `UDONCL_NOINLINE` function (also one of a Host link library), which stays
+  one Udon body that its callers jump to and return from. Clang's own
+  `noinline` cannot ask for this: the Host flags (`-fno-inline`) give it to
+  every function.
 - ONNX models compile through the C++ ONNX-dialect path.
   `udoncl_add_onnx_host_library` runs `scripts/compile_onnx_mlir.py` with the
   repository ONNX frontend on the pinned ONNX-MLIR SDK, specializes the model

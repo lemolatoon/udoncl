@@ -292,6 +292,13 @@ class Program:
                 if target == RETURN:
                     return
                 index = self.at[target]
+            elif opcode == 'JUMP_INDIRECT':
+                # The return of a function that is not inlined: a jump to
+                # the address its caller stored in the return slot.
+                target = heap[operand]
+                if target == RETURN:
+                    return
+                index = self.at[target]
             elif opcode == 'JUMP_IF_FALSE':
                 if not heap[stack.pop()]:
                     index = self.at[int(operand, 0)]

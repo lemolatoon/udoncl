@@ -1475,6 +1475,26 @@ collectUdonCLHostAnnotations(llvm::Module &module) {
   return annotations;
 }
 
+/// Marks each UDONCL_NOINLINE definition of an imported Host or Host link
+/// library `vrc.no_inline`. The mark is on the llvm.func so that a link
+/// library keeps it until it is linked, and the raise passes carry `vrc.`
+/// attributes to the func.func; optimizeUnityHostStorage honors it.
+LogicalResult
+markHostNoInlineFunctions(ModuleOp module,
+                          const udoncl::HostAnnotations &annotations) {
+  for (const std::string &symbol : annotations.noInline) {
+    auto function = module.lookupSymbol<LLVM::LLVMFuncOp>(symbol);
+    if (!function || function.isExternal()) {
+      errs() << "UDONCL_NOINLINE definition was lost while importing the "
+                "Host: "
+             << symbol << "\n";
+      return failure();
+    }
+    function->setAttr("vrc.no_inline", UnitAttr::get(module.getContext()));
+  }
+  return success();
+}
+
 /// Re-attaches the per-function UdonCL annotations to the recovered Host
 /// (vrc-attach-host-annotations).
 LogicalResult
@@ -1555,20 +1575,25 @@ bool configureUnityExports(ModuleOp module, const json::Object &config,
 }
 
 LogicalResult optimizeUnityHostStorage(ModuleOp module) {
-  // Preserve may-suspend call boundaries for distinct static coroutine frames.
-  // Synchronous helpers remain available to whole-program scalar promotion.
+  // Preserve may-suspend call boundaries for distinct static coroutine frames,
+  // and the functions the source keeps out of line (UDONCL_NOINLINE, marked
+  // vrc.no_inline), whose calls become Udon calls of their one body. Other
+  // synchronous helpers remain available to whole-program scalar promotion.
   // The Func inliner honors no_inline on the callable.
   SmallVector<std::string> protectedFunctions;
   const bool debugCompilerPhases = module->hasAttr("vrc.debug_compiler_phases");
   for (func::FuncOp function : module.getOps<func::FuncOp>()) {
     auto effect = function->getAttrOfType<StringAttr>("vrc.async_effect");
     const bool maySuspend = effect && effect.getValue() == "may_suspend";
-    if (maySuspend && !function.getNoInline()) {
+    const bool requested = function->hasAttr("vrc.no_inline");
+    if ((maySuspend || requested) && !function.getNoInline()) {
       function.setNoInline(true);
       protectedFunctions.push_back(function.getSymName().str());
       if (debugCompilerPhases)
         llvm::errs() << "udonclc-inline=preserve function="
-                     << function.getSymName() << " reason=may-suspend\n";
+                     << function.getSymName()
+                     << " reason=" << (maySuspend ? "may-suspend" : "no-inline")
+                     << "\n";
     }
   }
   PassManager optimization(module.getContext());
@@ -1730,7 +1755,8 @@ LogicalResult linkUnityHostLinkLibraries(ModuleOp host, MLIRContext &context) {
 /// Imports the LLVM IR of a C library as a Host link library: the
 /// calling-convention normalization, import and libcall intrinsic rewrite that
 /// the C Host gets, so that the program that links the library only resolves
-/// and recovers it. The library has no UdonCL annotations.
+/// and recovers it. The library has no UdonCL annotations other than
+/// UDONCL_NOINLINE, which its functions keep as vrc.no_inline.
 LogicalResult emitUnityHostLinkLibrary(StringRef input, StringRef output,
                                        MLIRContext &context) {
   LLVMContext llvmContext;
@@ -1760,6 +1786,7 @@ LogicalResult emitUnityHostLinkLibrary(StringRef input, StringRef output,
   udoncl::eraseHostAnnotations(*inputModule);
   auto library = ::vrc::importLLVM(std::move(inputModule), context);
   if (!library || failed(verify(*library)) ||
+      failed(markHostNoInlineFunctions(*library, *annotations)) ||
       failed(rewriteUnityHostLibcallIntrinsics(*library, context)))
     return failure();
   std::error_code error;
@@ -1827,7 +1854,8 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
     return failure();
   }
   auto library = ::vrc::importLLVM(std::move(inputModule), context);
-  if (!library || failed(verify(*library)))
+  if (!library || failed(verify(*library)) ||
+      failed(markHostNoInlineFunctions(*library, *annotations)))
     return failure();
   // The Host link libraries resolve the C Host, not the OpenCL AOT runtime.
   if (!linkedRuntime &&
@@ -2856,6 +2884,7 @@ int main(int argc, char **argv) {
         return 1;
       module = ::vrc::importLLVM(std::move(inputModule), context);
       if (!module || failed(verify(*module)) ||
+          failed(markHostNoInlineFunctions(*module, *annotations)) ||
           failed(rewriteUnityHostLibcallIntrinsics(*module, context)) ||
           failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;

@@ -1161,6 +1161,15 @@ add_test(NAME host-variadics
     --output "${PROJECT_BINARY_DIR}/tests/host-variadics"
 )
 set_tests_properties(host-variadics PROPERTIES TIMEOUT 120)
+add_test(NAME host-noinline
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_noinline.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-noinline"
+)
+set_tests_properties(host-noinline PROPERTIES TIMEOUT 120)
 add_test(NAME host-link-libraries
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_link_libraries.py"
