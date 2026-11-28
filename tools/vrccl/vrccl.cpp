@@ -1914,6 +1914,12 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
   PassManager cleanup(&context);
   // The arguments IPSCCP no longer passes, before varargs store them.
   cleanup.addPass(::vrc::createZeroPoisonCallArgumentsPass());
+  // Function ids are unique in the whole linked program; the OpenCL AOT
+  // runtime is recovered and linked on its own and takes no addresses.
+  if (!linkedRuntime) {
+    cleanup.addPass(::vrc::createSpecializeHostFunctionPointerArgumentsPass());
+    cleanup.addPass(::vrc::createLowerHostFunctionPointersPass());
+  }
   // Varargs are lowered on the whole linked program.
   cleanup.addPass(::vrc::createLowerHostVariadicsPass());
   cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
@@ -2930,6 +2936,11 @@ int main(int argc, char **argv) {
       PassManager cleanup(&context);
       // The arguments IPSCCP no longer passes, before varargs store them.
       cleanup.addPass(::vrc::createZeroPoisonCallArgumentsPass());
+      // Function pointers become ids of the whole linked program, and
+      // indirect calls direct calls of dispatchers.
+      cleanup.addPass(
+          ::vrc::createSpecializeHostFunctionPointerArgumentsPass());
+      cleanup.addPass(::vrc::createLowerHostFunctionPointersPass());
       // Varargs are lowered on the whole linked program.
       cleanup.addPass(::vrc::createLowerHostVariadicsPass());
       cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());

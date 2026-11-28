@@ -1170,6 +1170,15 @@ add_test(NAME host-noinline
     --output "${PROJECT_BINARY_DIR}/tests/host-noinline"
 )
 set_tests_properties(host-noinline PROPERTIES TIMEOUT 120)
+add_test(NAME host-function-pointers
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_function_pointers.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-function-pointers"
+)
+set_tests_properties(host-function-pointers PROPERTIES TIMEOUT 120)
 add_test(NAME host-link-libraries
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_link_libraries.py"
