@@ -565,7 +565,8 @@ public:
     llvm::SmallSet<std::string, 8> eventNames;
     llvm::SmallSet<std::string, 8> publicNames;
     bool hasCompilerAsyncABI = false;
-    if (failed(planUnityBufferPool()) || failed(planRawMemory()))
+    if (failed(planUnityBufferPool()) || failed(planRawMemory()) ||
+        failed(planVaStack()))
       return failure();
     planDispatchMaterials();
     if (module->hasAttr("vrc.debug_compiler_phases")) {
@@ -614,8 +615,7 @@ public:
       globalPlans.try_emplace(global.getSymName(),
                               GlobalPlan{bankPlan.slot, type, elements, base});
     }
-    if (!globalPlans.empty() ||
-        (rawHeapBytes && !externalRawHeapInitialization)) {
+    if (needsGlobalInitialization()) {
       addSlot(globalInitializedSlot, "SystemInt32", "0", false);
       addSlot(globalOneSlot, "SystemInt32", "1", false);
       addSlot(globalReadySlot, "SystemBoolean", "null", false);
@@ -996,6 +996,40 @@ private:
     return llvm::divideCeil(rawHeapBytes, uint64_t{4});
   }
 
+  /// Whether an export first creates the arrays the program allocates
+  /// itself: the typed global banks, the raw heap unless the binding
+  /// initializes it, and the va stack.
+  bool needsGlobalInitialization() const {
+    return !globalPlans.empty() ||
+           (rawHeapBytes && !externalRawHeapInitialization) || vaStackWords;
+  }
+
+  /// The va stack is the SystemInt32Array that holds the variadic arguments
+  /// (`vrc-lower-host-variadics`). It has no initial content, so every
+  /// program creates it itself, with the length of `vrc.va_stack_words`. A
+  /// program without va stack operations has no va stack.
+  LogicalResult planVaStack() {
+    Operation *access = nullptr;
+    module.walk([&](Operation *operation) {
+      if (isa<host::VaStackGetOp, host::VaStackSetOp>(operation)) {
+        access = operation;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (!access)
+      return success();
+    auto words = module->getAttrOfType<IntegerAttr>("vrc.va_stack_words");
+    if (!words || words.getInt() <= 0 || words.getInt() > INT32_MAX)
+      return access->emitError("a va stack access requires a positive "
+                               "vrc.va_stack_words module attribute");
+    vaStackWords = static_cast<uint64_t>(words.getInt());
+    addSlot(vaStackSlot, "SystemInt32Array", "null", false);
+    addSlot(vaStackLengthSlot, "SystemInt32", std::to_string(vaStackWords),
+            false);
+    return success();
+  }
+
   unsigned dataSlotCapacity() const {
     if (auto capacity =
             module->getAttrOfType<IntegerAttr>("vrc.data_slot_capacity"))
@@ -1043,6 +1077,8 @@ private:
       arrayCandidates.insert(bank.slot);
     if (rawHeapBytes)
       arrayCandidates.insert(rawHeapSlot);
+    if (vaStackWords)
+      arrayCandidates.insert(vaStackSlot);
     for (const auto &slot : immutableSlots)
       constantCandidates.insert(slot.second);
     for (const auto &slot : sharedConstantSlots)
@@ -2743,8 +2779,7 @@ private:
     }
 
     if ((exportId || function->hasAttr("vrc.compiler_async_completion")) &&
-        (!globalPlans.empty() ||
-         (rawHeapBytes && !externalRawHeapInitialization)))
+        needsGlobalInitialization())
       emitGlobalInitialization(function.getLoc());
 
     llvm::DenseMap<Block *, uint64_t> blockAddresses;
@@ -4070,6 +4105,23 @@ private:
           emitPush(get.getLoc(), valueSlots.lookup(get.getResult()));
           emitExtern(get.getLoc(),
                      "SystemInt32Array.__Get__SystemInt32__SystemInt32");
+          continue;
+        }
+        if (auto get = dyn_cast<host::VaStackGetOp>(operation)) {
+          emitPush(get.getLoc(), vaStackSlot);
+          emitPush(get.getLoc(), valueSlots.lookup(get.getIndex()));
+          emitPush(get.getLoc(), valueSlots.lookup(get.getResult()));
+          emitExtern(get.getLoc(),
+                     "SystemInt32Array.__Get__SystemInt32__SystemInt32");
+          continue;
+        }
+        if (auto set = dyn_cast<host::VaStackSetOp>(operation)) {
+          emitPush(set.getLoc(), vaStackSlot);
+          emitPush(set.getLoc(), valueSlots.lookup(set.getIndex()));
+          emitPush(set.getLoc(), valueSlots.lookup(set.getValue()));
+          emitExtern(set.getLoc(),
+                     "SystemInt32Array.__Set__SystemInt32_SystemInt32__"
+                     "SystemVoid");
           continue;
         }
         if (auto set = dyn_cast<host::Int32ArraySetOp>(operation)) {
@@ -6727,6 +6779,12 @@ private:
       emitExtern(location,
                  "SystemInt32Array.__ctor__SystemInt32__SystemInt32Array");
     }
+    if (vaStackWords) {
+      emitPush(location, vaStackLengthSlot);
+      emitPush(location, vaStackSlot);
+      emitExtern(location,
+                 "SystemInt32Array.__ctor__SystemInt32__SystemInt32Array");
+    }
     constexpr StringLiteral rawIndexSlot = "__vrc_raw_global_init_index";
     constexpr StringLiteral rawValueSlot = "__vrc_raw_global_init_value";
     constexpr StringLiteral rawNextSlot = "__vrc_raw_global_init_next";
@@ -7208,6 +7266,7 @@ private:
   SmallVector<UnityBufferPoolEntry> unityBufferPool;
   llvm::SmallSet<int64_t, 8> rematerializedUnityBufferIds;
   uint64_t rawHeapBytes = 0;
+  uint64_t vaStackWords = 0;
   unsigned materializationLimit = 0;
   unsigned rawAddressCacheLimit = 0;
   unsigned rawAddressCacheCandidateCount = 0;
@@ -7229,6 +7288,8 @@ private:
   static constexpr StringLiteral globalReadySlot = "__vrc_globals_ready";
   static constexpr StringLiteral rawHeapSlot = "__vrc_raw_heap";
   static constexpr StringLiteral rawHeapLengthSlot = "__vrc_raw_heap_length";
+  static constexpr StringLiteral vaStackSlot = "__vrc_va_stack";
+  static constexpr StringLiteral vaStackLengthSlot = "__vrc_va_stack_length";
   static constexpr StringLiteral asyncResumeStateSlot =
       "__udoncl_async_resume_state";
   static constexpr StringLiteral asyncCompletionStatusSlot =

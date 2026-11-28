@@ -233,6 +233,27 @@ def UdonHL_Int32ArraySetOp : Op<UdonHL_Dialect, "i32_array_set"> {
   let arguments = (ins UdonHL_PtrType:$array, I32:$index, I32:$value);
   let hasVerifier = 1;
 }
+def UdonHL_VaStackGetOp : Op<UdonHL_Dialect, "va_stack_get",
+    [MemoryEffects<[MemRead]>]> {
+  let summary = "Read one word of the Host variadic argument stack";
+  let description = [{
+    The va stack is one `SystemInt32Array` of the program, separate from
+    the raw heap, that holds the variadic arguments of every variadic call
+    (`vrc-lower-host-variadics`). A C `va_list` holds a word index into it.
+    The module attribute `vrc.va_stack_words` is its length, and an index
+    outside it is undefined behavior, as reading an argument that was not
+    passed is in C.
+  }];
+  let arguments = (ins I32:$index);
+  let results = (outs I32:$result);
+  let assemblyFormat = "`[` $index `]` attr-dict `:` type($result)";
+}
+def UdonHL_VaStackSetOp : Op<UdonHL_Dialect, "va_stack_set",
+    [MemoryEffects<[MemWrite]>]> {
+  let summary = "Write one word of the Host variadic argument stack";
+  let arguments = (ins I32:$value, I32:$index);
+  let assemblyFormat = "$value `,` `[` $index `]` attr-dict `:` type($value)";
+}
 def UdonHL_SpillStoreOp : Op<UdonHL_Dialect, "spill_store"> {
   let summary = "Store an SSA value in a statically allocated typed spill bank";
   let arguments = (ins AnyType:$value, StrAttr:$storage_key, I32Attr:$index);
