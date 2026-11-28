@@ -365,6 +365,22 @@ globalAddress(Value value, const DataLayout &layout) {
   return std::pair<FlatSymbolRefAttr, int64_t>{base->first, offset};
 }
 
+/// The integer of a 32-bit integer constant cast to a pointer, as a C
+/// `(int *)16` or a function id of vrc-lower-host-function-pointers.
+IntegerAttr integerPointer(Value value) {
+  auto cast = value.getDefiningOp<LLVM::IntToPtrOp>();
+  auto pointer =
+      cast ? dyn_cast<LLVM::LLVMPointerType>(cast.getType()) : nullptr;
+  if (!pointer || pointer.getAddressSpace() != 0)
+    return {};
+  auto constant = cast.getArg().getDefiningOp<LLVM::ConstantOp>();
+  auto integer =
+      constant ? dyn_cast<IntegerAttr>(constant.getValue()) : IntegerAttr();
+  if (!integer || !integer.getType().isInteger(32))
+    return {};
+  return integer;
+}
+
 LogicalResult serializeValue(Value value, Type type, const DataLayout &layout,
                              MutableArrayRef<int8_t> out,
                              InitializerRelocations *relocations) {
@@ -375,6 +391,9 @@ LogicalResult serializeValue(Value value, Type type, const DataLayout &layout,
   }
   if (auto constant = value.getDefiningOp<LLVM::ConstantOp>())
     return serializeAttribute(constant.getValue(), type, layout, out);
+  // An integer constant cast to a pointer (a function id) is that integer.
+  if (auto integer = integerPointer(value))
+    return serializeAttribute(integer, type, layout, out);
   // A pointer word naming a global is a relocation; its image bytes are
   // ignored.
   if (relocations && isa<LLVM::LLVMPointerType>(type) && out.size() == 4) {
@@ -454,6 +473,9 @@ globalInitializer(LLVM::GlobalOp op, Type storageType, OpBuilder &builder,
     return zeroInitializer(builder, storageType);
   if (auto constant = dyn_cast_or_null<LLVM::ConstantOp>(value))
     return constant.getValue();
+  if (auto integer = integerPointer(returned.getOperand(0)))
+    return Attribute(builder.getI32IntegerAttr(
+        static_cast<int32_t>(integer.getValue().getSExtValue())));
   // A pointer initialized to the address of a global.
   if (isa<LLVM::LLVMPointerType>(op.getGlobalType())) {
     auto address = globalAddress(returned.getOperand(0), layout);
