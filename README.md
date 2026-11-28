@@ -215,7 +215,9 @@ Host C sees only freestanding headers by default. `find_package(UdonLibC 0.1
 CONFIG REQUIRED)` and `target_link_libraries(my_host INTERFACE
 UdonLibC::libc)` add a Picolibc-based C library: `string.h`, `ctype.h`,
 integer `stdlib.h`, `malloc` (`UdonLibC::heap`), float-only `math.h` and
-byte I/O `stdio.h` (`UdonLibC::stdio_debuglog` or `UdonLibC::stdio_buffer`).
+byte I/O and the `printf` family in `stdio.h` (`UdonLibC::stdio_debuglog`
+or `UdonLibC::stdio_buffer`; `UdonLibC::printf_int` selects the integer-only
+`printf`).
 `UdonHostUtils::utils` adds UTF-8/UTF-16, `int[]`/`string` and sort helpers.
 See the quick reference in
 [docs/architecture/host-libc.md](docs/architecture/host-libc.md#quick-reference).

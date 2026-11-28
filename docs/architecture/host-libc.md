@@ -18,6 +18,7 @@ target_link_libraries(app INTERFACE
   UdonLibC::libc            # or only the targets below, which link it
   UdonLibC::heap            # malloc needs an sbrk
   UdonLibC::stdio_debuglog  # or UdonLibC::stdio_buffer, or your own hooks
+  UdonLibC::printf_int      # optional: the integer-only printf family
   UdonHostUtils::utils)
 target_compile_definitions(app INTERFACE UDONLIBC_HEAP_BYTES=16384)
 udoncl_add_unity_library(app_unity HOST_LIBRARIES app)
@@ -29,6 +30,7 @@ udoncl_add_unity_library(app_unity HOST_LIBRARIES app)
 | `UdonLibC::heap` | `sbrk` over a static arena (Host C) | `UDONLIBC_HEAP_BYTES` (65536) |
 | `UdonLibC::stdio_buffer` | stdio hooks over ring buffers; U# exports `UdonlibcStdioDrain`, `UdonlibcStdioPending`, `UdonlibcStdioFeed` | `UDONLIBC_STDIO_BUFFER_BYTES` (4096 per stream, power of two) |
 | `UdonLibC::stdio_debuglog` | stdio hooks that log each stdout/stderr line with `Debug.Log`/`LogError` | `UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES` (256, power of two) |
+| `UdonLibC::printf_int` | the integer-only `printf` family (no float conversions, no positional arguments) | `UDONLIBC_PRINTF_INT` |
 | `UdonHostUtils::utils` | `<udonhost/...>` and `udonhostutils.mlirbc`, `udonhostutils-sort.mlirbc`; no UdonLibC needed | |
 
 udonclc links only the functions a Host calls. Link at most one stdio
@@ -63,6 +65,15 @@ lowered for Udon unless marked otherwise.
   `stdin`, `stdout`, `stderr`. A Host may instead define the hooks
   `udonlibc_write`, `udonlibc_read` and optionally `udonlibc_flush`
   (`<udonlibc/stdio_hooks.h>`).
+- `<stdio.h>` `printf` family (stage 2, Picolibc's `vfprintf`): `printf`,
+  `fprintf`, `vprintf`, `vfprintf` (through the hooks) and `snprintf`,
+  `sprintf`, `vsnprintf`, `vsprintf` (no hook needed). Every conversion
+  except `%n` and wide characters, with flags, width, precision, `*` and
+  positional arguments (`%1$d`); `%f %e %g %a` format the `double` a
+  `float` is promoted to, with Picolibc's non-exact digits (a halfway case
+  such as `%.0f` of 1.5 is not rounded to even). With `UdonLibC::printf_int`
+  the same calls use the integer variant: `%f` prints `*float*` and there
+  are no positional arguments.
 - `<udonhost/utf.h>`: `udonUtf8Decode`, `udonUtf8Encode`, `udonUtf16Decode`,
   `udonUtf16Encode`, `udonUtf8ToUtf16`, `udonUtf16ToUtf8`,
   `udonUtf8CodePointCount`, `udonUtf16CodePointCount` (U+FFFD for invalid
@@ -82,9 +93,10 @@ lowered for Udon unless marked otherwise.
   other Picolibc `string.h`/`stdlib.h` functions, such as `strdup`,
   `strerror`, `strtok`, `strtod`, `atof`, `aligned_alloc`, `reallocarray`,
   `qsort` and `bsearch`.
-- Not yet: the `printf`/`scanf` families need varargs (stage 2); `qsort`,
-  `bsearch` and Picolibc `FILE` streams need indirect calls (stage 3);
-  `double` is not supported (no f64 storage on the Host).
+- `<fenv.h>` is Picolibc's header (no exceptions, `FE_TONEAREST` only).
+- Not yet: the `scanf` family; `qsort`, `bsearch` and Picolibc `FILE`
+  streams with `put`/`get` functions need indirect calls (stage 3);
+  `double` arithmetic is not supported (no f64 storage on the Host).
 
 ## Packages
 
@@ -335,11 +347,13 @@ lowered for Udon unless marked otherwise.
 - `stdio.h` (stage 1): UdonLibC's own header and code
   (`libraries/udonlibc/src/stdio`), not Picolibc's tinystdio. A tinystdio
   `FILE` carries `put`, `get` and `flush` function pointers, which need
-  indirect calls, and its `printf`/`scanf` families need varargs; stage 3
-  moves to tinystdio once indirect calls are lowered. It provides `fputc`,
-  `putc`, `putchar`, `fputs`, `puts`, `fwrite`, `fflush`, `fgetc`, `getc`,
-  `getchar`, `fgets`, `fread`, `feof`, `ferror`, `clearerr`, `EOF` and the
-  streams `stdin`, `stdout` and `stderr`, and declares nothing else.
+  indirect calls; stage 3 moves to tinystdio once indirect calls are
+  lowered. It provides `fputc`, `putc`, `putchar`, `fputs`, `puts`,
+  `fwrite`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fread`, `feof`,
+  `ferror`, `clearerr`, `EOF` and the streams `stdin`, `stdout` and
+  `stderr`, and (stage 2) the `printf` family over Picolibc's `vfprintf`
+  (see "Varargs and printf"); it declares nothing else, so a call of
+  `scanf` fails in Clang.
   - `FILE` is opaque to the Host (`struct __file`, spelled as in
     Picolibc's `wchar.h`). In the library (`src/stdio/stdio_private.h`) it
     is layout-compatible with Picolibc's tinystdio `struct __file`, which
@@ -693,7 +707,8 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
 
 ## Varargs and printf (stage 2)
 
-Status: design agreed 2026-11-28; implementation in progress.
+Status: varargs and the generic `printf` family implemented 2026-11-28; the
+constant-format fast path is pending.
 
 - Scope: the `printf` family (`printf`, `fprintf`, `sprintf`, `snprintf`
   and their `v` forms). `scanf` is deferred.
@@ -788,6 +803,54 @@ Status: design agreed 2026-11-28; implementation in progress.
 - `UdonLibC::libc` links the default double variant. An integer-only light
   variant target (`UdonLibC::printf_int`, without the float and positional
   code) replaces it for small Hosts.
+- Implementation (`libraries/udonlibc/src/stdio`):
+  - `picolibc_printf.h` is included first by the four sources that compile
+    the vendored `vfprintf.c` (`UDONLIBC_PICOLIBC_WRAPPER_SOURCES`, built
+    like Picolibc sources): it statically checks Picolibc's `struct __file`
+    against `file_layout.h`, undefines `__strong_reference` (so
+    `__d_vfprintf` is a call of `vfprintf`, not an alias) and provides
+    `UDONLIBC_PRINTF_PUTC`, the `my_putc` of each source.
+  - `picolibc_vfprintf.c` is `vfprintf` (output `__udonlibc_put`, either
+    sink) and `picolibc_vfprintf_string.c` a second copy of the double
+    variant, `__udonlibc_string_vfprintf`, whose output is
+    `__udonlibc_put_string`: `snprintf` and `sprintf` use it, so a Host
+    that formats only into strings links no hook. The Host inlines every
+    call, so the second copy costs nothing a program would not pay anyway.
+    `picolibc_vfiprintf.c` (Picolibc's `vfiprintf.c`, `__i_vfprintf`) and
+    `picolibc_vfiprintf_string.c` (`__udonlibc_string_i_vfprintf`) are the
+    integer variant.
+  - `snprintf.c` builds a string `FILE` on the stack
+    (`UDONLIBC_STRING_FILE`: `pos` is the buffer and `space` is `n - 1`, or
+    0 when `n` is 0; `sprintf` passes `SIZE_MAX`) and stores the terminator
+    after the conversion; the result is vfprintf's count of every byte.
+    `printf.c` calls `vfprintf` with `stdout` or the given stream.
+  - Variant selection: `<stdio.h>` gives each function of the family the
+    assembler label `__i_<name>` when `UDONLIBC_PRINTF_INT` is defined, and
+    `UdonLibC::printf_int` is a Host library that defines it for the
+    linking Host library (and names the UdonLibC link libraries, which
+    `udoncl_add_unity_library` links once). `printf_int.c` compiles
+    `printf.c` and `snprintf.c` again under the macro, so both variants
+    are in `udonlibc.mlirbc` under different names and udonclc links only
+    the one the Host calls. Two link libraries that define the same
+    symbol, which `LinkHostLibraries` rejects, are never needed, and no
+    library order matters. A unit compiled without the definition (a
+    separate `HOST_LIBRARIES` entry) uses the double variant.
+  - `picolibc.h` defines `_LDBL_EQ_DBL` (long double is double on SPIR;
+    `machine/ieeefp.h`, which derives it, is skipped because UdonLibC
+    predefines `__IEEE_LITTLE_ENDIAN`) and `__IO_C99_FORMATS` (Picolibc's
+    default), so the integer variant has `%jd %zu %td`.
+  - Compiler support it needed, each a pass of its own:
+    `vrc-fold-unreachable-branches` (the `unreachable` switch defaults that
+    Clang makes canonical), `vrc-expand-scalar-intrinsics` for
+    `llvm.usub.sat`/`uadd.sat` (`n ? n - 1 : 0`) and
+    `vrc-zero-poison-call-arguments` (the poison that IPSCCP passes for a
+    parameter that is constant in every call).
+  - Size: one `snprintf(buffer, n, "%d", x)` in a Host is 13833 lines of
+    Udon assembly (2355 externs, 36 distinct) with the double variant and
+    5167 (862 externs) with `UdonLibC::printf_int`; formatting -123456
+    executes about 4000 instructions (870 externs) in either. Every call
+    site inlines its own copy of `vfprintf`, so the constant-format fast
+    path matters for code size.
 
 ## Stages
 
@@ -854,6 +917,21 @@ library functions.
   with `ENOMEM`, then merging of the freed blocks. Its checks depend only
   on the arena size, because the native chunk header and alignment differ
   from the SPIR Host.
+- The `printf` family natively (`tests/runtime/udonlibc_printf.c`,
+  `udonlibc_printf_int.c` and the stream checks of `udonlibc_stdio.c`):
+  integers of every length, flags, width, precision, `*`, `%s %c %p %%`,
+  positional arguments, `%f %e %g %a` of float values (zeros, subnormals,
+  extremes, infinities, NaNs), truncation and the result, `printf` and
+  `fprintf` through the hooks with failed and short writes and `stdin`,
+  and the integer variant. Native `long` may be 32-bit, so the 64-bit
+  checks use `long long`.
+- `udonlibc-printf` compiles Host C with the UdonLibC headers and link
+  libraries through the real pipeline and runs its Udon assembly with the
+  interpreter of `tests/build/udon_uasm.py`: the same expected strings for
+  every kind of argument (including positional ones that skip `long long`
+  and `double` slots), `snprintf` bounds, a second Host with its own
+  `udonlibc_write` for `printf`, `fprintf`, `vprintf` and `vfprintf`, and
+  the integer variant, which links no float engine.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
@@ -869,7 +947,10 @@ library functions.
   bytes and calls `puts`, `fputs(stderr)`, `putchar` and `fflush` builds a
   `SystemCharArray` and a `SystemString` and calls
   `UnityEngineDebug.__Log__SystemObject__SystemVoid` and `__LogError__`;
-  one that links both backends fails to link. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
+  one that links both backends fails to link. A Host that calls `snprintf`
+  links the string copy of `vfprintf` and the float engines and no hook;
+  the same Host with `UdonLibC::printf_int` links `__i_snprintf` and the
+  integer variant instead. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
   links `UdonLibC::heap` links them and `sbrk` and has an arena of
   `UDONLIBC_HEAP_BYTES` (4096) bytes; the same Host with the default arena
   has exactly 65536 - 4096 bytes more raw heap. Without `UdonLibC::heap`
