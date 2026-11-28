@@ -49,11 +49,11 @@ public class WaterMd : UdonSharpBehaviour
     private int seed = 1;
 
     [Tooltip(
-        "Target of an unheated cell in 0.1 K; 2300 (230 K) holds the ice. At 250 K the"
-            + " small block's surface keeps premelting."
+        "Target of an unheated cell in 0.1 K; 2000 (200 K) holds the ice under the Host's"
+            + " default gravity. At 230 K the small block's surface keeps premelting."
     )]
     [SerializeField]
-    private int baseTemperature = 2300;
+    private int baseTemperature = 2000;
 
     [Tooltip("Target of a cell near a hand in 0.1 K; 4500 (450 K) melts it in about 5 ps.")]
     [SerializeField]
@@ -173,7 +173,7 @@ public class WaterMd : UdonSharpBehaviour
             lateJoinChecked = true;
         }
 
-        // Initialize builds the ice block at rest at 230 K everywhere.
+        // Initialize builds the ice block at rest at 200 K everywhere.
         inFlight = true;
         int status = binding.StartInitialize(seed, this, nameof(OnWaterInitialized));
         if (!Started("StartInitialize", status))
@@ -191,7 +191,7 @@ public class WaterMd : UdonSharpBehaviour
             return;
         initialized = true;
         BindDisplay();
-        // The Host starts at 230 K everywhere; upload any other grid.
+        // The Host starts at 200 K everywhere; upload any other grid.
         CheckGrid();
         nextMeasureTime = Time.time + measureInterval;
         nextGridTime = Time.time;
