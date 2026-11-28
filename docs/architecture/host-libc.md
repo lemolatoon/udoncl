@@ -736,13 +736,18 @@ Status: design agreed 2026-11-28; implementation in progress.
   structure argument is its `byval` copy, which stays in the raw heap; its
   byte address fills one word.
 - A `double` is passed as its i64 bits; general `double` stays
-  unsupported. The caller's `fpext float to double` whose result only
-  reaches a slot becomes one conversion, `System.Convert.ToDouble(Single)`
+  unsupported. The caller's `fpext float to double` for a slot becomes one
+  conversion, `udonhl.float_to_double_bits`: `System.Convert.ToDouble(Single)`
   then `System.BitConverter.DoubleToInt64Bits`, whose `SystemDouble` is a
-  transient of the lowering. A `va_arg double` truncated to `float`
-  becomes `BitConverter.Int64BitsToDouble` then `Convert.ToSingle(Double)`;
-  one bitcast to `i64`, how Picolibc reads it, is an i64 load. Any other
-  `double` use is an error.
+  transient variable of the lowering (`__vrc_double_transient`). A `double`
+  constant is its bits, and a `va_arg double` passed on to another variadic
+  call is the bits it was read as. A `va_arg double` truncated to `float`
+  becomes `udonhl.double_bits_to_float`, `BitConverter.Int64BitsToDouble`
+  then `Convert.ToSingle(Double)`; one bitcast to `i64`, how Picolibc reads
+  it, is just the two-word read. Any other `double` variadic argument or use
+  of a `va_arg double` is an error. `host-variadics` averages floats passed
+  as doubles and checks the double bits of signed zeros, subnormals,
+  infinities and NaNs.
 - Constant formats are the fast path: a `printf`, `fprintf(stdout)`,
   `fprintf(stderr)`, `snprintf` or `sprintf` call whose format is a
   constant string is expanded at compile time into direct calls of the
