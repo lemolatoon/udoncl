@@ -189,6 +189,33 @@ llvm.func @absolute(%word: i32, %wide: i64) -> i32 {
 
 // -----
 
+// Clang emits llvm.usub.sat for `n ? n - 1 : 0` and `a > b ? a - b : 0`,
+// and llvm.uadd.sat for a sum clamped to the maximum: the wrapped result,
+// replaced by 0 when the subtrahend is above the minuend, or by all ones when
+// the sum is below an operand.
+
+// CHECK-LABEL: llvm.func @saturating(
+// CHECK-SAME: %[[A:[^:]+]]: i32, %[[B:[^:]+]]: i32, %[[C:[^:]+]]: i64, %[[D:[^:]+]]: i64)
+// CHECK-NOT: .sat
+// CHECK: %[[DIFFERENCE:.+]] = llvm.sub %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[BORROW:.+]] = llvm.icmp "ult" %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: %[[FLOOR:.+]] = llvm.select %[[BORROW]], %[[ZERO]], %[[DIFFERENCE]] : i1, i32
+// CHECK-NEXT: %[[SUM:.+]] = llvm.add %[[C]], %[[D]] : i64
+// CHECK-NEXT: %[[CARRY:.+]] = llvm.icmp "ult" %[[SUM]], %[[C]] : i64
+// CHECK-NEXT: %[[ONES:.+]] = llvm.mlir.constant(-1 : i64) : i64
+// CHECK-NEXT: %[[CEILING:.+]] = llvm.select %[[CARRY]], %[[ONES]], %[[SUM]] : i1, i64
+// CHECK-NEXT: llvm.trunc %[[CEILING]] : i64 to i32
+llvm.func @saturating(%a: i32, %b: i32, %c: i64, %d: i64) -> i32 {
+  %floor = llvm.intr.usub.sat(%a, %b) : (i32, i32) -> i32
+  %ceiling = llvm.intr.uadd.sat(%c, %d) : (i64, i64) -> i64
+  %narrow = llvm.trunc %ceiling : i64 to i32
+  %sum = llvm.add %floor, %narrow : i32
+  llvm.return %sum : i32
+}
+
+// -----
+
 // Clang folds classifying comparisons of one float (isnan, isinf, isfinite,
 // isnormal, fpclassify, `x != x`, ...) into llvm.is.fpclass. On an f32 it is
 // a test of the bits: the magnitude bits order the classes zero,

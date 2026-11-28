@@ -114,6 +114,11 @@ def ExpandScalarIntrinsicsPass
     it is not the multiplicand. The signed i64 product and other forms are
     left alone, and the scalar recovery then rejects them.
 
+    `llvm.intr.usub.sat` and `llvm.intr.uadd.sat` on integers (Clang's form
+    of `n ? n - 1 : 0` and of a sum clamped to the maximum) become the
+    wrapped result selected against 0 when the subtrahend is above the
+    minuend, or against all ones when the sum is below an operand.
+
     `llvm.intr.abs` on i32 and i64 (abs, labs, llabs) becomes a select of
     the value and its negation; the negation of the minimum wraps to itself,
     which refines the poison that `is_int_min_poison` allows.

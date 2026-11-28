@@ -159,6 +159,33 @@ void expandAbsolute(OpBuilder &builder, LLVM::AbsOp op) {
   op.erase();
 }
 
+/// The clamped result of llvm.intr.usub.sat (0 when the subtrahend is above
+/// the minuend) or llvm.intr.uadd.sat (all ones when the sum is below an
+/// operand) from the wrapped result.
+void expandSaturating(OpBuilder &builder, Operation *op) {
+  Location location = op->getLoc();
+  Value lhs = op->getOperand(0);
+  Value rhs = op->getOperand(1);
+  Type type = lhs.getType();
+  Value clamped;
+  if (isa<LLVM::USubSat>(op)) {
+    Value difference = LLVM::SubOp::create(builder, location, lhs, rhs);
+    Value borrow = LLVM::ICmpOp::create(builder, location,
+                                        LLVM::ICmpPredicate::ult, lhs, rhs);
+    Value zero = integerConstant(builder, location, type, 0);
+    clamped =
+        LLVM::SelectOp::create(builder, location, borrow, zero, difference);
+  } else {
+    Value sum = LLVM::AddOp::create(builder, location, lhs, rhs);
+    Value carry = LLVM::ICmpOp::create(builder, location,
+                                       LLVM::ICmpPredicate::ult, sum, lhs);
+    Value ones = integerConstant(builder, location, type, -1);
+    clamped = LLVM::SelectOp::create(builder, location, carry, ones, sum);
+  }
+  op->getResult(0).replaceAllUsesWith(clamped);
+  op->erase();
+}
+
 /// The classes of llvm.is.fpclass in the order of the f32 magnitude bits,
 /// with their mask bits for negative and positive values (one bit for both
 /// signs of a NaN) and their magnitude interval.
@@ -263,7 +290,13 @@ struct ExpandScalarIntrinsicsPass
     SmallVector<Operation *> overflows;
     SmallVector<LLVM::AbsOp> absolutes;
     SmallVector<LLVM::IsFPClass> classifications;
+    SmallVector<Operation *> saturating;
     getOperation().walk([&](Operation *op) {
+      if (isa<LLVM::USubSat, LLVM::UAddSat>(op)) {
+        if (isa<IntegerType>(op->getResult(0).getType()))
+          saturating.push_back(op);
+        return;
+      }
       if (auto classification = dyn_cast<LLVM::IsFPClass>(op)) {
         // Host has no f64 storage and no vectors.
         if (classification.getIn().getType().isF32())
@@ -288,6 +321,10 @@ struct ExpandScalarIntrinsicsPass
           expandFloatClass(builder, op.getLoc(), op.getIn(), op.getBit());
       op.getResult().replaceAllUsesWith(result);
       op.erase();
+    }
+    for (Operation *op : saturating) {
+      builder.setInsertionPoint(op);
+      expandSaturating(builder, op);
     }
     for (LLVM::AbsOp op : absolutes) {
       builder.setInsertionPoint(op);
