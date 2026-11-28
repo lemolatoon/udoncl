@@ -1185,6 +1185,9 @@ endforeach()
 foreach(source IN LISTS UDONLIBC_SOURCES)
   list(APPEND udonlibc_native_arguments --udonlibc-source "${source}")
 endforeach()
+foreach(source IN LISTS UDONLIBC_PICOLIBC_WRAPPER_SOURCES)
+  list(APPEND udonlibc_native_arguments --picolibc-wrapper-source "${source}")
+endforeach()
 foreach(include IN LISTS UDONLIBC_INCLUDE_DIRECTORIES)
   list(APPEND udonlibc_native_arguments --include "${include}")
 endforeach()
@@ -1212,6 +1215,33 @@ add_test(NAME udonlibc-native
     ${udonlibc_native_arguments}
 )
 set_tests_properties(udonlibc-native PROPERTIES TIMEOUT 120)
+# The printf family in Udon: Host C linked with the UdonLibC link libraries
+# and run with the Udon assembly interpreter.
+set(udonlibc_printf_arguments)
+foreach(include IN LISTS UDONLIBC_INCLUDE_DIRECTORIES)
+  list(APPEND udonlibc_printf_arguments
+       --udonlibc-include "${PROJECT_SOURCE_DIR}/${include}")
+endforeach()
+foreach(definition IN LISTS UDONLIBC_COMPILE_DEFINITIONS)
+  list(APPEND udonlibc_printf_arguments --definition "${definition}")
+endforeach()
+list(APPEND udonlibc_printf_arguments --link-library
+     "${PROJECT_BINARY_DIR}/libraries/udonlibc/udonlibc.mlirbc")
+foreach(stubs IN LISTS UDONLIBC_EXTERN_STUBS)
+  get_filename_component(stubs_name "${stubs}" NAME_WE)
+  list(APPEND udonlibc_printf_arguments --link-library
+       "${PROJECT_BINARY_DIR}/libraries/udonlibc/udonlibc-${stubs_name}.mlirbc")
+endforeach()
+add_test(NAME udonlibc-printf
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_printf.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-printf"
+    ${udonlibc_printf_arguments}
+)
+set_tests_properties(udonlibc-printf PROPERTIES TIMEOUT 600)
 add_test(NAME udonlibc-cmake-package
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_package.py"

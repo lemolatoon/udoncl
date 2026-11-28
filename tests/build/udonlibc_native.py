@@ -17,7 +17,7 @@ import sys
 
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
-MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio', 'malloc']
+MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio', 'malloc', 'printf']
 # The arena of malloc in the native tests (UDONLIBC_HEAP_BYTES).
 HEAP_BYTES = 4096
 
@@ -35,6 +35,10 @@ def main():
                         help='Picolibc source relative to third_party/picolibc')
     parser.add_argument('--udonlibc-source', action='append', default=[],
                         help='UdonLibC source relative to libraries/udonlibc')
+    parser.add_argument('--picolibc-wrapper-source', action='append',
+                        default=[],
+                        help='UdonLibC source that includes Picolibc sources, '
+                             'relative to libraries/udonlibc')
     parser.add_argument('--include', action='append', default=[],
                         help='public include directory relative to the root')
     parser.add_argument('--private-include', action='append', default=[],
@@ -80,6 +84,13 @@ def main():
         objects.append(output / f'{len(objects)}-{Path(source).stem}{extension}')
         run([args.clang, *library_flags, '-c',
              root / 'libraries/udonlibc' / source, '-o', objects[-1]])
+    # The UdonLibC sources that include Picolibc sources are compiled like
+    # them.
+    for source in args.picolibc_wrapper_source:
+        objects.append(output / f'{len(objects)}-{Path(source).stem}{extension}')
+        run([args.clang, f'-I{picolibc / "libc/include"}', *library_flags,
+             *(f'-I{picolibc / include}' for include in args.private_include),
+             '-c', root / 'libraries/udonlibc' / source, '-o', objects[-1]])
     # The arena of malloc is Host C that every consumer compiles with its
     # own UDONLIBC_HEAP_BYTES; the tests use a small one.
     heap_flags = [*library_flags, f'-DUDONLIBC_HEAP_BYTES={HEAP_BYTES}']

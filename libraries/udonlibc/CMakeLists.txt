@@ -35,13 +35,17 @@ foreach(_include IN LISTS UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES)
 endforeach()
 
 # Every vendored Picolibc header and the UdonLibC headers, and the Picolibc
-# sources that UdonLibC sources include (src/malloc).
+# sources that UdonLibC sources include (src/malloc, src/stdio).
 file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
      "${_picolibc}/libc/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
 foreach(_source IN ITEMS malloc free calloc realloc)
   list(APPEND _headers "${_picolibc}/libc/stdlib/${_source}.c")
 endforeach()
+file(GLOB _printf_sources CONFIGURE_DEPENDS "${_picolibc}/libc/stdio/vf*.c"
+     "${_picolibc}/libc/stdio/ultoa_invert.c"
+     "${_picolibc}/libm/common/*.h")
+list(APPEND _headers ${_printf_sources})
 
 # The Picolibc sources see Picolibc's headers before the UdonLibC
 # replacements (stdio.h, math.h), which serve consumers and the UdonLibC
@@ -54,6 +58,13 @@ endforeach()
 foreach(_source IN LISTS UDONLIBC_SOURCES)
   list(APPEND _sources "${CMAKE_CURRENT_SOURCE_DIR}/${_source}")
 endforeach()
+# The UdonLibC sources that include Picolibc sources see Picolibc's headers
+# first, like the Picolibc sources.
+set(_wrappers)
+foreach(_source IN LISTS UDONLIBC_PICOLIBC_WRAPPER_SOURCES)
+  list(APPEND _sources "${CMAKE_CURRENT_SOURCE_DIR}/${_source}")
+  list(APPEND _wrappers "${CMAKE_CURRENT_SOURCE_DIR}/${_source}")
+endforeach()
 set(_objects)
 foreach(_source IN LISTS _sources)
   file(RELATIVE_PATH _relative "${PROJECT_SOURCE_DIR}" "${_source}")
@@ -61,7 +72,7 @@ foreach(_source IN LISTS _sources)
   set(_object "${CMAKE_CURRENT_BINARY_DIR}/objects/${_name}.bc")
   set(_source_flags)
   string(FIND "${_source}" "${_picolibc}/" _picolibc_prefix)
-  if(_picolibc_prefix EQUAL 0)
+  if(_picolibc_prefix EQUAL 0 OR _source IN_LIST _wrappers)
     set(_source_flags "-I${_picolibc}/libc/include")
   endif()
   add_custom_command(

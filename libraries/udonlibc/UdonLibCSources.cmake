@@ -46,6 +46,11 @@ set(UDONLIBC_PICOLIBC_SOURCES
   libc/stdlib/random.c
   libc/stdlib/srandom.c
   libc/stdlib/rand_r.c
+  # The float engines of the printf family (src/stdio/picolibc_vfprintf.c):
+  # the non-exact decimal engine of %e %f %g and the %a engine, which use
+  # integer arithmetic only.
+  libc/stdio/dtoa_engine.c
+  libc/stdio/dtox_engine.c
   # <string.h>
   libc/string/memchr.c
   libc/string/memcmp.c
@@ -89,8 +94,19 @@ set(UDONLIBC_SOURCES
   src/math/sign.c
   src/stdio/flush.c
   src/stdio/read.c
+  src/stdio/snprintf.c
   src/stdio/stream.c
   src/stdio/write.c)
+
+# UdonLibC sources, relative to libraries/udonlibc, that include Picolibc
+# sources and are compiled like them (Picolibc's headers first, and the
+# Picolibc include directories): the generic printf engine, Picolibc's
+# tinystdio vfprintf.c unmodified, whose output is a direct call of an
+# UdonLibC put function, once for every sink (vfprintf) and once for strings
+# alone (snprintf, sprintf). They are built into udonlibc.mlirbc too.
+set(UDONLIBC_PICOLIBC_WRAPPER_SOURCES
+  src/stdio/picolibc_vfprintf.c
+  src/stdio/picolibc_vfprintf_string.c)
 
 # The arena of malloc (UdonLibC::heap), relative to libraries/udonlibc: sbrk
 # over a static array of UDONLIBC_HEAP_BYTES bytes. It is Host C, not part
@@ -125,10 +141,12 @@ set(UDONLIBC_INCLUDE_DIRECTORIES
   libraries/udonlibc/include
   third_party/picolibc/libc/include)
 
-# Private headers of the Picolibc sources (locale_private.h), relative to
-# third_party/picolibc. Only the library is compiled with them.
+# Private headers of the Picolibc sources (locale_private.h, and the
+# vfprintf.c and local-stdio.h that src/stdio/picolibc_vfprintf.c includes),
+# relative to third_party/picolibc. Only the library is compiled with them.
 set(UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES
-  libc/locale)
+  libc/locale
+  libc/stdio)
 
 # Compile definitions of the library and its consumers. machine/ieeefp.h
 # needs the float byte order before it includes picolibc.h, and the SPIR

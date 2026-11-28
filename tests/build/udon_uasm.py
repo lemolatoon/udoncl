@@ -8,6 +8,8 @@ SystemInt32 and SystemInt64 arithmetic wraps, division truncates toward
 zero and throws for a zero divisor or the minimum divided by -1, shift
 counts are masked, System.Convert throws out of range and rounds a double
 to the nearest float, and System.Single arithmetic rounds each result.
+SystemUInt32 values are non-negative; their division throws for a zero
+divisor.
 """
 
 import math
@@ -66,6 +68,13 @@ def checked(value, bits):
     """System.Convert of an integer, which throws out of range."""
     if not -(1 << (bits - 1)) <= value < 1 << (bits - 1):
         raise OverflowError(f'{value} does not fit Int{bits}')
+    return value
+
+
+def checked_unsigned(value, bits):
+    """System.Convert to an unsigned integer, which throws out of range."""
+    if not 0 <= value < 1 << bits:
+        raise OverflowError(f'{value} does not fit UInt{bits}')
     return value
 
 
@@ -168,6 +177,10 @@ def array_set(array, index, value):
 STATIC_EXTERNS = {
     'SystemInt32': integer_operators(32),
     'SystemInt64': integer_operators(64),
+    # Unsigned division, which the lowering of udiv i32 converts to.
+    'SystemUInt32': {
+        'op_Division': lambda a, b: a // b if b else divide(32)(a, b),
+    },
     'SystemSingle': float_operators(single),
     'SystemDouble': float_operators(float),
     'SystemBoolean': {
@@ -194,6 +207,11 @@ STATIC_EXTERNS = {
 CONVERSIONS = {
     ('SystemInt64', 'SystemInt32'): lambda a: checked(a, 32),
     ('SystemInt32', 'SystemInt64'): lambda a: a,
+    ('SystemInt32', 'SystemUInt32'): lambda a: checked_unsigned(a, 32),
+    ('SystemInt64', 'SystemUInt32'): lambda a: checked_unsigned(a, 32),
+    ('SystemUInt32', 'SystemInt64'): lambda a: a,
+    ('SystemInt32', 'SystemSingle'): lambda a: single(float(a)),
+    ('SystemUInt32', 'SystemSingle'): lambda a: single(float(a)),
     ('SystemSingle', 'SystemDouble'): float,
     ('SystemDouble', 'SystemSingle'): single,
 }

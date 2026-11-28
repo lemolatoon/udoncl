@@ -24,15 +24,18 @@ size_t __udonlibc_write(FILE *stream, const void *bytes, size_t n) {
   return done;
 }
 
-int __udonlibc_put(char c, FILE *stream) {
-  unsigned char byte = (unsigned char)c;
-  if (stream->sink == UDONLIBC_SINK_STRING) {
-    if (stream->space) {
-      *stream->pos++ = (char)byte;
-      --stream->space;
-    }
-    return byte;
+int __udonlibc_put_string(char c, FILE *stream) {
+  if (stream->space) {
+    *stream->pos++ = c;
+    --stream->space;
   }
+  return (unsigned char)c;
+}
+
+int __udonlibc_put(char c, FILE *stream) {
+  if (stream->sink == UDONLIBC_SINK_STRING)
+    return __udonlibc_put_string(c, stream);
+  unsigned char byte = (unsigned char)c;
   return __udonlibc_write(stream, &byte, 1) == 1 ? byte : EOF;
 }
 

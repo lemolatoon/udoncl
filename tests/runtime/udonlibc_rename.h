@@ -92,6 +92,14 @@ void srandom(unsigned) UDONLIBC_RENAME(srandom);
 #pragma redefine_extname feof udonlibc_feof
 #pragma redefine_extname ferror udonlibc_ferror
 #pragma redefine_extname clearerr udonlibc_clearerr
+#pragma redefine_extname printf udonlibc_printf
+#pragma redefine_extname fprintf udonlibc_fprintf
+#pragma redefine_extname sprintf udonlibc_sprintf
+#pragma redefine_extname snprintf udonlibc_snprintf
+#pragma redefine_extname vprintf udonlibc_vprintf
+#pragma redefine_extname vfprintf udonlibc_vfprintf
+#pragma redefine_extname vsprintf udonlibc_vsprintf
+#pragma redefine_extname vsnprintf udonlibc_vsnprintf
 
 // <unistd.h>: the arena of malloc (heap.c).
 void *sbrk(ptrdiff_t) UDONLIBC_RENAME(sbrk);

@@ -23,7 +23,7 @@
  * The end-of-file indicator is sticky: after fgetc returns EOF, new input
  * is read only after clearerr.
  *
- * Only the functions UdonLibC provides are declared, so a call of printf
+ * Only the functions UdonLibC provides are declared, so a call of scanf
  * fails in Clang instead of at link time.
  */
 #ifndef _UDONLIBC_STDIO_H_
@@ -34,6 +34,9 @@
 #define __need_size_t
 #define __need_NULL
 #include <stddef.h>
+/* __gnuc_va_list, without the va_list of <stdarg.h>. */
+#define __need___va_list
+#include <stdarg.h>
 
 _BEGIN_STD_C
 
@@ -69,6 +72,21 @@ int getchar(void);
 char *fgets(char *__restrict __s, int __n, FILE *__restrict __stream);
 size_t fread(void *__restrict __ptr, size_t __size, size_t __nmemb,
              FILE *__restrict __stream);
+
+/*
+ * The printf family into strings: Picolibc's vfprintf with every
+ * conversion except %n and wide characters, positional arguments included.
+ * %e %f %g %a format the double a float argument is promoted to.
+ */
+int sprintf(char *__restrict __s, const char *__restrict __format, ...)
+    __attribute__((__format__(__printf__, 2, 3)));
+int snprintf(char *__restrict __s, size_t __n, const char *__restrict __format,
+             ...) __attribute__((__format__(__printf__, 3, 4)));
+int vsprintf(char *__restrict __s, const char *__restrict __format,
+             __gnuc_va_list __ap) __attribute__((__format__(__printf__, 2, 0)));
+int vsnprintf(char *__restrict __s, size_t __n, const char *__restrict __format,
+              __gnuc_va_list __ap)
+    __attribute__((__format__(__printf__, 3, 0)));
 
 int feof(FILE *__stream);
 int ferror(FILE *__stream);

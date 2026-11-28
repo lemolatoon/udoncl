@@ -55,6 +55,17 @@
 /* malloc is nano-malloc over a static arena. */
 #define __NANO_MALLOC 1
 
+/*
+ * long double is double on the SPIR Host. machine/ieeefp.h would derive
+ * _LDBL_EQ_DBL from the predefined macros, but UdonLibC predefines
+ * __IEEE_LITTLE_ENDIAN, which skips the whole header; the printf engine's
+ * math_config.h needs it to name the double functions.
+ */
+#if __LDBL_MANT_DIG__ == __DBL_MANT_DIG__ &&                                   \
+    __LDBL_MIN_EXP__ == __DBL_MIN_EXP__ && __LDBL_MAX_EXP__ == __DBL_MAX_EXP__
+#define _LDBL_EQ_DBL
+#endif
+
 /* No old (pre-picolibc) float and double math code. */
 #define __OBSOLETE_MATH_FLOAT 0
 #define __OBSOLETE_MATH_DOUBLE 0

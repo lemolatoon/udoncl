@@ -53,4 +53,25 @@ size_t __udonlibc_write(FILE *stream, const void *bytes, size_t n);
 // or EOF with the error indicator set.
 int __udonlibc_put(char c, FILE *stream);
 
+// __udonlibc_put of a string sink: stores the byte if there is space and
+// returns it as an unsigned char. It references no stdio hook.
+int __udonlibc_put_string(char c, FILE *stream);
+
+// A FILE that writes to the `n` bytes at `buffer`, as snprintf does: it
+// accepts every byte and stores the first n - 1 of them (none when n is 0),
+// leaving room for the terminator.
+#define UDONLIBC_STRING_FILE(buffer, n)                                        \
+  {.flags = UDONLIBC_FILE_WRITE,                                               \
+   .sink = UDONLIBC_SINK_STRING,                                               \
+   .pos = (buffer),                                                            \
+   .space = (n) ? (n) - 1 : 0}
+
+// Picolibc's vfprintf (picolibc_vfprintf.c), and its copy that writes only
+// to a string sink (picolibc_vfprintf_string.c).
+int vfprintf(FILE *__restrict stream, const char *__restrict format,
+             __gnuc_va_list ap);
+int __udonlibc_string_vfprintf(FILE *__restrict stream,
+                               const char *__restrict format,
+                               __gnuc_va_list ap);
+
 #endif
