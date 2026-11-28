@@ -186,6 +186,29 @@ void expandSaturating(OpBuilder &builder, Operation *op) {
   op->erase();
 }
 
+/// The three-way comparison of llvm.intr.scmp (signed) or llvm.intr.ucmp
+/// (unsigned), which Clang forms from `(a > b) - (a < b)`: the difference of
+/// the two comparisons, each zero-extended to the result type, which may
+/// differ from the operand type.
+void expandThreeWay(OpBuilder &builder, Operation *op) {
+  Location location = op->getLoc();
+  Value lhs = op->getOperand(0);
+  Value rhs = op->getOperand(1);
+  Type type = op->getResult(0).getType();
+  bool isSigned = isa<LLVM::SCmpOp>(op);
+  Value greater = LLVM::ICmpOp::create(
+      builder, location,
+      isSigned ? LLVM::ICmpPredicate::sgt : LLVM::ICmpPredicate::ugt, lhs, rhs);
+  Value less = LLVM::ICmpOp::create(
+      builder, location,
+      isSigned ? LLVM::ICmpPredicate::slt : LLVM::ICmpPredicate::ult, lhs, rhs);
+  Value greaterValue = LLVM::ZExtOp::create(builder, location, type, greater);
+  Value lessValue = LLVM::ZExtOp::create(builder, location, type, less);
+  Value order = LLVM::SubOp::create(builder, location, greaterValue, lessValue);
+  op->getResult(0).replaceAllUsesWith(order);
+  op->erase();
+}
+
 /// The classes of llvm.is.fpclass in the order of the f32 magnitude bits,
 /// with their mask bits for negative and positive values (one bit for both
 /// signs of a NaN) and their magnitude interval.
@@ -291,10 +314,17 @@ struct ExpandScalarIntrinsicsPass
     SmallVector<LLVM::AbsOp> absolutes;
     SmallVector<LLVM::IsFPClass> classifications;
     SmallVector<Operation *> saturating;
+    SmallVector<Operation *> threeWay;
     getOperation().walk([&](Operation *op) {
       if (isa<LLVM::USubSat, LLVM::UAddSat>(op)) {
         if (isa<IntegerType>(op->getResult(0).getType()))
           saturating.push_back(op);
+        return;
+      }
+      if (isa<LLVM::SCmpOp, LLVM::UCmpOp>(op)) {
+        // Host has no vectors.
+        if (isa<IntegerType>(op->getResult(0).getType()))
+          threeWay.push_back(op);
         return;
       }
       if (auto classification = dyn_cast<LLVM::IsFPClass>(op)) {
@@ -325,6 +355,10 @@ struct ExpandScalarIntrinsicsPass
     for (Operation *op : saturating) {
       builder.setInsertionPoint(op);
       expandSaturating(builder, op);
+    }
+    for (Operation *op : threeWay) {
+      builder.setInsertionPoint(op);
+      expandThreeWay(builder, op);
     }
     for (LLVM::AbsOp op : absolutes) {
       builder.setInsertionPoint(op);

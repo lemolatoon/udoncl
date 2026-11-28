@@ -216,6 +216,71 @@ llvm.func @saturating(%a: i32, %b: i32, %c: i64, %d: i64) -> i32 {
 
 // -----
 
+// Clang folds the three-way comparison of a comparator, `(a > b) - (a < b)`,
+// into llvm.scmp (signed operands) or llvm.ucmp (unsigned ones), with any
+// operand width (i8 and i16 for char and short, i32, i64) and the width of
+// the C result (i8, i32, i64): the difference of the two comparisons,
+// each zero-extended to the result.
+
+// CHECK-LABEL: llvm.func @three_way(
+// CHECK-SAME: %[[A:[^:]+]]: i32, %[[B:[^:]+]]: i32, %[[C:[^:]+]]: i64, %[[D:[^:]+]]: i64, %[[E:[^:]+]]: i8, %[[F:[^:]+]]: i8, %[[G:[^:]+]]: i16, %[[H:[^:]+]]: i16)
+// CHECK-NOT: cmp(
+// CHECK: %[[GT:.+]] = llvm.icmp "sgt" %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[LT:.+]] = llvm.icmp "slt" %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[GT_WORD:.+]] = llvm.zext %[[GT]] : i1 to i32
+// CHECK-NEXT: %[[LT_WORD:.+]] = llvm.zext %[[LT]] : i1 to i32
+// CHECK-NEXT: %[[SIGNED:.+]] = llvm.sub %[[GT_WORD]], %[[LT_WORD]] : i32
+// CHECK-NEXT: %[[UGT:.+]] = llvm.icmp "ugt" %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[ULT:.+]] = llvm.icmp "ult" %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[UGT_WORD:.+]] = llvm.zext %[[UGT]] : i1 to i32
+// CHECK-NEXT: %[[ULT_WORD:.+]] = llvm.zext %[[ULT]] : i1 to i32
+// CHECK-NEXT: %[[UNSIGNED:.+]] = llvm.sub %[[UGT_WORD]], %[[ULT_WORD]] : i32
+// CHECK-NEXT: %[[WIDE_GT:.+]] = llvm.icmp "sgt" %[[C]], %[[D]] : i64
+// CHECK-NEXT: %[[WIDE_LT:.+]] = llvm.icmp "slt" %[[C]], %[[D]] : i64
+// CHECK-NEXT: llvm.zext %[[WIDE_GT]] : i1 to i32
+// CHECK-NEXT: llvm.zext %[[WIDE_LT]] : i1 to i32
+// CHECK-NEXT: llvm.sub
+// CHECK-NEXT: %[[LONG_GT:.+]] = llvm.icmp "ugt" %[[C]], %[[D]] : i64
+// CHECK-NEXT: %[[LONG_LT:.+]] = llvm.icmp "ult" %[[C]], %[[D]] : i64
+// CHECK-NEXT: llvm.zext %[[LONG_GT]] : i1 to i64
+// CHECK-NEXT: llvm.zext %[[LONG_LT]] : i1 to i64
+// CHECK-NEXT: llvm.sub %{{.+}}, %{{.+}} : i64
+// CHECK-NEXT: %[[CHAR_GT:.+]] = llvm.icmp "sgt" %[[E]], %[[F]] : i8
+// CHECK-NEXT: %[[CHAR_LT:.+]] = llvm.icmp "slt" %[[E]], %[[F]] : i8
+// CHECK-NEXT: llvm.zext %[[CHAR_GT]] : i1 to i32
+// CHECK-NEXT: llvm.zext %[[CHAR_LT]] : i1 to i32
+// CHECK-NEXT: llvm.sub
+// CHECK-NEXT: %[[SHORT_GT:.+]] = llvm.icmp "ugt" %[[G]], %[[H]] : i16
+// CHECK-NEXT: %[[SHORT_LT:.+]] = llvm.icmp "ult" %[[G]], %[[H]] : i16
+// CHECK-NEXT: llvm.zext %[[SHORT_GT]] : i1 to i32
+// CHECK-NEXT: llvm.zext %[[SHORT_LT]] : i1 to i32
+// CHECK-NEXT: llvm.sub
+// CHECK-NEXT: %[[BYTE_GT:.+]] = llvm.icmp "sgt" %[[A]], %[[B]] : i32
+// CHECK-NEXT: %[[BYTE_LT:.+]] = llvm.icmp "slt" %[[A]], %[[B]] : i32
+// CHECK-NEXT: llvm.zext %[[BYTE_GT]] : i1 to i8
+// CHECK-NEXT: llvm.zext %[[BYTE_LT]] : i1 to i8
+// CHECK-NEXT: llvm.sub %{{.+}}, %{{.+}} : i8
+llvm.func @three_way(%a: i32, %b: i32, %c: i64, %d: i64, %e: i8, %f: i8, %g: i16, %h: i16) -> i32 {
+  %signed = llvm.intr.scmp(%a, %b) : (i32, i32) -> i32
+  %unsigned = llvm.intr.ucmp(%a, %b) : (i32, i32) -> i32
+  %wide = llvm.intr.scmp(%c, %d) : (i64, i64) -> i32
+  %long = llvm.intr.ucmp(%c, %d) : (i64, i64) -> i64
+  %char = llvm.intr.scmp(%e, %f) : (i8, i8) -> i32
+  %short = llvm.intr.ucmp(%g, %h) : (i16, i16) -> i32
+  %byte = llvm.intr.scmp(%a, %b) : (i32, i32) -> i8
+  %long_word = llvm.trunc %long : i64 to i32
+  %byte_word = llvm.sext %byte : i8 to i32
+  %0 = llvm.add %signed, %unsigned : i32
+  %1 = llvm.add %0, %wide : i32
+  %2 = llvm.add %1, %long_word : i32
+  %3 = llvm.add %2, %char : i32
+  %4 = llvm.add %3, %short : i32
+  %5 = llvm.add %4, %byte_word : i32
+  llvm.return %5 : i32
+}
+
+// -----
+
 // Clang folds classifying comparisons of one float (isnan, isinf, isfinite,
 // isnormal, fpclassify, `x != x`, ...) into llvm.is.fpclass. On an f32 it is
 // a test of the bits: the magnitude bits order the classes zero,

@@ -230,6 +230,10 @@ def ExpandScalarIntrinsicsPass
     wrapped result selected against 0 when the subtrahend is above the
     minuend, or against all ones when the sum is below an operand.
 
+    `llvm.intr.scmp` and `llvm.intr.ucmp` on integers of any width (Clang's
+    form of a comparator's `(a > b) - (a < b)`) become the difference of the
+    greater and less comparisons, each zero-extended to the result type.
+
     `llvm.intr.abs` on i32 and i64 (abs, labs, llabs) becomes a select of
     the value and its negation; the negation of the minimum wraps to itself,
     which refines the poison that `is_int_min_poison` allows.
