@@ -1,0 +1,2 @@
+# Official Model Context Protocol Python SDK, v1 stdio client and server.
+mcp==1.30.0
