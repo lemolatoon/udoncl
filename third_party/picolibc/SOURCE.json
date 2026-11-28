@@ -84,6 +84,7 @@
     "libc/include/wchar.h": "dff70849cb615ca197f6a02322e64e558b708843f1fdb3dabaf1b0fd915f4926",
     "libc/include/wctype.h": "db0315a4441abb949e9489763abf2801ee0ea828141791fe25a650333934b8d3",
     "libc/locale/locale_private.h": "b031d319a186c68fae352eeac6b38066933504629fb9b70cabe21c8d3b1a1bdc",
+    "libc/search/bsearch.c": "96cac623d1dbd62ad293fba00043b30471e2cb18ae83c83dabfad8a3aedf9354",
     "libc/stdio/dtoa.h": "af04cf39c65054a5915b892250a5584d1b02d11ba965af0dbec5a8883c898d16",
     "libc/stdio/dtoa_engine.c": "fa2ca06e022f22ba7e281668418b8bc8dc72ed4f3fc0f593a7cbdfc0025f594b",
     "libc/stdio/dtox_engine.c": "e538305960a0042232d842e04e53ba82b19b0ab501f5afdf42b50a4a027a2d62",

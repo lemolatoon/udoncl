@@ -78,8 +78,9 @@ set(UDONLIBC_PICOLIBC_SOURCES
 # stage-1 <stdio.h> over the link-time hooks udonlibc_write, udonlibc_read and
 # udonlibc_flush (whose weak default is src/stdio/flush.c),
 # which a backend or the Host defines, the output primitives of the
-# constant-format printf expansion (src/stdio/print.h), and Picolibc's
-# nano-malloc (libc/stdlib/{malloc,free,calloc,realloc}.c), included
+# constant-format printf expansion (src/stdio/print.h), qsort, qsort_r and
+# __bsd_qsort_r (src/stdlib/qsort.c, Picolibc's quicksort without its
+# recursion), and Picolibc's nano-malloc (libc/stdlib/{malloc,free,calloc,realloc}.c), included
 # unmodified by src/malloc without LLVM aliases. They are built into
 # udonlibc.mlirbc with the Picolibc sources.
 set(UDONLIBC_SOURCES
@@ -101,7 +102,8 @@ set(UDONLIBC_SOURCES
   src/stdio/read.c
   src/stdio/snprintf.c
   src/stdio/stream.c
-  src/stdio/write.c)
+  src/stdio/write.c
+  src/stdlib/qsort.c)
 
 # UdonLibC sources, relative to libraries/udonlibc, that include Picolibc
 # sources and are compiled like them (Picolibc's headers first, and the
@@ -109,13 +111,15 @@ set(UDONLIBC_SOURCES
 # tinystdio vfprintf.c unmodified, whose output is a direct call of an
 # UdonLibC put function, once for every sink (vfprintf) and once for strings
 # alone (snprintf, sprintf), each as the default double variant and as the
-# integer variant of UdonLibC::printf_int. They are built into
-# udonlibc.mlirbc too.
+# integer variant of UdonLibC::printf_int; and Picolibc's bsearch.c
+# unmodified, declared UDONCL_NOINLINE. They are built into udonlibc.mlirbc
+# too.
 set(UDONLIBC_PICOLIBC_WRAPPER_SOURCES
   src/stdio/picolibc_vfprintf.c
   src/stdio/picolibc_vfprintf_string.c
   src/stdio/picolibc_vfiprintf.c
-  src/stdio/picolibc_vfiprintf_string.c)
+  src/stdio/picolibc_vfiprintf_string.c
+  src/stdlib/picolibc_bsearch.c)
 
 # The arena of malloc (UdonLibC::heap), relative to libraries/udonlibc: sbrk
 # over a static array of UDONLIBC_HEAP_BYTES bytes. It is Host C, not part
@@ -150,11 +154,13 @@ set(UDONLIBC_INCLUDE_DIRECTORIES
   libraries/udonlibc/include
   third_party/picolibc/libc/include)
 
-# Private headers of the Picolibc sources (locale_private.h, and the
-# vfprintf.c and local-stdio.h that src/stdio/picolibc_vfprintf.c includes),
-# relative to third_party/picolibc. Only the library is compiled with them.
+# Private headers of the Picolibc sources (locale_private.h, the
+# vfprintf.c and local-stdio.h that src/stdio/picolibc_vfprintf.c includes,
+# and the bsearch.c of src/stdlib/picolibc_bsearch.c), relative to
+# third_party/picolibc. Only the library is compiled with them.
 set(UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES
   libc/locale
+  libc/search
   libc/stdio)
 
 # Compile definitions of the library and its consumers. machine/ieeefp.h

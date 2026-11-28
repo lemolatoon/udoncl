@@ -25,14 +25,17 @@
   from the release tarball `picolibc-1.8.12.tar.xz` (SHA-256
   `64e8c412e1c40fa6eb1a72d2b5cdbcbfe6ceca4cbea454edbad54557ffc747fa`).
   `third_party/picolibc` vendors, unmodified and in the upstream layout, only
-  the `libc/` string, ctype, stdlib, errno, strto*, nano-malloc and header
-  files that UdonLibC uses, the tinystdio printf engine (`libc/stdio`
+  the `libc/` string, ctype, stdlib, errno, strto*, nano-malloc, `bsearch.c`
+  (`libc/search`) and header files that UdonLibC uses, the tinystdio printf engine (`libc/stdio`
   `vfprintf.c` with its `vfprintf_*.c` fragments, `vfiprintf.c`,
   `ultoa_invert.c`, `dtoa.h`, `dtoa_engine.c` and `dtox_engine.c`) with the
   headers it includes (`libm/common/math_config.h`, `libc/stdlib/local.h`,
   `libc/include/math.h`, `fenv.h` and their `machine/` headers), plus
   `picolibc.h.in` and `COPYING.picolibc`; file digests are in its
-  `SOURCE.json`. Licenses are per file: mostly BSD-style (3-clause and
+  `SOURCE.json`. UdonLibC's `qsort` (`libraries/udonlibc/src/stdlib/qsort.c`
+  and `qsort_body.h`) is derived from Picolibc's `libc/search/qsort.c`, not
+  vendored, and keeps its University of California 3-clause notice.
+  Licenses are per file: mostly BSD-style (3-clause and
   2-clause, including University of California and NetBSD Foundation
   notices; the printf files carry the 3-clause notices of Alexander Popov,
   Joerg Wunsch, Helmut Wallner, Dmitry Xmelkov and Keith Packard, and

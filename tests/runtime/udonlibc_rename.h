@@ -68,6 +68,15 @@ void srand(unsigned) UDONLIBC_RENAME(srand);
 int rand_r(unsigned *) UDONLIBC_RENAME(rand_r);
 long random(void) UDONLIBC_RENAME(random);
 void srandom(unsigned) UDONLIBC_RENAME(srandom);
+void qsort(void *, size_t, size_t, int (*)(const void *, const void *))
+    UDONLIBC_RENAME(qsort);
+void *bsearch(const void *, const void *, size_t, size_t,
+              int (*)(const void *, const void *)) UDONLIBC_RENAME(bsearch);
+// <stdlib.h> declares the GNU qsort_r with _GNU_SOURCE and otherwise a BSD
+// qsort_r whose assembler name is __bsd_qsort_r, so both are renamed without
+// declaring their types.
+#pragma redefine_extname qsort_r udonlibc_qsort_r
+#pragma redefine_extname __bsd_qsort_r udonlibc___bsd_qsort_r
 // div_t, ldiv_t and lldiv_t are defined only by <stdlib.h>, which must not be
 // included before the feature test macros of the sources.
 #pragma redefine_extname div udonlibc_div

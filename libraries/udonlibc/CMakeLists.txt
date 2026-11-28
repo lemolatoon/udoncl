@@ -38,7 +38,7 @@ endforeach()
 list(APPEND _flags "-I${PROJECT_SOURCE_DIR}/include")
 
 # Every vendored Picolibc header and the UdonLibC headers, and the Picolibc
-# sources that UdonLibC sources include (src/malloc, src/stdio).
+# sources that UdonLibC sources include (src/malloc, src/stdio, src/stdlib).
 file(GLOB_RECURSE _headers CONFIGURE_DEPENDS
      "${_picolibc}/libc/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
      "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
@@ -48,7 +48,7 @@ endforeach()
 file(GLOB _printf_sources CONFIGURE_DEPENDS "${_picolibc}/libc/stdio/vf*.c"
      "${_picolibc}/libc/stdio/ultoa_invert.c"
      "${_picolibc}/libm/common/*.h")
-list(APPEND _headers ${_printf_sources}
+list(APPEND _headers ${_printf_sources} "${_picolibc}/libc/search/bsearch.c"
      "${PROJECT_SOURCE_DIR}/include/udoncl/export.h")
 
 # The Picolibc sources see Picolibc's headers before the UdonLibC

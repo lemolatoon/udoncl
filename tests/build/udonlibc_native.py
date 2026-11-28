@@ -18,7 +18,7 @@ import sys
 # The behavior tests, tests/runtime/udonlibc_<module>.c, which
 # tests/runtime/udonlibc_main.c runs.
 MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio', 'malloc', 'printf',
-           'printf_int', 'print']
+           'printf_int', 'print', 'sort']
 # The arena of malloc in the native tests (UDONLIBC_HEAP_BYTES).
 HEAP_BYTES = 4096
 
