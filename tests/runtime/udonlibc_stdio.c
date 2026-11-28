@@ -8,6 +8,7 @@
 #include <string.h>
 #include <udonlibc/stdio_hooks.h>
 
+#include "../../libraries/udonlibc/src/stdio/print.h"
 #include "udonlibc_test.h"
 
 // What udonlibc_write received for each file descriptor.
@@ -267,6 +268,74 @@ static void check_printf(void) {
   CHECK(write_calls == 0 && !ferror(stdin));
 }
 
+// The stream output primitives of the constant-format printf expansion
+// (print.h) write the bytes that fprintf writes for the same format, return
+// the same count, and on a failed write end the output at the same byte
+// with -1 and the error indicator set: every later primitive of the call
+// writes nothing.
+static int print_sequence(FILE *stream) {
+  int count = __udonlibc_print_text(stream, 0, "id=", 3);
+  count = __udonlibc_print_int32(stream, count, (uint32_t)-42, 6, 3,
+                                 UDONLIBC_PRINT_SIGNED |
+                                     10 << UDONLIBC_PRINT_BASE_SHIFT);
+  count = __udonlibc_print_char(stream, count, ' ', 0, 0);
+  count = __udonlibc_print_string(stream, count, "name", -6, 3, 0);
+  count = __udonlibc_print_int64(stream, count, 0x123456789ULL, 0, -1,
+                                 UDONLIBC_PRINT_ALT | UDONLIBC_PRINT_UPPER |
+                                     16 << UDONLIBC_PRINT_BASE_SHIFT);
+  return __udonlibc_print_char(stream, count, '\n', 0, 0);
+}
+
+static void check_print_primitives(void) {
+  static const char format[] = "id=%6.3d %-6.3s%#llX\n";
+  static const char output[] = "id=  -042 nam   0X123456789\n";
+  reset();
+  CHECK(print_sequence(stdout) == (int)strlen(output));
+  CHECK(print_sequence(stderr) == (int)strlen(output));
+  CHECK(wrote(1, output) && wrote(2, output));
+  CHECK(fprintf(stdout, format, -42, "name", 0x123456789ULL) ==
+        (int)strlen(output));
+  CHECK(written_size[1] == 2 * (int)strlen(output));
+  CHECK(!ferror(stdout) && !ferror(stderr));
+  // A short write is completed by another call.
+  reset();
+  write_chunk = 1;
+  CHECK(print_sequence(stdout) == (int)strlen(output));
+  CHECK(wrote(1, output));
+  // A write that fails part of the way, at every byte.
+  for (int space = 0; space < (int)strlen(output); ++space) {
+    reset();
+    write_space = space;
+    CHECK(fprintf(stdout, format, -42, "name", 0x123456789ULL) < 0);
+    CHECK(ferror(stdout));
+    char engine[sizeof output];
+    int engine_size = written_size[1];
+    memcpy(engine, written[1], sizeof engine);
+    reset();
+    write_space = space;
+    CHECK(print_sequence(stdout) == -1);
+    CHECK(ferror(stdout));
+    CHECK(written_size[1] == engine_size &&
+          memcmp(written[1], engine, (size_t)engine_size) == 0);
+    CHECK(written_size[1] == space);
+  }
+  // A negative count writes nothing.
+  reset();
+  CHECK(__udonlibc_print_text(stdout, -1, "x", 1) == -1);
+  CHECK(__udonlibc_print_char(stdout, -1, 'x', 3, 0) == -1);
+  CHECK(__udonlibc_print_string(stdout, -1, "x", 3, -1, 0) == -1);
+  CHECK(__udonlibc_print_int32(stdout, -1, 1, 3, -1,
+                               10 << UDONLIBC_PRINT_BASE_SHIFT) == -1);
+  CHECK(__udonlibc_print_int64(stdout, -1, 1, 3, -1,
+                               10 << UDONLIBC_PRINT_BASE_SHIFT) == -1);
+  CHECK(write_calls == 0 && !ferror(stdout));
+  // A failing hook.
+  reset();
+  write_fails = 1;
+  CHECK(__udonlibc_print_string(stderr, 0, "x", 0, -1, 0) == -1);
+  CHECK(ferror(stderr));
+}
+
 static void check_input(void) {
   reset();
   feed("x\xffy", 3);
@@ -373,6 +442,7 @@ int udonlibc_stdio_tests(udonlibc_test_failure *failure) {
   check_short_writes();
   check_write_errors();
   check_printf();
+  check_print_primitives();
   check_input();
   check_fgets();
   check_fread();

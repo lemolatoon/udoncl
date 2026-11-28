@@ -13,6 +13,7 @@ int udonlibc_stdio_tests(udonlibc_test_failure *failure);
 int udonlibc_malloc_tests(udonlibc_test_failure *failure);
 int udonlibc_printf_tests(udonlibc_test_failure *failure);
 int udonlibc_printf_int_tests(udonlibc_test_failure *failure);
+int udonlibc_print_tests(udonlibc_test_failure *failure);
 int udonlibc_stdio_buffer_tests(udonlibc_test_failure *failure);
 int udonlibc_stdio_debuglog_tests(udonlibc_test_failure *failure);
 
@@ -40,6 +41,7 @@ static const struct {
     {"malloc", udonlibc_malloc_tests},
     {"printf", udonlibc_printf_tests},
     {"printf_int", udonlibc_printf_int_tests},
+    {"print", udonlibc_print_tests},
 #endif
 };
 
