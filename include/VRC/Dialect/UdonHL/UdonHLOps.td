@@ -254,6 +254,34 @@ def UdonHL_VaStackSetOp : Op<UdonHL_Dialect, "va_stack_set",
   let arguments = (ins I32:$value, I32:$index);
   let assemblyFormat = "$value `,` `[` $index `]` attr-dict `:` type($value)";
 }
+def UdonHL_FloatToDoubleBitsOp : Op<UdonHL_Dialect, "float_to_double_bits",
+    [Pure]> {
+  let summary = "The i64 bits of a float widened to double";
+  let description = [{
+    `fpext` to f64 then a bitcast to i64, as one operation: the Host has no
+    double storage, so a double travels as its bits (a double variadic
+    argument, say). Its Udon lowering is `System.Convert.ToDouble(Single)`
+    then `System.BitConverter.DoubleToInt64Bits`, and the `SystemDouble` in
+    between is a transient of the lowering. Every float widens exactly.
+  }];
+  let arguments = (ins F32:$value);
+  let results = (outs I64:$result);
+  let assemblyFormat = "$value attr-dict";
+}
+def UdonHL_DoubleBitsToFloatOp : Op<UdonHL_Dialect, "double_bits_to_float",
+    [Pure]> {
+  let summary = "The float nearest to the double with the given i64 bits";
+  let description = [{
+    A bitcast of i64 bits to f64 then `fptrunc` to f32, as one operation:
+    `System.BitConverter.Int64BitsToDouble` then
+    `System.Convert.ToSingle(Double)`, which rounds to nearest, ties to
+    even, like `fptrunc`. The `SystemDouble` in between is a transient of
+    the lowering.
+  }];
+  let arguments = (ins I64:$bits);
+  let results = (outs F32:$result);
+  let assemblyFormat = "$bits attr-dict";
+}
 def UdonHL_SpillStoreOp : Op<UdonHL_Dialect, "spill_store"> {
   let summary = "Store an SSA value in a statically allocated typed spill bank";
   let arguments = (ins AnyType:$value, StrAttr:$storage_key, I32Attr:$index);

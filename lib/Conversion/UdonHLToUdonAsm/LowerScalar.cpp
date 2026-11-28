@@ -4107,6 +4107,29 @@ private:
                      "SystemInt32Array.__Get__SystemInt32__SystemInt32");
           continue;
         }
+        // The Host has no double storage: a double exists only as the
+        // SystemDouble transient between the two externs of a conversion.
+        if (isa<host::FloatToDoubleBitsOp, host::DoubleBitsToFloatOp>(
+                operation)) {
+          bool widen = isa<host::FloatToDoubleBitsOp>(operation);
+          Location location = operation.getLoc();
+          addSlot(doubleTransientSlot, "SystemDouble", "null", false);
+          emitPush(location, valueSlots.lookup(operation.getOperand(0)));
+          emitPush(location, doubleTransientSlot);
+          emitExtern(location, widen
+                                   ? "SystemConvert.__ToDouble__SystemSingle__"
+                                     "SystemDouble"
+                                   : "SystemBitConverter.__Int64BitsToDouble__"
+                                     "SystemInt64__SystemDouble");
+          emitPush(location, doubleTransientSlot);
+          emitPush(location, valueSlots.lookup(operation.getResult(0)));
+          emitExtern(location, widen
+                                   ? "SystemBitConverter.__DoubleToInt64Bits__"
+                                     "SystemDouble__SystemInt64"
+                                   : "SystemConvert.__ToSingle__SystemDouble__"
+                                     "SystemSingle");
+          continue;
+        }
         if (auto get = dyn_cast<host::VaStackGetOp>(operation)) {
           emitPush(get.getLoc(), vaStackSlot);
           emitPush(get.getLoc(), valueSlots.lookup(get.getIndex()));
@@ -7290,6 +7313,7 @@ private:
   static constexpr StringLiteral rawHeapLengthSlot = "__vrc_raw_heap_length";
   static constexpr StringLiteral vaStackSlot = "__vrc_va_stack";
   static constexpr StringLiteral vaStackLengthSlot = "__vrc_va_stack_length";
+  static constexpr StringLiteral doubleTransientSlot = "__vrc_double_transient";
   static constexpr StringLiteral asyncResumeStateSlot =
       "__udoncl_async_resume_state";
   static constexpr StringLiteral asyncCompletionStatusSlot =
