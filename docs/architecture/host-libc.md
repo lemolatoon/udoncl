@@ -938,6 +938,57 @@ va stack.
   instead of 18600 and 9400, and the ten calls execute 25800 instructions
   instead of 47200 and 45500.
 
+## Function pointers (stage 3)
+
+Status: design agreed 2026-11-28; implementation in progress.
+
+- Function pointers are a general Host compiler feature, for user code as
+  well as the library: taking `&f`, storing it in variables, structures,
+  arrays and global initializers (constant tables), passing and returning
+  it, calling through it, null checks and equality comparisons.
+- A function pointer is a dense integer id. 0 is `NULL`, and every function
+  whose address the whole linked program takes gets a unique id from 1 to
+  N, so `==` and casts between function pointer types keep working. The
+  ids are assigned on the LLVM dialect after `LinkHostLibraries` (the whole
+  program is visible) and before the raise passes: a function address
+  becomes `inttoptr` of its constant id, which a global initializer holds
+  as plain data, so the raw heap image needs no new relocation kind.
+- An indirect call becomes a direct call of a dispatcher function of its
+  signature: a `switch` on the id with one direct call of each candidate.
+  The dispatcher holds only direct calls, so the whole-program inliner,
+  SCCP and constant folding (a constant id folds the switch, which
+  devirtualizes the call), the bank and recursion checks, the may-suspend
+  propagation and the static Device resource discovery keep working
+  unchanged. `__udoncl_async_resume_dispatch` (`AsyncHost.cpp`) is the
+  precedent. Calling an id that is not a candidate, including 0, is
+  undefined behavior: the switch default is `llvm.unreachable`, which
+  `vrc-fold-unreachable-branches` folds into the last case.
+- Candidates: a candidate has exactly the signature of the call (opaque
+  pointers make the classes coarse: `i32(ptr, ptr)` for every comparator).
+  A whole-program value-flow analysis narrows each call site to the
+  address-taken functions that can reach its callee: through constants,
+  selects and block arguments, the arguments and results of direct and
+  indirect calls, and pointer loads and stores, distinguishing the memory
+  they go through by the global (or alloca) and offset and by the
+  structure field. It falls back to every address-taken function of the
+  signature when the callee has an origin the analysis does not follow. A
+  call left with one candidate is a direct call; one left with none (a
+  callee that is only ever null) is undefined behavior and is removed.
+  Recursion that remains through an indirect call is rejected with a
+  diagnostic that names the functions of the cycle.
+- Optimizations: an indirect call of a known constant callee becomes a
+  direct call, and a `UDONCL_NOINLINE` function called with a constant
+  function pointer argument is cloned for that constant (function
+  specialization), so that its indirect calls become direct: `qsort(a, n,
+  size, compare)` then compares without a dispatch. Only `UDONCL_NOINLINE`
+  callees are specialized; every other function is inlined into its callers,
+  where SCCP folds the dispatch.
+- Rejected with a diagnostic at first: taking the address of a may-suspend
+  function, a function pointer parameter or result of a `UDONCL_EXPORT`
+  (the U# boundary has no function values), and an indirect call of a
+  variadic function.
+- No recursion support is added.
+
 ## Stages
 
 1. Without varargs or indirect calls: `string.h`, `ctype.h`, `stdlib.h` number
@@ -952,8 +1003,8 @@ va stack.
    `UdonLibC::heap`). Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler (`vrc-lower-host-variadics`), then the `printf`
    family and the expansion of its constant formats (see above).
-3. Indirect calls lowered to a switch over function ids, then `qsort`,
-   `bsearch` and Picolibc `FILE` streams.
+3. Indirect calls lowered to a switch over function ids (see "Function
+   pointers" above), then `qsort`, `bsearch` and Picolibc `FILE` streams.
 
 `double` is not supported: Host has no f64 storage, so only `float` math
 functions are declared.
