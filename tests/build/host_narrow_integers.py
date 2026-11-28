@@ -3,26 +3,18 @@
 The Udon heap holds an i8 or i16 value in a SystemInt32 whose low bits are
 the value, and an i8/i16 add, sub or mul does not wrap. This test compiles
 narrow C arithmetic whose result is extended to int, then evaluates the
-exported Udon assembly for several arguments with a small interpreter of the
-instructions and SystemInt32 externs it uses, and compares the results with
-the C semantics. The shifts and divisions of i8 and i16 values see the
+exported Udon assembly for several arguments with the interpreter of
+udon_uasm.py, and compares the results with the C semantics. The shifts and divisions of i8 and i16 values see the
 SystemInt32, so they must extend their operands first.
 """
 
 import argparse
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
-# The Host flags of udoncl_add_host_library (UdonCLConfig.cmake).
-HOST_FLAGS = [
-    '-target', 'spir-unknown-unknown', '-x', 'c', '-std=c11', '-nostdlibinc',
-    '-Xclang', '-fdefault-calling-conv=cdecl', '-O1', '-fno-inline',
-    '-fno-discard-value-names', '-fomit-frame-pointer', '-ffp-contract=off',
-    '-emit-llvm', '-c',
-]
+from udon_uasm import HOST_FLAGS, Program, quotient, signed
 
 # The narrow helpers are not inlined by Clang (-fno-inline), so their
 # arithmetic stays i8/i16 and the exports zero- or sign-extend the result.
@@ -154,17 +146,6 @@ UDONCL_EXPORT int minimum_signed_half_word(int a, int b) {
 '''
 
 
-def signed(value, bits):
-    value &= (1 << bits) - 1
-    return value - (1 << bits) if value >> (bits - 1) else value
-
-
-def quotient(lhs, rhs):
-    """The C (and C#) quotient, rounded toward zero."""
-    magnitude = abs(lhs) // abs(rhs)
-    return magnitude if (lhs < 0) == (rhs < 0) else -magnitude
-
-
 # The C value of each export.
 EXPECTED = {
     'add_byte_word': lambda c: (c + 100) & 0xFF,
@@ -199,121 +180,6 @@ ARGUMENTS = [0, 1, 27, 100, 127, 128, 155, 156, 200, 255, 300, -1, -100,
 # byte, so each divides.
 SECOND_ARGUMENTS = [1, 2, 3, 7, 100, 127, 128, 200, 255, 259, 1000, -1, -3,
                     -100]
-
-# Instruction sizes in bytes; a jump to 0xFFFFFFFC returns.
-SIZES = {'NOP': 4, 'POP': 4, 'COPY': 4, 'PUSH': 8, 'JUMP_IF_FALSE': 8,
-         'JUMP': 8, 'EXTERN': 8, 'JUMP_INDIRECT': 8, 'ANNOTATION': 8}
-RETURN = 0xFFFFFFFC
-
-WORD_OPERATORS = {
-    'Addition': lambda a, b: a + b,
-    'Subtraction': lambda a, b: a - b,
-    'Multiplication': lambda a, b: a * b,
-    'LogicalAnd': lambda a, b: a & b,
-    'LogicalOr': lambda a, b: a | b,
-    'LogicalXor': lambda a, b: a ^ b,
-    'LeftShift': lambda a, b: a << (b & 31),
-    'RightShift': lambda a, b: a >> (b & 31),
-    'Division': quotient,
-}
-WORD_COMPARISONS = {
-    'LessThan': lambda a, b: a < b,
-    'LessThanOrEqual': lambda a, b: a <= b,
-    'GreaterThan': lambda a, b: a > b,
-    'GreaterThanOrEqual': lambda a, b: a >= b,
-    'Equality': lambda a, b: a == b,
-    'Inequality': lambda a, b: a != b,
-}
-
-
-def parse_value(kind, text):
-    if text == 'null':
-        return False if kind == 'SystemBoolean' else 0
-    if kind == 'SystemBoolean':
-        return text == 'true'
-    return int(text, 0)
-
-
-class Program:
-    """The data and code sections of Udon assembly."""
-
-    def __init__(self, text):
-        self.data = {}
-        self.code = []
-        self.labels = {}
-        section = None
-        address = 0
-        for line in text.splitlines():
-            line = line.strip()
-            if not line or line.startswith('#') or line.startswith('.export'):
-                continue
-            if line in ('.data_start', '.code_start'):
-                section = line
-                continue
-            if line in ('.data_end', '.code_end'):
-                section = None
-                continue
-            if section == '.data_start':
-                match = re.fullmatch(r'(\S+):\s*%(\S+),\s*(.+)', line)
-                assert match, line
-                self.data[match[1]] = parse_value(match[2], match[3].strip())
-            elif section == '.code_start':
-                if line.endswith(':'):
-                    self.labels[line[:-1]] = address
-                    continue
-                opcode, _, operand = line.partition(',')
-                opcode = opcode.strip()
-                self.code.append((address, opcode, operand.strip()))
-                address += SIZES[opcode]
-        self.at = {address: index for index, (address, _, _) in
-                   enumerate(self.code)}
-
-    def run(self, event, heap):
-        index = self.at[self.labels[event]]
-        stack = []
-        for _ in range(10000):
-            _, opcode, operand = self.code[index]
-            index += 1
-            if opcode == 'PUSH':
-                stack.append(operand)
-            elif opcode == 'POP':
-                stack.pop()
-            elif opcode == 'NOP':
-                pass
-            elif opcode == 'COPY':
-                target = stack.pop()
-                heap[target] = heap[stack.pop()]
-            elif opcode == 'JUMP':
-                target = int(operand, 0)
-                if target == RETURN:
-                    return
-                index = self.at[target]
-            elif opcode == 'JUMP_IF_FALSE':
-                if not heap[stack.pop()]:
-                    index = self.at[int(operand, 0)]
-            elif opcode == 'EXTERN':
-                self.extern(operand.strip('"'), stack, heap)
-            else:
-                raise AssertionError(f'unsupported instruction {opcode}')
-        raise AssertionError(f'{event} did not return')
-
-    @staticmethod
-    def extern(signature, stack, heap):
-        match = re.fullmatch(
-            r'SystemInt32\.__op_(\w+?)__SystemInt32_SystemInt32__(\w+)',
-            signature)
-        assert match, f'unsupported extern {signature}'
-        result = stack.pop()
-        rhs = heap[stack.pop()]
-        lhs = heap[stack.pop()]
-        name = match[1]
-        if name in WORD_OPERATORS:
-            heap[result] = signed(WORD_OPERATORS[name](lhs, rhs), 32)
-        elif name in WORD_COMPARISONS:
-            heap[result] = WORD_COMPARISONS[name](lhs, rhs)
-        else:
-            raise AssertionError(f'unsupported extern {signature}')
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -359,7 +225,7 @@ def main():
             calls = [(argument, second) for argument in ARGUMENTS
                      for second in SECOND_ARGUMENTS]
         for arguments in calls:
-            heap = dict(program.data)
+            heap = program.initial_heap()
             for parameter, argument in zip(parameters, arguments):
                 heap[parameter['heap_slot']] = argument
             program.run(export['udon_event'], heap)

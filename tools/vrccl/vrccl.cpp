@@ -1845,6 +1845,8 @@ FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(StringRef filename,
     function->setAttr("udoncl.export", UnitAttr::get(&context));
   }
   PassManager cleanup(&context);
+  // Varargs are lowered on the whole linked program.
+  cleanup.addPass(::vrc::createLowerHostVariadicsPass());
   cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
   cleanup.addPass(createSROA());
   cleanup.addPass(createMem2Reg());
@@ -2854,6 +2856,8 @@ int main(int argc, char **argv) {
           failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;
       PassManager cleanup(&context);
+      // Varargs are lowered on the whole linked program.
+      cleanup.addPass(::vrc::createLowerHostVariadicsPass());
       cleanup.addPass(::vrc::createExpandScalarIntrinsicsPass());
       cleanup.addPass(createSROA());
       cleanup.addPass(createMem2Reg());

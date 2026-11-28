@@ -705,6 +705,10 @@ Status: design agreed 2026-11-28; implementation in progress.
   - `vrc-raise-llvm-raw-memory` rejects a variadic function, a variadic
     call or a `va_*` operation that reaches it, instead of dropping the
     `...`.
+  - `host-variadics` compiles variadic C (`int`, `long long` and pointer
+    arguments, a promoted `char`, a forwarded `va_list`, `va_copy`) with
+    udonclc and runs the exported Udon assembly with the interpreter of
+    `tests/build/udon_uasm.py`, which mimics the C# semantics of the externs.
 - Slots are 4-byte aligned: an `int` (or smaller) or a pointer takes 4
   bytes, a `long long` or `double` 8 bytes (two words, no 8-byte
   alignment). A structure argument is its `byval` pointer.

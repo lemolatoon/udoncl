@@ -1,0 +1,300 @@
+"""A small interpreter of the Udon assembly that Host C compiles to.
+
+The Host end-to-end tests compile C through the real pipeline and evaluate
+the exported events of host.uasm with this interpreter. It runs the Udon
+instructions and the externs the Host lowering emits for integer, raw heap
+and float bit operations with the semantics of their C# implementations:
+SystemInt32 and SystemInt64 arithmetic wraps, division truncates toward
+zero and throws for a zero divisor or the minimum divided by -1, shift
+counts are masked, System.Convert throws out of range and rounds a double
+to the nearest float, and System.Single arithmetic rounds each result.
+"""
+
+import math
+import re
+import struct
+
+# The Host flags of udoncl_add_host_library (UdonCLConfig.cmake).
+HOST_FLAGS = [
+    '-target', 'spir-unknown-unknown', '-x', 'c', '-std=c11', '-nostdlibinc',
+    '-Xclang', '-fdefault-calling-conv=cdecl', '-O1', '-fno-inline',
+    '-fno-discard-value-names', '-fomit-frame-pointer', '-ffp-contract=off',
+    '-emit-llvm', '-c',
+]
+
+
+def signed(value, bits):
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def quotient(lhs, rhs):
+    """The C (and C#) quotient, rounded toward zero."""
+    magnitude = abs(lhs) // abs(rhs)
+    return magnitude if (lhs < 0) == (rhs < 0) else -magnitude
+
+
+# Instruction sizes in bytes; a jump to 0xFFFFFFFC returns.
+SIZES = {'NOP': 4, 'POP': 4, 'COPY': 4, 'PUSH': 8, 'JUMP_IF_FALSE': 8,
+         'JUMP': 8, 'EXTERN': 8, 'JUMP_INDIRECT': 8, 'ANNOTATION': 8}
+RETURN = 0xFFFFFFFC
+
+
+def parse_value(kind, text):
+    if text == 'null':
+        if kind == 'SystemBoolean':
+            return False
+        if kind in ('SystemSingle', 'SystemDouble'):
+            return 0.0
+        return 0 if kind.startswith('SystemInt') else None
+    if kind == 'SystemBoolean':
+        return text == 'true'
+    if kind in ('SystemSingle', 'SystemDouble'):
+        return float(text)
+    return int(text, 0)
+
+
+def single(value):
+    """`value` rounded to the nearest System.Single, ties to even."""
+    try:
+        return struct.unpack('<f', struct.pack('<f', value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+
+def checked(value, bits):
+    """System.Convert of an integer, which throws out of range."""
+    if not -(1 << (bits - 1)) <= value < 1 << (bits - 1):
+        raise OverflowError(f'{value} does not fit Int{bits}')
+    return value
+
+
+def divide(bits):
+    def apply(lhs, rhs):
+        if rhs == 0 or (lhs == -(1 << (bits - 1)) and rhs == -1):
+            raise ArithmeticError(f'{lhs} / {rhs} throws in C#')
+        return quotient(lhs, rhs)
+    return apply
+
+
+def remainder(bits):
+    def apply(lhs, rhs):
+        if rhs == 0 or (lhs == -(1 << (bits - 1)) and rhs == -1):
+            raise ArithmeticError(f'{lhs} % {rhs} throws in C#')
+        return lhs - quotient(lhs, rhs) * rhs
+    return apply
+
+
+def integer_operators(bits):
+    mask = bits - 1
+    return {
+        'op_Addition': lambda a, b: signed(a + b, bits),
+        'op_Subtraction': lambda a, b: signed(a - b, bits),
+        'op_Multiplication': lambda a, b: signed(a * b, bits),
+        'op_Division': divide(bits),
+        'op_Remainder': remainder(bits),
+        'op_LogicalAnd': lambda a, b: a & b,
+        'op_LogicalOr': lambda a, b: a | b,
+        'op_LogicalXor': lambda a, b: a ^ b,
+        'op_LeftShift': lambda a, b: signed(a << (b & mask), bits),
+        'op_RightShift': lambda a, b: a >> (b & mask),
+        'op_UnaryMinus': lambda a: signed(-a, bits),
+        'op_UnaryNegation': lambda a: signed(~a, bits),
+        'op_LessThan': lambda a, b: a < b,
+        'op_LessThanOrEqual': lambda a, b: a <= b,
+        'op_GreaterThan': lambda a, b: a > b,
+        'op_GreaterThanOrEqual': lambda a, b: a >= b,
+        'op_Equality': lambda a, b: a == b,
+        'op_Inequality': lambda a, b: a != b,
+    }
+
+
+def float_divide(lhs, rhs):
+    if rhs == 0:
+        if lhs == 0 or math.isnan(lhs):
+            return math.nan
+        return math.copysign(math.inf, lhs) * math.copysign(1.0, rhs)
+    return lhs / rhs
+
+
+def float_operators(rounding):
+    """IEEE arithmetic of a double, rounded to the operand type: exact for
+    System.Single, whose results a double holds before rounding."""
+    return {
+        'op_Addition': lambda a, b: rounding(a + b),
+        'op_Subtraction': lambda a, b: rounding(a - b),
+        'op_Multiplication': lambda a, b: rounding(a * b),
+        'op_Division': lambda a, b: rounding(float_divide(a, b)),
+        'op_UnaryMinus': lambda a: -a,
+        'op_LessThan': lambda a, b: a < b,
+        'op_LessThanOrEqual': lambda a, b: a <= b,
+        'op_GreaterThan': lambda a, b: a > b,
+        'op_GreaterThanOrEqual': lambda a, b: a >= b,
+        'op_Equality': lambda a, b: a == b,
+        'op_Inequality': lambda a, b: a != b,
+    }
+
+
+def bits_to_single(bits):
+    return struct.unpack('<f', struct.pack('<i', bits))[0]
+
+
+def single_to_bits(value):
+    return struct.unpack('<i', struct.pack('<f', value))[0]
+
+
+def bits_to_double(bits):
+    return struct.unpack('<d', struct.pack('<q', bits))[0]
+
+
+def double_to_bits(value):
+    return struct.unpack('<q', struct.pack('<d', value))[0]
+
+
+def array_get(array, index):
+    if not 0 <= index < len(array):
+        raise IndexError(f'array index {index} of {len(array)}')
+    return array[index]
+
+
+def array_set(array, index, value):
+    if not 0 <= index < len(array):
+        raise IndexError(f'array index {index} of {len(array)}')
+    array[index] = value
+
+
+# The static externs by type and method name; each takes the argument values
+# and returns the result.
+STATIC_EXTERNS = {
+    'SystemInt32': integer_operators(32),
+    'SystemInt64': integer_operators(64),
+    'SystemSingle': float_operators(single),
+    'SystemDouble': float_operators(float),
+    'SystemBoolean': {
+        'op_LogicalAnd': lambda a, b: a and b,
+        'op_LogicalOr': lambda a, b: a or b,
+        'op_LogicalXor': lambda a, b: a != b,
+        'op_UnaryNegation': lambda a: not a,
+        'op_Equality': lambda a, b: a == b,
+        'op_Inequality': lambda a, b: a != b,
+    },
+    'SystemBitConverter': {
+        'Int32BitsToSingle': bits_to_single,
+        'SingleToInt32Bits': single_to_bits,
+        'Int64BitsToDouble': bits_to_double,
+        'DoubleToInt64Bits': double_to_bits,
+    },
+}
+# System.Convert overloads by argument and result type.
+CONVERSIONS = {
+    ('SystemInt64', 'SystemInt32'): lambda a: checked(a, 32),
+    ('SystemInt32', 'SystemInt64'): lambda a: a,
+    ('SystemSingle', 'SystemDouble'): float,
+    ('SystemDouble', 'SystemSingle'): single,
+}
+# Instance externs; the instance is their first argument.
+INSTANCE_EXTERNS = {
+    ('SystemInt32Array', 'Get'): array_get,
+    ('SystemInt32Array', 'Set'): array_set,
+    ('SystemInt32Array', 'get_Length'): len,
+}
+
+
+class Program:
+    """The data and code sections of Udon assembly."""
+
+    def __init__(self, text, raw_heap_slot=None, raw_heap=b''):
+        """`raw_heap` initializes the SystemInt32Array `raw_heap_slot` (the
+        manifest's raw heap initializer, raw-heap.bytes)."""
+        self.raw_heap_slot = raw_heap_slot
+        self.raw_heap = list(struct.unpack(f'<{len(raw_heap) // 4}i',
+                                           raw_heap))
+        self.data = {}
+        self.code = []
+        self.labels = {}
+        section = None
+        address = 0
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith('#') or line.startswith('.export'):
+                continue
+            if line in ('.data_start', '.code_start'):
+                section = line
+                continue
+            if line in ('.data_end', '.code_end'):
+                section = None
+                continue
+            if section == '.data_start':
+                match = re.fullmatch(r'(\S+):\s*%(\S+),\s*(.+)', line)
+                assert match, line
+                self.data[match[1]] = parse_value(match[2], match[3].strip())
+            elif section == '.code_start':
+                if line.endswith(':'):
+                    self.labels[line[:-1]] = address
+                    continue
+                opcode, _, operand = line.partition(',')
+                opcode = opcode.strip()
+                self.code.append((address, opcode, operand.strip()))
+                address += SIZES[opcode]
+        self.at = {address: index for index, (address, _, _) in
+                   enumerate(self.code)}
+
+    def initial_heap(self):
+        """The heap variables with their initial values and a fresh raw
+        heap."""
+        heap = dict(self.data)
+        if self.raw_heap_slot:
+            heap[self.raw_heap_slot] = list(self.raw_heap)
+        return heap
+
+    def run(self, event, heap, limit=100000):
+        index = self.at[self.labels[event]]
+        stack = []
+        for _ in range(limit):
+            _, opcode, operand = self.code[index]
+            index += 1
+            if opcode == 'PUSH':
+                stack.append(operand)
+            elif opcode == 'POP':
+                stack.pop()
+            elif opcode == 'NOP':
+                pass
+            elif opcode == 'COPY':
+                target = stack.pop()
+                heap[target] = heap[stack.pop()]
+            elif opcode == 'JUMP':
+                target = int(operand, 0)
+                if target == RETURN:
+                    return
+                index = self.at[target]
+            elif opcode == 'JUMP_IF_FALSE':
+                if not heap[stack.pop()]:
+                    index = self.at[int(operand, 0)]
+            elif opcode == 'EXTERN':
+                self.extern(operand.strip('"'), stack, heap)
+            else:
+                raise AssertionError(f'unsupported instruction {opcode}')
+        raise AssertionError(f'{event} did not return')
+
+    @staticmethod
+    def extern(signature, stack, heap):
+        """Pops the argument variables (and the result variable, pushed
+        last) of an extern and stores its result."""
+        owner, _, rest = signature.partition('.')
+        parts = rest[2:].split('__')
+        assert rest.startswith('__') and len(parts) in (2, 3), signature
+        method, result_type = parts[0], parts[-1]
+        argument_types = parts[1].split('_') if len(parts) == 3 else []
+        function = INSTANCE_EXTERNS.get((owner, method))
+        instance = function is not None
+        if not instance and owner == 'SystemConvert':
+            function = CONVERSIONS.get((*argument_types, result_type))
+        elif not instance:
+            function = STATIC_EXTERNS.get(owner, {}).get(method)
+        assert function, f'unsupported extern {signature}'
+        result = stack.pop() if result_type != 'SystemVoid' else None
+        count = len(argument_types) + instance
+        names = [stack.pop() for _ in range(count)][::-1]
+        value = function(*(heap[name] for name in names))
+        if result is not None:
+            heap[result] = value
