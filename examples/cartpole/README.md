@@ -46,3 +46,40 @@ compiles the trained policy as an ONNX Host library, runs it natively, and
 compares its logits and actions with the ONNX Runtime reference cases of the
 report, including an equal-logit input that exercises the action tie break.
 The `cartpole-policy` and `cartpole-native` CTests run both steps.
+
+## Unity setup
+
+1. Import the artifact into the Unity project and choose **Add after
+   Compile** to place the `UdonclCartpoleBinding` prefab in the scene. Copy
+   the files from this example's `unity` directory into `Assets`, preserving
+   their `.meta` files. UdonSharp adds a behaviour only through the program
+   asset of its script, so keep `CartPoleExhibit.asset` next to
+   `CartPoleExhibit.cs`.
+2. Create `CartPoleRig` and attach `CartPoleExhibit`. Assign the
+   `UdonclCartpoleBinding` scene instance to **Binding** and the rig's
+   Transform to **Rail Origin**. **Status Label** optionally takes a
+   TextMeshPro text that shows the exhibit's phase.
+3. Add `CartRoot` at local position `(0, 0.75, 0)` and put `PolePivot` under it at
+   local position `(0, 0.08, 0)`. Assign them to their respective controller
+   fields. Keep both Transform scales at 1. Add a cart mesh under `CartRoot`
+   and a pole mesh under `PolePivot`. For a 0.70 m pole built from a cube,
+   use local position `(0, 0.35, 0)` and scale `(0.045, 0.70, 0.045)`.
+4. Wire the Start, Stop, Left, and Right UI buttons using each Button's
+   `On Click ()` event. Target the backing UdonBehaviour for `CartPoleExhibit`,
+   select `UdonBehaviour.SendCustomEvent`, and enter `StartExhibit`,
+   `StopExhibit`, `PushLeft`, or `PushRight` respectively. The rig begins stopped.
+
+## Network authority
+
+A single world object owns the simulation and policy inference. Player pushes
+are applied on that owner. Other clients render interpolated snapshots of the
+cart position, pole angle, and trial state. The owner bounds and combines the
+pushes received before each physics step. Any nearby player can start or push
+the exhibit, and its owner can stop it. A failed trial restarts after a short
+pause. When ownership changes, the new owner starts a fresh trial. Players
+who join an active exhibit receive the current synchronized snapshot.
+
+Unity inference latency must be measured in the actual PC client. The native
+policy evaluation and Unity import check cover separate parts of the pipeline.
+Enable `Log Policy Diagnostics` in the controller to report the age of completed
+inferences in 20 ms physics ticks.

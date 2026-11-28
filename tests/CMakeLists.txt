@@ -1007,8 +1007,8 @@ add_test(NAME cartpole-policy
 )
 set_tests_properties(cartpole-policy PROPERTIES TIMEOUT 300
   FIXTURES_SETUP cartpole-policy)
-# The CartPole example built as a user CMake project on that policy, and the
-# members of its generated binding.
+# The CartPole example built as a user CMake project on that policy, the
+# members of its generated binding, and the U# exhibit's calls into it.
 add_test(NAME cartpole-example-unity-library
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/cartpole_example.py"
