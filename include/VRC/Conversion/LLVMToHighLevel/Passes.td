@@ -114,6 +114,36 @@ def LowerHostVariadicsPass
   }];
   let dependentDialects = ["vrc::udonhl::UdonHLDialect"];
 }
+def LowerHostFunctionPointersPass
+    : Pass<"vrc-lower-host-function-pointers", "mlir::ModuleOp"> {
+  let summary = "Lower Host C function pointers to function ids and dispatchers";
+  let description = [{
+    A Host C function pointer is a dense integer id: 0 is NULL, and every
+    function whose address the whole linked program takes (an
+    `llvm.mlir.addressof` of an `llvm.func` used other than as the callee
+    of a call) gets a unique id from 1, in module order, recorded as its
+    `vrc.function_id`. The pass runs on the LLVM dialect of the whole
+    linked Host program (after LinkHostLibraries, before the va stack
+    lowering and the raise passes): every remaining function address
+    becomes `llvm.inttoptr` of its constant id, also in global
+    initializers, which then hold the id as plain data.
+
+    An indirect call becomes a direct call of a dispatcher of its signature
+    and candidates (`vrc.indirect_call_dispatch`), whose first argument is
+    the id (`llvm.ptrtoint` of the callee): a switch with a direct call of
+    each candidate. Calling an id that is not a candidate, including 0, is
+    undefined behavior, so the default of the switch is `llvm.unreachable`
+    (vrc-fold-unreachable-branches folds it into the last case). The
+    candidates are the address-taken functions of exactly the call's
+    signature. A call with one candidate, or whose callee is the address of
+    a function, is a direct call; a call without a candidate (through a
+    pointer that is only ever null) is undefined behavior and is removed,
+    a result being zero.
+
+    An indirect call of a variadic function, and a call of a function
+    through its own address with another signature, are errors.
+  }];
+}
 def RewriteIntrinsicsToLibcallsPass
     : Pass<"vrc-rewrite-intrinsics-to-libcalls", "mlir::ModuleOp"> {
   let summary = "Rewrite LLVM intrinsics without a native Udon lowering to C library calls";
