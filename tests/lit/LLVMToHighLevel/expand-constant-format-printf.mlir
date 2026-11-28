@@ -299,3 +299,22 @@ llvm.func @taken(%buf: !llvm.ptr, %n: i32, %x: i32) -> i32 {
   %r = llvm.call @snprintf(%buf, %n, %format, %x) vararg(!llvm.func<i32 (ptr, i32, ptr, ...)>) : (!llvm.ptr, i32, !llvm.ptr, i32) -> i32
   llvm.return %r : i32
 }
+
+// -----
+
+// Clang emits the empty format as an all-zero array, which is imported as
+// dense i8 elements: it produces nothing, and the format is erased.
+
+// CHECK-NOT: @".str"
+// CHECK-LABEL: llvm.func @empty(
+// CHECK-SAME: %[[BUF:[^:]+]]: !llvm.ptr, %[[N:[^:]+]]: i32)
+// CHECK-NEXT: %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT: %[[END:.+]] = llvm.call @__udonlibc_string_print_end(%[[BUF]], %[[N]], %[[ZERO]])
+// CHECK-NEXT: llvm.return %[[END]] : i32
+llvm.mlir.global private unnamed_addr constant @".str"(dense<0> : tensor<1xi8>) {addr_space = 0 : i32, alignment = 1 : i64} : !llvm.array<1 x i8>
+llvm.func @snprintf(!llvm.ptr, i32, !llvm.ptr, ...) -> i32
+llvm.func @empty(%buf: !llvm.ptr, %n: i32) -> i32 {
+  %format = llvm.mlir.addressof @".str" : !llvm.ptr
+  %r = llvm.call @snprintf(%buf, %n, %format) vararg(!llvm.func<i32 (ptr, i32, ptr, ...)>) : (!llvm.ptr, i32, !llvm.ptr) -> i32
+  llvm.return %r : i32
+}

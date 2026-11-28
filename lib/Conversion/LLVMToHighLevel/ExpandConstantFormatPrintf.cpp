@@ -223,9 +223,24 @@ std::optional<SmallVector<Piece>> parseFormat(StringRef format) {
   return pieces;
 }
 
+/// The bytes of a constant global of i8s: a string, or the dense i8
+/// elements that an all-zero array (the empty string) is imported as.
+std::optional<std::string> globalBytes(LLVM::GlobalOp global) {
+  Attribute value = global.getValueOrNull();
+  if (auto string = dyn_cast_or_null<StringAttr>(value))
+    return string.getValue().str();
+  auto elements = dyn_cast_or_null<DenseIntElementsAttr>(value);
+  if (!elements || !elements.getElementType().isInteger(8))
+    return std::nullopt;
+  std::string bytes;
+  for (const APInt &element : elements)
+    bytes += static_cast<char>(element.getZExtValue());
+  return bytes;
+}
+
 /// The NUL-terminated bytes `value` points to when it is the address of a
 /// constant string global, or at a constant offset into one.
-std::optional<StringRef> constantString(Value value, ModuleOp module) {
+std::optional<std::string> constantString(Value value, ModuleOp module) {
   int64_t offset = 0;
   Operation *definition = value.getDefiningOp();
   if (auto gep = dyn_cast_or_null<LLVM::GEPOp>(definition)) {
@@ -254,15 +269,13 @@ std::optional<StringRef> constantString(Value value, ModuleOp module) {
       module.lookupSymbol<LLVM::GlobalOp>(address.getGlobalNameAttr());
   if (!global || !global.getConstant())
     return std::nullopt;
-  auto string = dyn_cast_or_null<StringAttr>(global.getValueOrNull());
-  if (!string || offset < 0 ||
-      offset >= static_cast<int64_t>(string.getValue().size()))
+  std::optional<std::string> bytes = globalBytes(global);
+  if (!bytes || offset < 0 || offset >= static_cast<int64_t>(bytes->size()))
     return std::nullopt;
-  StringRef bytes = string.getValue().substr(offset);
-  size_t end = bytes.find('\0');
-  if (end == StringRef::npos)
+  size_t end = bytes->find('\0', offset);
+  if (end == std::string::npos)
     return std::nullopt;
-  return bytes.take_front(end);
+  return bytes->substr(offset, end - offset);
 }
 
 /// The fd of `stream` when it is the result of __udonlibc_stream(fd) with a
@@ -478,7 +491,7 @@ private:
       return false;
     unsigned formatIndex = fixed - 1;
     format = call.getOperand(formatIndex);
-    std::optional<StringRef> bytes = constantString(format, module);
+    std::optional<std::string> bytes = constantString(format, module);
     if (!bytes)
       return false;
     std::optional<SmallVector<Piece>> pieces = parseFormat(*bytes);
