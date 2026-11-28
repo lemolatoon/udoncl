@@ -1463,6 +1463,21 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
   set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
+  # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
+  # library and run natively against the ONNX Runtime logits and actions of
+  # its training report, an exact logit tie included.
+  add_test(NAME cartpole-native
+    COMMAND Python3::Interpreter
+      "${PROJECT_SOURCE_DIR}/examples/cartpole/check_native.py"
+      --model "${PROJECT_BINARY_DIR}/tests/cartpole-policy/cartpole.onnx"
+      --report "${PROJECT_BINARY_DIR}/tests/cartpole-policy/report.json"
+      --compiler $<TARGET_FILE:vrccl>
+      --optimizer $<TARGET_FILE:vrc-opt>
+      --frontend $<TARGET_FILE:udoncl-onnx-frontend>
+      --runner $<TARGET_FILE:onnx-host-trace>
+      --output "${PROJECT_BINARY_DIR}/tests/cartpole-native")
+  set_tests_properties(cartpole-native PROPERTIES TIMEOUT 600
+    FIXTURES_REQUIRED cartpole-policy)
   # The real LFM2.5-1.2B-JP q4 graph, compiled by udoncl_add_onnx_host_library
   # for a 32768-token conversation, decoding the ORT oracle reply one token
   # per run natively against ONNX Runtime.
