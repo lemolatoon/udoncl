@@ -4,9 +4,10 @@
 # --emit-host-link-library. udoncl_add_unity_library links only the helpers
 # a Host uses (archive semantics, --host-link-library), so the library is
 # built once here and installed instead of being compiled as Host sources of
-# every consumer. The sources use no UdonCL annotations, which a link library
-# must not have; the Udon array and string accessors of <udoncl/array.h> and
-# <udoncl/string.h> stay declarations that the Host lowers after linking.
+# every consumer. The sources use no UdonCL annotations; a link library may
+# use only UDONCL_NOINLINE. The Udon array and string accessors of
+# <udoncl/array.h> and <udoncl/string.h> stay declarations that the Host
+# lowers after linking.
 include("${CMAKE_CURRENT_SOURCE_DIR}/UdonHostUtilsSources.cmake")
 
 # The pinned SDK tools that also compile and link the Host C of consumers.

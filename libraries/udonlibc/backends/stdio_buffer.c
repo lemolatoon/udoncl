@@ -5,8 +5,8 @@
 //
 // This is Host C that joins the Host unit of the Unity library that links
 // it, not a link library: its exports must be part of the program, and a
-// link library must not use UdonCL annotations. The Host's compile
-// definitions therefore apply to it.
+// link library may use no UdonCL annotation other than UDONCL_NOINLINE. The
+// Host's compile definitions therefore apply to it.
 //
 // Each buffer holds UDONLIBC_STDIO_BUFFER_BYTES bytes (default 4096), which
 // must be a power of two: a position masked with the capacity minus one is
