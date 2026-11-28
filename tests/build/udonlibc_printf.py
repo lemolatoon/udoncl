@@ -24,9 +24,10 @@ import subprocess
 
 from udon_uasm import HOST_FLAGS, Program, signed
 
-# Each export formats into `out` with one call of the family, so the
-# program holds one copy of vfprintf per export (the Host inlines every
-# call). The format is picked from a table by the first argument.
+# Each export formats into `out` with one call of the family. The engine
+# (__udonlibc_string_vfprintf) is UDONCL_NOINLINE, so the program holds one
+# copy of it for all the calls. The format is picked from a table by the
+# first argument.
 
 # (format, int argument, expected)
 INT_CASES = [
@@ -258,6 +259,22 @@ UDONCL_EXPORT int out_word(int index) {
   int word;
   memcpy(&word, out + 4 * (index & 15), 4);
   return word;
+}
+'''
+
+
+# One call of snprintf: the size the program of many calls is compared
+# with.
+SINGLE = r'''
+#include <stdio.h>
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("udonlibc_printf_single");
+
+static char out[16];
+
+UDONCL_EXPORT int format_single(int x) {
+  return snprintf(out, sizeof out, "%d", x);
 }
 '''
 
@@ -567,7 +584,7 @@ def main():
     check_strings(runner, failures)
     check_bounds(runner, failures)
 
-    program, manifest, assembly = compile_program(
+    program, manifest, streams_assembly = compile_program(
         args, output, 'streams', STREAMS)
     check_streams(Runner(program, manifest), failures)
 
@@ -591,8 +608,20 @@ def main():
         if result != len(expected) or data != latin1(expected) + b'\0':
             failures.append(f'integer {form!r}: {result} {data!r}, '
                             f'expected {expected!r}')
-    print(f'host_uasm_lines strings={len(assembly.splitlines())} '
-          f'integer={len(integer_assembly.splitlines())}')
+    # The engines are UDONCL_NOINLINE: a program of many snprintf calls
+    # holds one copy of the engine, so it is not much larger than a program
+    # of one call (it was ten times larger when every call inlined its own).
+    _, _, single_assembly = compile_program(args, output, 'single', SINGLE)
+    lines = {name: len(text.splitlines()) for name, text in [
+        ('single', single_assembly), ('strings', assembly),
+        ('streams', streams_assembly), ('integer', integer_assembly)]}
+    print('host_uasm_lines ' + ' '.join(
+        f'{name}={count}' for name, count in lines.items()))
+    for name in ['strings', 'streams']:
+        if lines[name] > 2 * lines['single']:
+            failures.append(f'the {name} program has {lines[name]} lines, '
+                            f'more than twice the {lines["single"]} of one '
+                            'snprintf call: the engine was inlined')
     assert not failures, '\n'.join(failures)
     print('udonlibc_printf=passed')
 

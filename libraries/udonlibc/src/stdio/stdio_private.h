@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <udoncl/export.h>
 #include <udonlibc/stdio_hooks.h>
 
 #include "file_layout.h"
@@ -50,8 +51,9 @@ _Static_assert(__builtin_offsetof(struct __file, sink) >=
 size_t __udonlibc_write(FILE *stream, const void *bytes, size_t n);
 
 // Writes one byte (vfprintf's output). Returns the byte as an unsigned char,
-// or EOF with the error indicator set.
-int __udonlibc_put(char c, FILE *stream);
+// or EOF with the error indicator set. vfprintf puts from many places, and
+// each would inline both sinks and the stream hook, so it is UDONCL_NOINLINE.
+UDONCL_NOINLINE int __udonlibc_put(char c, FILE *stream);
 
 // __udonlibc_put of a string sink: stores the byte if there is space and
 // returns it as an unsigned char. It references no stdio hook.

@@ -11,12 +11,19 @@
 //   LinkHostLibraries does not link. Without the macro it is a function
 //   that calls vfprintf.
 //
+// - Each source declares the engine it defines with UDONLIBC_PRINTF_ENGINE
+//   before vfprintf.c, which makes it UDONCL_NOINLINE (<udoncl/export.h>):
+//   a Host keeps one Udon body of the engine for all its printf calls
+//   instead of inlining one at every call.
+//
 // These sources see Picolibc's struct __file, which is checked here against
 // the layout it shares with the UdonLibC FILE.
 #ifndef UDONLIBC_PICOLIBC_PRINTF_H
 #define UDONLIBC_PICOLIBC_PRINTF_H
 
 #include "local-stdio.h"
+
+#include <udoncl/export.h>
 
 #include "file_layout.h"
 
@@ -32,6 +39,11 @@ _Static_assert(__SRD == UDONLIBC_FILE_READ && __SWR == UDONLIBC_FILE_WRITE &&
 // The put functions of src/stdio/write.c.
 int __udonlibc_put(char c, FILE *stream);
 int __udonlibc_put_string(char c, FILE *stream);
+
+// Declares the engine `name` that the including source defines out of line
+// (UDONCL_NOINLINE), which its definition in vfprintf.c inherits.
+#define UDONLIBC_PRINTF_ENGINE(name)                                           \
+  UDONCL_NOINLINE int name(FILE *stream, const char *fmt, va_list ap)
 
 // The my_putc of vfprintf over the put function `put`: it counts the byte
 // and ends the conversion when the put fails.

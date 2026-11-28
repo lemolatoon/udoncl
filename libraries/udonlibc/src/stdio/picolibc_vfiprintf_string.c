@@ -10,4 +10,6 @@
 #define my_putc(c, stream)                                                     \
   UDONLIBC_PRINTF_PUTC(__udonlibc_put_string, c, stream)
 
+UDONLIBC_PRINTF_ENGINE(__udonlibc_string_i_vfprintf);
+
 #include "vfprintf.c"

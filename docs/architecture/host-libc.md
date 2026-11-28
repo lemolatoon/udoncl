@@ -121,7 +121,8 @@ lowered for Udon unless marked otherwise.
   --host-llvm <lib.bc> -o <lib.mlirbc>` produces it from the linked LLVM IR
   of the library: the calling-convention normalization, `importLLVM` and the
   libcall intrinsic rewrite the C Host gets, then MLIR bytecode (text for a
-  `.mlir` output). A link library must not use UdonCL annotations.
+  `.mlir` output). A link library must not use UdonCL annotations other
+  than `UDONCL_NOINLINE`, which its functions keep until they are linked.
   `udoncl_add_unity_library` adds the flag when a target links
   `UdonLibC::libc`: a Host library target names
   its link libraries (absolute `.mlir`/`.mlirbc` paths) in the target
@@ -404,7 +405,7 @@ lowered for Udon unless marked otherwise.
   - `UdonLibC::stdio_buffer` (`libraries/udonlibc/backends/stdio_buffer.c`)
     is the bundled buffer backend. It is Host C, not a link library: its
     exports must be part of the program and a link library must not use
-    UdonCL annotations. `UdonLibCConfig.cmake` defines it as a Host library
+    the UdonCL export annotations. `UdonLibCConfig.cmake` defines it as a Host library
     over the installed source (`share/udonlibc/backends`) that links
     `UdonLibC::libc`, so a Host links it like any CMake library and its
     source joins the Host unit, compiled with the Host's definitions:
@@ -814,11 +815,21 @@ constant-format fast path is pending.
     sink) and `picolibc_vfprintf_string.c` a second copy of the double
     variant, `__udonlibc_string_vfprintf`, whose output is
     `__udonlibc_put_string`: `snprintf` and `sprintf` use it, so a Host
-    that formats only into strings links no hook. The Host inlines every
-    call, so the second copy costs nothing a program would not pay anyway.
-    `picolibc_vfiprintf.c` (Picolibc's `vfiprintf.c`, `__i_vfprintf`) and
+    that formats only into strings links no hook. `picolibc_vfiprintf.c`
+    (Picolibc's `vfiprintf.c`, `__i_vfprintf`) and
     `picolibc_vfiprintf_string.c` (`__udonlibc_string_i_vfprintf`) are the
     integer variant.
+  - Each of the four engines is `UDONCL_NOINLINE`: its source declares it
+    with `UDONLIBC_PRINTF_ENGINE` (`picolibc_printf.h`) before including
+    `vfprintf.c`, whose definition inherits the annotation, so the vendored
+    file stays unmodified. A Host holds one Udon body of each engine it
+    links however many printf calls it makes; the calls (`snprintf` and the
+    other small wrappers are still inlined) pass the engine a `FILE`
+    address and a va stack index. `__udonlibc_put` (`write.c`), which the
+    stream engines call from every place they output a byte, is
+    `UDONCL_NOINLINE` too, so the stream sink and the hook are not inlined
+    at each of them; the string engines put through the small
+    `__udonlibc_put_string`, which stays inlined.
   - `snprintf.c` builds a string `FILE` on the stack
     (`UDONLIBC_STRING_FILE`: `pos` is the buffer and `space` is `n - 1`, or
     0 when `n` is 0; `sprintf` passes `SIZE_MAX`) and stores the terminator
@@ -845,12 +856,14 @@ constant-format fast path is pending.
     `llvm.usub.sat`/`uadd.sat` (`n ? n - 1 : 0`) and
     `vrc-zero-poison-call-arguments` (the poison that IPSCCP passes for a
     parameter that is constant in every call).
-  - Size: one `snprintf(buffer, n, "%d", x)` in a Host is 13833 lines of
-    Udon assembly (2355 externs, 36 distinct) with the double variant and
-    5167 (862 externs) with `UdonLibC::printf_int`; formatting -123456
-    executes about 4000 instructions (870 externs) in either. Every call
-    site inlines its own copy of `vfprintf`, so the constant-format fast
-    path matters for code size.
+  - Size: one `snprintf(buffer, n, "%d", x)` in a Host is about 15200
+    lines of Udon assembly (2600 externs) with the double variant and 5900
+    (970 externs) with `UdonLibC::printf_int`; formatting -123456 executes
+    about 4250 instructions (920 externs) and 4100 (860 externs). Ten
+    calls with different formats are about 18600 and 9400 lines: each call
+    adds a few hundred lines to the one engine body. Before the engines
+    were `UDONCL_NOINLINE`, every call inlined its own copy (about 13800
+    and 5200 lines for one call, 136000 and 50000 for ten).
 
 ## Stages
 

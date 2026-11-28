@@ -33,6 +33,9 @@ endforeach()
 foreach(_include IN LISTS UDONLIBC_PICOLIBC_PRIVATE_INCLUDE_DIRECTORIES)
   list(APPEND _flags "-I${_picolibc}/${_include}")
 endforeach()
+# <udoncl/export.h>: the printf engines and __udonlibc_put are
+# UDONCL_NOINLINE.
+list(APPEND _flags "-I${PROJECT_SOURCE_DIR}/include")
 
 # Every vendored Picolibc header and the UdonLibC headers, and the Picolibc
 # sources that UdonLibC sources include (src/malloc, src/stdio).
@@ -45,7 +48,8 @@ endforeach()
 file(GLOB _printf_sources CONFIGURE_DEPENDS "${_picolibc}/libc/stdio/vf*.c"
      "${_picolibc}/libc/stdio/ultoa_invert.c"
      "${_picolibc}/libm/common/*.h")
-list(APPEND _headers ${_printf_sources})
+list(APPEND _headers ${_printf_sources}
+     "${PROJECT_SOURCE_DIR}/include/udoncl/export.h")
 
 # The Picolibc sources see Picolibc's headers before the UdonLibC
 # replacements (stdio.h, math.h), which serve consumers and the UdonLibC

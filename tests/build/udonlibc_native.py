@@ -72,6 +72,8 @@ def main():
         *(f'-D{definition}' for definition in args.definition),
         '-include', root / 'tests/runtime/udonlibc_rename.h',
         *(f'-I{root / include}' for include in args.include),
+        # <udoncl/export.h>, as in libraries/udonlibc/CMakeLists.txt.
+        f'-I{root / "include"}',
     ]
     objects = []
     for index, source in enumerate(args.source):
