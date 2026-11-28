@@ -363,7 +363,7 @@ def check_step_launches(particles, launches, first_step, steps, seed, gravity=GR
     before every REBUILD_INTERVAL-th step, then drift A -> B, the forces of
     B and the kick B -> A, each through the same fixed buffers."""
     position = 0
-    drifted = forces = neighbors = None
+    drifted = forces = neighbors = temperature = None
     for index in range(first_step, first_step + steps):
         if index and index % REBUILD_INTERVAL == 0:
             names = [launch[0] for launch in launches[position:position + 3]]
@@ -377,18 +377,19 @@ def check_step_launches(particles, launches, first_step, steps, seed, gravity=GR
         drift, force, kick = launches[position:position + 3]
         position += 3
         assert [drift[0], force[0], kick[0]] == ["water_drift", "water_force", "water_kick"]
-        # Drift: state A and its forces -> state B.
+        # Drift: state A, its forces and the temperature grid -> state B.
         assert drift[2][0] == particles and drift[1] != particles, drift
         assert drift[3] == [f32_bits(DT), f32_bits(gravity)], drift
         drifted = drifted or drift[1]
         forces = forces or drift[2][1]
-        assert drift[1] == drifted and drift[2] == [particles, forces], drift
+        temperature = temperature or drift[2][2]
+        assert drift[1] == drifted and drift[2] == [particles, forces, temperature], drift
         # Forces of state B.
         assert force[2][0] == drifted and force[1] == forces, force
         assert neighbors in (None, force[2][1])
         neighbors = force[2][1]
         # Kick: state B -> state A, the public buffer.
-        assert kick[2][:2] == [drifted, forces] and kick[1] == particles, kick
+        assert kick[2] == [drifted, forces, temperature] and kick[1] == particles, kick
         assert kick[3] == [f32_bits(DT), f32_bits(gravity), f32_bits(friction), index, seed], kick
     assert position == len(launches), (position, len(launches))
     return drifted, forces, neighbors
@@ -607,7 +608,7 @@ def check_liquid_fraction(host, device):
     the running dynamics the measurement leaves the steps' list alone, so
     the steps stay bit for bit equal to the kernel-level dynamics without
     it."""
-    # The known state of water_md.py: a noisy ice block whose x < 28 A half
+    # The known state of water_md.py: a noisy ice block whose left half
     # is disordered.
     known = kernel_test.ice_state(16)
     rng = np.random.default_rng(17)
@@ -838,7 +839,7 @@ def check_ice_holds(host):
     at about 0.10 at 200 K."""
     cells = np.arange(ref.CELLS)
     ix, iy, iz = cells % ref.GRID, (cells // ref.GRID) % ref.GRID, cells // (ref.GRID * ref.GRID)
-    hot = (ix >= 1) & (ix <= 2) & (iz >= 1) & (iz <= 2) & (iy <= 1)
+    hot = (ix >= 2) & (ix <= 3) & (iz >= 1) & (iz <= 2) & (iy <= 1)
     far = (ix >= 5) | (iz >= 5)
     resting = ice_state(host, ICE_HOLD_STEPS)
     heated = ice_state(host, ICE_HOLD_STEPS, np.where(hot, 4500, DEFAULT_TEMPERATURE))
@@ -883,24 +884,21 @@ def condensed(order):
     return order[:, 1] >= 1
 
 
-def floor_area(state, order):
-    """The area (A^2) of the floor bins that hold a condensed molecule."""
+def floor_footprint(state, order):
+    """Occupied area (A^2) and robust X/Z widths (A) of the condensed floor layer."""
     floor = condensed(order) & (state[:, 1] < FLOOR_HEIGHT)
-    bins = np.clip((state[floor][:, [0, 2]] / FLOOR_BIN).astype(int), 0, int(ref.BOX[0] / FLOOR_BIN) - 1)
-    return np.unique(bins, axis=0).shape[0] * FLOOR_BIN**2
+    horizontal = state[floor][:, [0, 2]]
+    bins = np.floor((horizontal - 0.5 * ref.BOX[[0, 2]]) / FLOOR_BIN).astype(int)
+    widths = np.ptp(np.percentile(horizontal, [2, 98], axis=0), axis=0)
+    return np.unique(bins, axis=0).shape[0] * FLOOR_BIN**2, widths
 
 
 def check_liquid_slumps(host):
-    """At the Host's default gravity and friction, melted water slumps: the
-    whole block, pre-melted at 450 K and then held at 300 K, sinks and
-    spreads over the floor within 20 ps.
+    """Exercise the desktop preset: 5 ps at 450 K and then a 300 K hold.
 
-    At the defaults, gravity 1e-6 A/fs^2 and friction 0.003 /fs, the top of
-    the liquid (98th percentile of the height) drops 5.5 A over the 2000
-    steps after the pre-melt, its mean height 3.9 A, and its floor area
-    grows to 114 % of the ice block's. At gravity 1e-7 A/fs^2 and friction
-    0.01 /fs it keeps the shape of the block: the top drops 0.4 A, the mean
-    height 0.07 A, and the floor area shrinks to 82 %."""
+    The cold block is compact. The melted block loses height while its
+    condensed floor layer widens in X and Z.
+    """
     def sample():
         host.call("measure")
         return host.save("particles"), host.save("output", "water_order")
@@ -924,7 +922,10 @@ def check_liquid_slumps(host):
         return states(state()).astype(np.float64), order().reshape(-1, ref.ORDER_WORDS)
 
     ice, melted, blocks = load(ice), load(melted), [load(block) for block in blocks]
-    assert all(np.all(np.isfinite(state)) for state, _ in [ice, melted] + blocks)
+    for state, _ in [ice, melted] + blocks:
+        assert state.shape == (ref.PARTICLES, ref.STATE_WORDS)
+        assert np.all(np.isfinite(state))
+        assert np.all((state[:, :3] >= 0.0) & (state[:, :3] <= ref.BOX))
 
     def heights(state, order):
         y = state[condensed(order), 1]
@@ -932,19 +933,24 @@ def check_liquid_slumps(host):
 
     (top, mean), (final_top, final_mean) = heights(*melted), heights(*blocks[-1])
     top_drop, mean_drop = top - final_top, mean - final_mean
-    area = floor_area(*blocks[-1]) / floor_area(*ice)
+    ice_area, ice_width = floor_footprint(*ice)
+    early_area, early_width = floor_footprint(*blocks[0])
+    final_area, final_width = floor_footprint(*blocks[-1])
     # The mean temperature of the samples of the last 1000 steps.
     tail = blocks[-(1000 // SLUMP_BLOCK):]
     kelvin = np.mean([ref.kinetic_temperature(state) for state, _ in tail])
     vapor = max(int((~condensed(order)).sum()) for _, order in [melted] + blocks)
     print(
         f"liquid_slumps steps={SLUMP_PREMELT_STEPS}+{SLUMP_STEPS} top={top:.2f}->{final_top:.2f} "
-        f"top_drop={top_drop:.2f} mean_drop={mean_drop:.2f} floor_area={100 * area:.1f}% "
+        f"top_drop={top_drop:.2f} mean_drop={mean_drop:.2f} "
+        f"floor_area={ice_area:.0f}->{early_area:.0f}->{final_area:.0f} "
+        f"floor_xz={ice_width.round(2)}->{early_width.round(2)}->{final_width.round(2)} "
         f"kelvin={kelvin:.1f} vapor={vapor}"
     )
     # The liquid sinks and spreads ...
-    assert top_drop >= 3.5 and mean_drop >= 3.0, (top_drop, mean_drop)
-    assert area >= 1.0, area
+    assert top_drop >= 5.5 and mean_drop >= 5.0, (top_drop, mean_drop)
+    assert early_area >= 1.35 * ice_area and final_area >= 1.75 * ice_area, (ice_area, early_area, final_area)
+    assert np.all(final_width - ice_width >= 10.0), (ice_width, final_width)
     # ... at the bath's 300 K, without boiling off.
     assert abs(kelvin - 300.0) <= 15.0, kelvin
     assert vapor < 20, vapor

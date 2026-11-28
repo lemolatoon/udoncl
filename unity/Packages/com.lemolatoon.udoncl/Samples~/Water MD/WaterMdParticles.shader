@@ -8,7 +8,7 @@
 //
 // The mesh is 4096 quads of 4 vertices whose positions are ignored: vertex
 // v draws corner v % 4 of molecule v / 4 (WaterMd builds it). The box
-// [0, 56] x [0, 112] x [0, 56] angstrom maps to object space by
+// [0, 108] x [0, 112] x [0, 72] angstrom maps to object space by
 // _AngstromScale (metres per angstrom).
 Shader "UdonCL/Samples/Water MD Particles"
 {
@@ -19,7 +19,7 @@ Shader "UdonCL/Samples/Water MD Particles"
         _ParticlesWidth ("Particles texture width", Float) = 2048
         _OrderWidth ("Order texture width", Float) = 2048
         _OrderValid ("Order measured (0 or 1)", Float) = 0
-        _AngstromScale ("Metres per angstrom", Float) = 0.02
+        _AngstromScale ("Metres per angstrom", Float) = 0.01
         _Radius ("Molecule radius (angstrom)", Float) = 1.3
         _IceColor ("Ice (q >= 0.85)", Color) = (0.85, 0.95, 1.0, 1)
         _LiquidColor ("Liquid (q <= 0.7)", Color) = (0.05, 0.3, 0.9, 1)

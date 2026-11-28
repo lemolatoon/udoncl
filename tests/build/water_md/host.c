@@ -104,9 +104,10 @@ UDONCL_EXPORT int water_md_test_launch(void) {
   drift = clCreateKernel(program, "water_drift", 0);
   (void)clSetKernelArg(drift, 0, sizeof(state_a), &state_a);
   (void)clSetKernelArg(drift, 1, sizeof(force), &force);
-  (void)clSetKernelArg(drift, 2, sizeof(state_b), &state_b);
-  (void)clSetKernelArg(drift, 3, sizeof(dt), &dt);
-  (void)clSetKernelArg(drift, 4, sizeof(gravity), &gravity);
+  (void)clSetKernelArg(drift, 2, sizeof(temperature), &temperature);
+  (void)clSetKernelArg(drift, 3, sizeof(state_b), &state_b);
+  (void)clSetKernelArg(drift, 4, sizeof(dt), &dt);
+  (void)clSetKernelArg(drift, 5, sizeof(gravity), &gravity);
   LAUNCH_ROWS(drift, 4);
   /* State B -> A. */
   kick = clCreateKernel(program, "water_kick", 0);

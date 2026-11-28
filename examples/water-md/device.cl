@@ -259,27 +259,6 @@ INLINE float water_state_word(uint lane, float x, float y, float z, float vx,
                       : 0.0f;
 }
 
-/* Velocity Verlet, first half: a half kick with the forces of the current
- * positions, then a full drift; a particle leaving the box [0, X] x [0, Y] x
- * [0, Z] is mirrored back with that velocity component reversed. gravity
- * (A/fs^2) accelerates toward -y. Reads state A, writes state B.
- * NDRange 8192 x 4. */
-__kernel void water_drift(__global const float *state,
-                          __global const float *force, __global float *out,
-                          float dt, float gravity) {
-  uint word = water_word(), i = (word >> 3) & WATER_PARTICLE_MASK,
-       lane = word & 7u;
-  uint base = i * 8u, fbase = i * 4u;
-  float kick = 0.5f * dt * (WATER_KCAL / WATER_MASS);
-  float vx = state[base + 4u] + kick * force[fbase];
-  float vy = state[base + 5u] + kick * force[fbase + 1u] - 0.5f * dt * gravity;
-  float vz = state[base + 6u] + kick * force[fbase + 2u];
-  float x = water_wall(state[base] + dt * vx, WATER_BOX_X, &vx);
-  float y = water_wall(state[base + 1u] + dt * vy, WATER_BOX_Y, &vy);
-  float z = water_wall(state[base + 2u] + dt * vz, WATER_BOX_Z, &vz);
-  out[word] = water_state_word(lane, x, y, z, vx, vy, vz);
-}
-
 /* The grid cell of a position: ix + 8 iy + 64 iz, clamped to the grid. */
 INLINE uint water_axis_cell(float x, float scale) {
   float c = floor(x * scale);
@@ -298,6 +277,48 @@ INLINE uint water_cell(float x, float y, float z) {
   return cell & (WATER_CELLS - 1u);
 }
 
+/* A warm cell wets the reflecting floor. The attraction is the derivative of
+ * a quadratic potential well for a fixed target. The bulk stays unmodified,
+ * and the cold block sees no attraction. Returns a force in kcal/mol/A. */
+INLINE float water_floor_force(float y, uint target) {
+  if (y >= WATER_FLOOR_RANGE || target <= WATER_FLOOR_DRY_TARGET)
+    return 0.0f;
+  float strength =
+      target >= WATER_FLOOR_WET_TARGET
+          ? 1.0f
+          : (float)(target - WATER_FLOOR_DRY_TARGET) /
+                (float)(WATER_FLOOR_WET_TARGET - WATER_FLOOR_DRY_TARGET);
+  return -(2.0f * WATER_FLOOR_DEPTH / WATER_FLOOR_RANGE) * strength *
+         (1.0f - y / WATER_FLOOR_RANGE);
+}
+
+/* Velocity Verlet, first half: a half kick with the forces of the current
+ * positions, then a full drift; a particle leaving the box [0, X] x [0, Y] x
+ * [0, Z] is mirrored back with that velocity component reversed. gravity
+ * (A/fs^2) accelerates toward -y. Reads state A, writes state B.
+ * NDRange 8192 x 4. */
+__kernel void water_drift(__global const float *state,
+                          __global const float *force,
+                          __global const uint *temperature, __global float *out,
+                          float dt, float gravity) {
+  uint word = water_word(), i = (word >> 3) & WATER_PARTICLE_MASK,
+       lane = word & 7u;
+  uint base = i * 8u, fbase = i * 4u;
+  float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  float floor_force = 0.0f;
+  if (y < WATER_FLOOR_RANGE)
+    floor_force = water_floor_force(y, temperature[water_cell(x, y, z)]);
+  float kick = 0.5f * dt * (WATER_KCAL / WATER_MASS);
+  float vx = state[base + 4u] + kick * force[fbase];
+  float vy = state[base + 5u] + kick * (force[fbase + 1u] + floor_force) -
+             0.5f * dt * gravity;
+  float vz = state[base + 6u] + kick * force[fbase + 2u];
+  x = water_wall(x + dt * vx, WATER_BOX_X, &vx);
+  y = water_wall(y + dt * vy, WATER_BOX_Y, &vy);
+  z = water_wall(z + dt * vz, WATER_BOX_Z, &vz);
+  out[word] = water_state_word(lane, x, y, z, vx, vy, vz);
+}
+
 /* PCG-RXS-M-XS 32-bit hash (Jarzynski and Olano, JCGT 2020). */
 INLINE uint water_pcg(uint value) {
   uint state = value * 747796405u + 2891336453u;
@@ -313,7 +334,7 @@ INLINE float water_uniform(uint bits) {
 #define WATER_TWO_PI 6.28318530717958647692f
 
 /* Velocity Verlet, second half, then the Langevin thermostat: a half kick
- * with the forces of the drifted positions and gravity, then
+ * with the forces of the drifted positions, gravity and the floor, then
  * v <- c1 v + sqrt((1 - c1^2) kB T / m) xi with c1 = exp(-friction dt), T
  * the target of the particle's cell (temperature: 0.1 K units per cell)
  * and xi three standard normal numbers hashed from step, seed and the
@@ -328,11 +349,14 @@ __kernel void water_kick(__global const float *state,
        lane = word & 7u;
   uint base = i * 8u, fbase = i * 4u;
   float x = state[base], y = state[base + 1u], z = state[base + 2u];
+  uint target = temperature[water_cell(x, y, z)];
+  float floor_force = water_floor_force(y, target);
   float kick = 0.5f * dt * (WATER_KCAL / WATER_MASS);
   float vx = state[base + 4u] + kick * force[fbase];
-  float vy = state[base + 5u] + kick * force[fbase + 1u] - 0.5f * dt * gravity;
+  float vy = state[base + 5u] + kick * (force[fbase + 1u] + floor_force) -
+             0.5f * dt * gravity;
   float vz = state[base + 6u] + kick * force[fbase + 2u];
-  float kelvin = (float)temperature[water_cell(x, y, z)] * 0.1f;
+  float kelvin = (float)target * 0.1f;
   float c1 = exp(-friction * dt);
   float sigma =
       sqrt((1.0f - c1 * c1) * WATER_KB * kelvin * (WATER_KCAL / WATER_MASS));

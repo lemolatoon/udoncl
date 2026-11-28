@@ -33,9 +33,13 @@ import numpy as np
 PARTICLES = 4096
 NEIGHBORS = 16
 NO_NEIGHBOR = 0xFFFFFFFF
-BOX = np.array([56.0, 112.0, 56.0])
+BOX = np.array([108.0, 112.0, 72.0])
 GRID = 8
 CELLS = GRID**3
+FLOOR_RANGE = 8.0
+FLOOR_DEPTH = 4.0
+FLOOR_DRY_TARGET = 2500
+FLOOR_WET_TARGET = 3000
 
 # mW parameters (Molinero and Moore 2009, Table 1).
 EPSILON = 6.189
@@ -74,6 +78,10 @@ HEADER_VALUES = {
     "WATER_BOX_X": BOX[0],
     "WATER_BOX_Y": BOX[1],
     "WATER_BOX_Z": BOX[2],
+    "WATER_FLOOR_RANGE": FLOOR_RANGE,
+    "WATER_FLOOR_DEPTH": FLOOR_DEPTH,
+    "WATER_FLOOR_DRY_TARGET": FLOOR_DRY_TARGET,
+    "WATER_FLOOR_WET_TARGET": FLOOR_WET_TARGET,
     "WATER_GRID": GRID,
     "WATER_CELLS": CELLS,
     "WATER_EPSILON": EPSILON,
@@ -364,16 +372,20 @@ def gaussians(count, step, seed):
     return np.stack([radius0 * np.cos(angle0), radius0 * np.sin(angle0), radius1 * np.cos(angle1)], axis=1)
 
 
-def acceleration(force, gravity):
+def acceleration(positions, force, gravity, temperature_grid):
     a = np.asarray(force, dtype=np.float64)[:, 0:3] * (KCAL / MASS)
-    a[:, 1] -= gravity
+    target = temperature_grid[cells(positions)].astype(np.float64)
+    wetting = np.clip((target - FLOOR_DRY_TARGET) / (FLOOR_WET_TARGET - FLOOR_DRY_TARGET), 0.0, 1.0)
+    overlap = np.maximum(0.0, 1.0 - positions[:, 1] / FLOOR_RANGE)
+    floor = -(2.0 * FLOOR_DEPTH / FLOOR_RANGE) * wetting * overlap
+    a[:, 1] += floor * (KCAL / MASS) - gravity
     return a
 
 
-def drift(state, force, dt, gravity):
+def drift(state, force, temperature_grid, dt, gravity):
     """Half kick with the current forces, then a full drift with reflecting walls."""
     state = np.asarray(state, dtype=np.float64)
-    v = state[:, 4:7] + 0.5 * dt * acceleration(force, gravity)
+    v = state[:, 4:7] + 0.5 * dt * acceleration(state[:, 0:3], force, gravity, temperature_grid)
     x = state[:, 0:3] + dt * v
     low = x < 0.0
     high = x > BOX
@@ -399,7 +411,7 @@ def kick(state, force, temperature_grid, dt, gravity, friction, step, seed):
     temperature_grid holds 0.1 K units per cell.
     """
     state64 = np.asarray(state, dtype=np.float64)
-    v = state64[:, 4:7] + 0.5 * dt * acceleration(force, gravity)
+    v = state64[:, 4:7] + 0.5 * dt * acceleration(state64[:, 0:3], force, gravity, temperature_grid)
     temperature = np.asarray(temperature_grid, dtype=np.float64)[cells(state[:, 0:3])] * 0.1
     c1 = math.exp(-friction * dt)
     sigma = np.sqrt((1.0 - c1 * c1) * KB * temperature * KCAL / MASS)

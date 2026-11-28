@@ -2,7 +2,7 @@
 
 This example simulates 4096 water molecules on the GPU in a closed box and
 lets U# heat parts of it. An ice Ih block rests on the floor of a
-56 × 112 × 56 Å box. A Langevin bath pulls every molecule toward the target
+108 × 112 × 72 Å box. A Langevin bath pulls every molecule toward the target
 temperature of its grid cell, and U# sets those targets. U# can read back the
 liquid fraction of every cell, and a player who joins late can rebuild an
 approximation of the current state from it.
@@ -44,12 +44,13 @@ The units are Å, fs, g/mol, kcal/mol and K.
 | Quantity | Value |
 | --- | --- |
 | Molecules | 4096 mW particles, mass 18.015 g/mol |
-| Box | [0, 56] × [0, 112] × [0, 56] Å, reflecting walls, y is vertical |
+| Box | [0, 108] × [0, 112] × [0, 72] Å, reflecting walls, y is vertical |
 | Initial state | An ice Ih block of 11 × 7 orthorhombic cells at 0.98 g/cm³, centred in x and z, 1 Å above the floor, at rest (about 48 Å high) |
 | Time step | 10 fs, velocity Verlet |
 | Neighbor list | 16 entries per molecule within 5.0 Å (nearer bands first), mutual entries only, rebuilt every 10 steps by an all-pairs gather |
 | Bath | Langevin toward the target of the molecule's cell, with friction γ: v ← c v + √((1 − c²) k T / m) ξ, c = e^(−γ dt), ξ from a PCG hash of the step, the seed and the molecule |
-| Grid | 8 × 8 × 8 cells of 7 × 14 × 7 Å, cell index ix + 8 iy + 64 iz |
+| Grid | 8 × 8 × 8 cells of 13.5 × 14 × 9 Å, cell index ix + 8 iy + 64 iz |
+| Floor | Effective wetting within 8 Å of the floor, with a 4 kcal/mol well at targets of 300 K or above |
 | Liquid | A molecule whose tetrahedral order q (four nearest neighbors within 3.2 Å) is below 0.8 |
 
 The model starts the block at rest instead of drawing Maxwell–Boltzmann
@@ -78,13 +79,22 @@ fraction of about 650 per mille within 5 ps; with a 2 × 2 × 2-cell corner at
 450 K, the corner melts to about 0.6 and the cells two or more cells away
 stay at about 0.10 for 150 ps at 200 K.
 
-The default gravity and friction let melted water flow. With the whole block
-pre-melted for 5 ps at 450 K and then held at 300 K
-(`water-md-liquid-slumps`), the top of the liquid drops 5.5 Å in 20 ps, its
-mean height 3.9 Å, and it spreads to 114 % of the ice block's floor area.
-At 1e-7 Å/fs² and 0.01 /fs it keeps the shape of the block. Friction of
-0.001 /fs or less lets the liquid outrun the neighbor list, which then misses
-close pairs.
+The exhibit approximates a wettable tray with an additional downward force
+near the reflecting floor. Its strength is zero at bath targets up to 250 K,
+then ramps linearly to full strength at 300 K. For a fixed target, the
+force comes from a quadratic well that vanishes 8 Å above the floor. This
+effective surface interaction encourages a warm melt to spread and leaves
+the cold ice under the original gravity and mW forces. The integrator
+applies it in both half kicks, using the bath target of the molecule's
+current cell.
+
+In `water-md-liquid-slumps`, the whole block melts for 5 ps at 450 K, then
+flows for 20 ps at 300 K. The condensed layer within 5 Å of the floor covers
+about 2,688 Å² as ice, 4,000 Å² at 10 ps and 5,376 Å² at 25 ps. Its
+floor-level X/Z widths grow from 46 × 51 Å to 71 × 69 Å, and the mean height
+drops from about 22.5 Å after the heat pulse to 16.4 Å. Friction of
+0.001 /fs or less can let the liquid outrun the neighbor list, which then
+misses close pairs.
 
 ## Exports
 
@@ -254,8 +264,9 @@ The CTest tests that need the native renderer
   pre-melts the whole block for 500 steps at 450 K and runs 2000 steps at
   300 K with the default gravity and friction. From the pre-melted state the
   top of the liquid (98th percentile of the height) must drop at least
-  3.5 Å and its mean height at least 3.0 Å, and its floor area must reach
-  the ice block's. The bath must hold 300 ± 15 K and fewer than 20 molecules
+  5.5 Å and its mean height at least 5 Å. The condensed floor layer must
+  reach 175% of the ice block's footprint and grow at least 10 Å along
+  each floor axis. The bath must hold 300 ± 15 K and fewer than 20 molecules
   may evaporate.
 
 ## Unity Package Sample

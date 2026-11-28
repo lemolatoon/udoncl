@@ -22,9 +22,16 @@
 
 /* Closed box [0, X] x [0, Y] x [0, Z] with reflecting walls; y is vertical
  * and gravity points to -y. */
-#define WATER_BOX_X 56.0f
+#define WATER_BOX_X 108.0f
 #define WATER_BOX_Y 112.0f
-#define WATER_BOX_Z 56.0f
+#define WATER_BOX_Z 72.0f
+
+/* Effective wetting floor: a short-range attraction scaled by the local bath
+ * between the dry/cold and wet/warm targets (in units of 0.1 K). */
+#define WATER_FLOOR_RANGE 8.0f
+#define WATER_FLOOR_DEPTH 4.0f
+#define WATER_FLOOR_DRY_TARGET 2500u
+#define WATER_FLOOR_WET_TARGET 3000u
 
 /* Temperature and liquid-fraction grid: cell = ix + 8 iy + 64 iz. */
 #define WATER_GRID 8u

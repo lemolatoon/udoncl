@@ -15,12 +15,13 @@ using VRC.Udon.Common.Interfaces;
 //
 // The exhibit idles until a player sends _StartWater; the owner then starts
 // a run that every player initializes. _StopWater (owner only) ends it, and
-// _HeatWater asks the owner to heat a spot for a few seconds.
+// _HeatWater melts the block and holds a warm bath, or heats a spot if a
+// desktop heater is assigned.
 //
 // Put this behaviour on a GameObject with a MeshFilter and a MeshRenderer
 // whose material uses "UdonCL/Samples/Water MD Particles". The box
-// [0, 56] x [0, 112] x [0, 56] angstrom starts at the GameObject's origin
-// and spans 56 x 112 x 56 times metresPerAngstrom in its local space.
+// [0, 108] x [0, 112] x [0, 72] angstrom starts at the GameObject's origin
+// and spans 108 x 112 x 72 times metresPerAngstrom in its local space.
 [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
 public class WaterMd : UdonSharpBehaviour
 {
@@ -28,9 +29,9 @@ public class WaterMd : UdonSharpBehaviour
     private const int Grid = 8;
     private const int Cells = 512;
     private const int Molecules = 4096;
-    private const float BoxX = 56.0f;
+    private const float BoxX = 108.0f;
     private const float BoxY = 112.0f;
-    private const float BoxZ = 56.0f;
+    private const float BoxZ = 72.0f;
 
     // The hottest target the Host accepts (0.1 K units).
     private const int MaxTemperature = 10000;
@@ -42,15 +43,17 @@ public class WaterMd : UdonSharpBehaviour
 
     // The grid initialize starts the Host with (0.1 K units, 200 K).
     private const int InitialTemperature = 2000;
+    private const int DesktopMeltSteps = 500;
+    private const int DesktopHoldTemperature = 3000;
     private const int NoRun = -1;
     private const float ButtonRequestInterval = 1.0f;
 
     [SerializeField]
     private UdonclWaterMdBinding binding;
 
-    [Tooltip("Metres per angstrom: 0.02 makes the box 1.12 x 2.24 x 1.12 m.")]
+    [Tooltip("Metres per angstrom: 0.01 makes the box 1.08 x 1.12 x 0.72 m.")]
     [SerializeField]
-    private float metresPerAngstrom = 0.02f;
+    private float metresPerAngstrom = 0.01f;
 
     [Tooltip("10 fs steps per frame; each step is three Device dispatches.")]
     [SerializeField]
@@ -72,17 +75,17 @@ public class WaterMd : UdonSharpBehaviour
 
     [Tooltip("Cells within this distance (m) of a hand or heater are heated.")]
     [SerializeField]
-    private float heatRadius = 0.15f;
+    private float heatRadius = 0.075f;
 
     [Tooltip("More heat sources besides the players' hands, for example a test transform.")]
     [SerializeField]
     private Transform[] heaters = new Transform[0];
 
-    [Tooltip("Optional position of the Heat button's heat source inside the box.")]
+    [Tooltip("Set a local Heat source. Leave empty to melt the whole block.")]
     [SerializeField]
     private Transform desktopHeater;
 
-    [Tooltip("Seconds of heating from one Heat button press.")]
+    [Tooltip("Seconds of heating per Heat press when a Desktop Heater is assigned.")]
     [SerializeField]
     private float desktopHeatSeconds = 6.0f;
 
@@ -104,6 +107,9 @@ public class WaterMd : UdonSharpBehaviour
 
     [UdonSynced]
     private bool fractionMeasured;
+
+    [UdonSynced]
+    private bool desktopBathWarm;
 
     [UdonSynced]
     private bool running;
@@ -139,6 +145,7 @@ public class WaterMd : UdonSharpBehaviour
     private float nextStartRequest;
     private float nextHeatRequest;
     private float desktopHeatUntil;
+    private int desktopMeltRemaining;
     private VRCPlayerApi[] players;
     private MeshRenderer displayRenderer;
     private Mesh displayMesh;
@@ -221,6 +228,8 @@ public class WaterMd : UdonSharpBehaviour
         }
         fractionMeasured = false;
         desktopHeatUntil = 0.0f;
+        desktopBathWarm = false;
+        desktopMeltRemaining = 0;
         runId++;
         running = true;
         RequestSerialization();
@@ -233,6 +242,8 @@ public class WaterMd : UdonSharpBehaviour
             return;
         running = false;
         desktopHeatUntil = 0.0f;
+        desktopBathWarm = false;
+        desktopMeltRemaining = 0;
         SetDisplay(false);
         RequestSerialization();
     }
@@ -259,8 +270,21 @@ public class WaterMd : UdonSharpBehaviour
             || expectedRunId != runId
         )
             return;
-        if (Time.time >= desktopHeatUntil)
-            desktopHeatUntil = Time.time + Mathf.Clamp(desktopHeatSeconds, 0.5f, 30.0f);
+        if (desktopHeater != null)
+        {
+            if (Time.time >= desktopHeatUntil)
+                desktopHeatUntil = Time.time + Mathf.Clamp(desktopHeatSeconds, 0.5f, 30.0f);
+            return;
+        }
+        if (desktopMeltRemaining > 0)
+            return;
+        desktopMeltRemaining = DesktopMeltSteps;
+        nextGridTime = Time.time;
+        if (!desktopBathWarm)
+        {
+            desktopBathWarm = true;
+            RequestSerialization();
+        }
     }
 
     private bool IsCurrentRun()
@@ -311,7 +335,9 @@ public class WaterMd : UdonSharpBehaviour
         CheckGrid();
         // Take the latest measured fraction at initialization, including
         // when local GPU commands from an old run delayed this start.
-        if (fractionMeasured)
+        if (desktopBathWarm)
+            lateJoinPending = true;
+        else if (fractionMeasured)
         {
             for (int cell = 0; cell < Cells; cell++)
             {
@@ -437,7 +463,7 @@ public class WaterMd : UdonSharpBehaviour
         else if (lateJoinPending)
         {
             for (int cell = 0; cell < Cells; cell++)
-                uploadFraction[cell] = syncedFraction[cell];
+                uploadFraction[cell] = desktopBathWarm ? 1000 : syncedFraction[cell];
             lateJoinPending = false;
             inFlight = true;
             status = binding.StartInitializeFromLiquidFraction(
@@ -506,7 +532,17 @@ public class WaterMd : UdonSharpBehaviour
         int status = binding.GetStepStatus();
         if (status == UdonclWaterMdBinding.StatusSuccess)
             status = binding.TryGetStepResult(out openclStatus);
-        Succeeded("Step", status, openclStatus);
+        if (
+            !Succeeded("Step", status, openclStatus)
+            || desktopMeltRemaining <= 0
+            || !IsCurrentRun()
+            || !Networking.IsOwner(gameObject)
+            || appliedGrid[0] != Mathf.Clamp(heatTemperature, 0, MaxTemperature)
+        )
+            return;
+        desktopMeltRemaining = Mathf.Max(0, desktopMeltRemaining - stepsPerFrame);
+        if (desktopMeltRemaining == 0)
+            nextGridTime = Time.time;
     }
 
     public void _OnGridSet()
@@ -568,8 +604,9 @@ public class WaterMd : UdonSharpBehaviour
 
     public override void OnOwnershipTransferred(VRCPlayerApi player)
     {
-        // The new owner keeps the synced grid and measures from now on.
+        // The new owner keeps the warm-bath mode and measures from now on.
         desktopHeatUntil = 0.0f;
+        desktopMeltRemaining = 0;
     }
 
     // Uploads the synced grid if the Host has another one.
@@ -592,9 +629,38 @@ public class WaterMd : UdonSharpBehaviour
     // and syncs the grid when it changed.
     private void UpdateHeatedCells()
     {
-        int cold = Mathf.Clamp(baseTemperature, 0, MaxTemperature);
+        bool melting = desktopMeltRemaining > 0;
+        int ambient = Mathf.Clamp(
+            melting ? heatTemperature
+                : desktopBathWarm ? DesktopHoldTemperature
+                : baseTemperature,
+            0,
+            MaxTemperature
+        );
         for (int cell = 0; cell < Cells; cell++)
-            scratchGrid[cell] = cold;
+            scratchGrid[cell] = ambient;
+
+        if (!melting)
+            ApplyLocalHeaters();
+
+        // The owner's grid is whatever it computes now.
+        bool changed = false;
+        for (int cell = 0; cell < Cells; cell++)
+        {
+            if (scratchGrid[cell] != syncedGrid[cell])
+            {
+                syncedGrid[cell] = scratchGrid[cell];
+                changed = true;
+            }
+        }
+        if (!changed)
+            return;
+        RequestSerialization();
+        CheckGrid();
+    }
+
+    private void ApplyLocalHeaters()
+    {
         int count = VRCPlayerApi.GetPlayerCount();
         if (count > players.Length)
             players = new VRCPlayerApi[count];
@@ -612,31 +678,8 @@ public class WaterMd : UdonSharpBehaviour
             if (heaters[index] != null)
                 HeatAround(heaters[index].position);
         }
-        if (Time.time < desktopHeatUntil)
-        {
-            Vector3 position =
-                desktopHeater != null
-                    ? desktopHeater.position
-                    : transform.TransformPoint(
-                        new Vector3(BoxX, BoxY, BoxZ) * (0.15f * metresPerAngstrom)
-                    );
-            HeatAround(position);
-        }
-
-        // The owner's grid is whatever it computes now.
-        bool changed = false;
-        for (int cell = 0; cell < Cells; cell++)
-        {
-            if (scratchGrid[cell] != syncedGrid[cell])
-            {
-                syncedGrid[cell] = scratchGrid[cell];
-                changed = true;
-            }
-        }
-        if (!changed)
-            return;
-        RequestSerialization();
-        CheckGrid();
+        if (desktopHeater != null && Time.time < desktopHeatUntil)
+            HeatAround(desktopHeater.position);
     }
 
     // Heats every cell whose box overlaps the cube of heatRadius around a
