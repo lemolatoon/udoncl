@@ -2,6 +2,7 @@ add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   Import.cpp
   FrontendMetadata.cpp
   LinkHostLibraries.cpp
+  LowerHostVariadics.cpp
   RewriteIntrinsicsToLibcalls.cpp
   ExpandScalarIntrinsics.cpp
   RaiseLLVMToScalar.cpp
