@@ -133,12 +133,27 @@ def LowerHostFunctionPointersPass
     the id (`llvm.ptrtoint` of the callee): a switch with a direct call of
     each candidate. Calling an id that is not a candidate, including 0, is
     undefined behavior, so the default of the switch is `llvm.unreachable`
-    (vrc-fold-unreachable-branches folds it into the last case). The
-    candidates are the address-taken functions of exactly the call's
-    signature. A call with one candidate, or whose callee is the address of
-    a function, is a direct call; a call without a candidate (through a
-    pointer that is only ever null) is undefined behavior and is removed,
-    a result being zero.
+    (vrc-fold-unreachable-branches folds it into the last case).
+
+    The candidates are the address-taken functions of exactly the call's
+    signature that can reach its callee, by a flow-insensitive,
+    interprocedural analysis of the whole program: through selects, block
+    arguments, the arguments and results of direct calls and of the
+    candidates of indirect calls, pointer loads and stores, memcpy and
+    memmove, and global initializers. Two different objects (globals or
+    allocas) never alias, a dynamic index makes any offset of its object,
+    and accesses through pointers of unknown origin are told apart by
+    their struct-path TBAA fields (the base structure of the access and
+    the structures nested at its offset; an identified `struct.<tag>`
+    global initializer has the fields of the TBAA type descriptor `<tag>`
+    with its layout), as Clang's strict aliasing states. A callee with an
+    origin the analysis does not follow (an integer cast to a pointer, the
+    result of a declared function, an aggregate, a va_arg) may be every
+    address-taken function of the signature. Function pointers copied by
+    non-pointer accesses (bytes or integers) are not followed. A call with
+    one candidate, or whose callee is the address of a function, is a
+    direct call; a call without a candidate (through a pointer that is only
+    ever null) is undefined behavior and is removed, a result being zero.
 
     An indirect call of a variadic function, and a call of a function
     through its own address with another signature, are errors.

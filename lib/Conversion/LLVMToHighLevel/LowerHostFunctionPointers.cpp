@@ -8,6 +8,7 @@
 // calls, so the inliner, SCCP, the recursion and bank checks and the
 // may-suspend propagation of the later pipeline work on them unchanged.
 
+#include "FunctionPointerFlow.h"
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
@@ -111,9 +112,14 @@ struct LowerHostFunctionPointersPass
     for (LLVM::AddressOfOp address : addresses)
       if (!onlyCalled(address))
         taken.insert(addressed(address));
-    SmallVector<LLVM::LLVMFuncOp> functions;
-    for (auto function : module.getOps<LLVM::LLVMFuncOp>())
+    SmallVector<LLVM::LLVMFuncOp> functions, takenFunctions;
+    for (auto function : module.getOps<LLVM::LLVMFuncOp>()) {
       functions.push_back(function);
+      if (taken.contains(function))
+        takenFunctions.push_back(function);
+    }
+    FunctionPointerFlow flow(module, symbols, takenFunctions);
+    flow.run();
 
     SmallVector<IndirectCall> indirect;
     for (LLVM::CallOp call : calls) {
@@ -132,9 +138,7 @@ struct LowerHostFunctionPointersPass
         }
         entry.candidates.push_back(function);
       } else {
-        for (LLVM::LLVMFuncOp function : functions)
-          if (taken.contains(function) && function.getFunctionType() == type)
-            entry.candidates.push_back(function);
+        entry.candidates = flow.candidates(call.getOperand(0), type);
       }
       indirect.push_back(std::move(entry));
     }
