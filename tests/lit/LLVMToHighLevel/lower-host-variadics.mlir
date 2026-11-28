@@ -5,8 +5,9 @@
 // va_list, va_arg reads the va stack at the index the va_list holds and
 // advances it by the slot words (1 for an i32 or a pointer, 2 for an i64 or
 // a double, low word first), va_copy copies the index and va_end is erased.
-// A double slot holds the i64 bits of the double. No va_arg touches the raw
-// heap: the only loads and stores are of the va_list itself.
+// A double slot holds the i64 bits of the double, which a bitcast of the
+// double to i64 reads directly. No va_arg touches the raw heap: the only
+// loads and stores are of the va_list itself.
 
 // CHECK: module attributes {{{.*}}vrc.va_stack_words = 1 : i32
 // CHECK-LABEL: llvm.func @sum(
@@ -44,13 +45,14 @@
 // CHECK-NEXT: %[[Q0:.+]] = llvm.load %[[AQ]] {alignment = 4 : i64} : !llvm.ptr -> i32
 // CHECK-NEXT: udonhl.va_stack_get[%[[Q0]]] : i32
 // CHECK: %[[BITS:.+]] = llvm.xor %{{.+}}, %{{.+}} : i64
-// CHECK-NEXT: %[[D:.+]] = llvm.bitcast %[[BITS]] : i64 to f64
 // CHECK-NEXT: %[[TWO1:.+]] = llvm.mlir.constant(2 : i32) : i32
 // CHECK-NEXT: %[[Q2:.+]] = llvm.add %[[Q0]], %[[TWO1]] : i32
 // CHECK-NEXT: llvm.store %[[Q2]], %[[AQ]] {alignment = 4 : i64} : i32, !llvm.ptr
 // CHECK-NOT: llvm.intr.va
 // CHECK-NOT: llvm.va_arg
+// CHECK-NOT: llvm.bitcast
 // CHECK: llvm.load %[[P]] {alignment = 4 : i64} : !llvm.ptr -> i32
+// CHECK-NEXT: llvm.trunc %[[BITS]] : i64 to i32
 // CHECK: llvm.return
 module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
   llvm.func @sum(%n: i32, ...) -> i32 {
@@ -83,7 +85,8 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 // arguments of every call of a caller go to the caller's region of the va
 // stack at constant indices: an i32 (a char promoted by the caller) at word
 // 0, an i64 at 1 and 2 (low word first), a pointer at 3 as its byte address
-// and a double, as the two words of its i64 bits, at 4 and 5. The call
+// and a float promoted to double, as the two words of the i64 bits of the
+// double (one udonhl.float_to_double_bits), at 4 and 5. The call
 // passes the region's index instead of the variadic arguments and is no
 // longer a tail call; a call without variadic arguments passes 0. The second
 // caller's region follows the first: the va stack is 6 + 2 words.
@@ -94,7 +97,6 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 // CHECK-SAME: %[[A:[^:]+]]: i32, %[[L:[^:]+]]: i64, %[[P:[^:]+]]: !llvm.ptr, %[[F:[^:]+]]: f32) -> i32
 // CHECK-NOT: llvm.alloca
 // CHECK: %[[C:.+]] = llvm.ashr
-// CHECK: %[[D:.+]] = llvm.fpext %[[F]] : f32 to f64
 // CHECK-NEXT: %[[W0:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-NEXT: udonhl.va_stack_set %[[C]], [%[[W0]]] : i32
 // CHECK-NEXT: %[[C32:.+]] = llvm.mlir.constant(32 : i64) : i64
@@ -108,7 +110,7 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 // CHECK-NEXT: %[[PADDRESS:.+]] = llvm.ptrtoint %[[P]] : !llvm.ptr to i32
 // CHECK-NEXT: %[[W3:.+]] = llvm.mlir.constant(3 : i32) : i32
 // CHECK-NEXT: udonhl.va_stack_set %[[PADDRESS]], [%[[W3]]] : i32
-// CHECK-NEXT: %[[BITS:.+]] = llvm.bitcast %[[D]] : f64 to i64
+// CHECK-NEXT: %[[BITS:.+]] = udonhl.float_to_double_bits %[[F]]
 // CHECK: %[[DLOW:.+]] = llvm.trunc %[[BITS]] : i64 to i32
 // CHECK: %[[W4:.+]] = llvm.mlir.constant(4 : i32) : i32
 // CHECK-NEXT: udonhl.va_stack_set %[[DLOW]], [%[[W4]]] : i32
@@ -230,5 +232,63 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
   llvm.func @plain(%a: i32) -> i32 {
     llvm.return %a : i32
+  }
+}
+
+// -----
+
+// A double slot holds the i64 bits of the double, and the Host has no
+// double values. A float promoted to double for a slot is one
+// udonhl.float_to_double_bits, a double constant is its bits and a va_arg
+// double passed on is the bits it was read as. A va_arg double truncated to
+// float is one udonhl.double_bits_to_float of the two words, and a va_arg
+// double bitcast to i64 is just the two words.
+
+// CHECK-LABEL: llvm.func @callee(
+// CHECK: %[[FIRST:.+]] = llvm.xor %{{.+}}, %{{.+}} : i64
+// CHECK-NOT: llvm.bitcast
+// CHECK-NOT: llvm.fptrunc
+// CHECK: %[[F:.+]] = udonhl.double_bits_to_float %[[FIRST]]
+// CHECK: %[[SECOND:.+]] = llvm.xor %{{.+}}, %{{.+}} : i64
+// CHECK: %[[THIRD:.+]] = llvm.xor %{{.+}}, %{{.+}} : i64
+// CHECK: %[[THIRDHIGH:.+]] = llvm.lshr %[[THIRD]], %{{.+}} : i64
+// CHECK-NEXT: %[[THIRDLOW:.+]] = llvm.trunc %[[THIRD]] : i64 to i32
+// CHECK: udonhl.va_stack_set %[[THIRDLOW]], [%{{.+}}] : i32
+// CHECK: llvm.call @average(%{{.+}}, %{{.+}}) : (i32, i32) -> f32
+// CHECK: llvm.add %[[SECOND]], %{{.+}} : i64
+// CHECK-NOT: f64
+// CHECK-LABEL: llvm.func @caller(
+// CHECK-SAME: %[[X:[^:]+]]: f32) -> f32
+// CHECK: %[[WIDE:.+]] = udonhl.float_to_double_bits %[[X]]
+// CHECK: llvm.trunc %[[WIDE]] : i64 to i32
+// CHECK: %[[HALF:.+]] = llvm.mlir.constant(4609434218613702656 : i64) : i64
+// CHECK: llvm.trunc %[[HALF]] : i64 to i32
+// CHECK: llvm.call @average(
+// CHECK-NOT: f64
+module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
+  llvm.func @average(i32, ...) -> f32
+  llvm.func @callee(%n: i32, ...) -> i64 {
+    %one = llvm.mlir.constant(1 : i32) : i32
+    %ap = llvm.alloca %one x !llvm.ptr {alignment = 4 : i64} : (i32) -> !llvm.ptr
+    llvm.intr.vastart %ap : !llvm.ptr
+    %d = llvm.va_arg %ap : (!llvm.ptr) -> f64
+    %f = llvm.fptrunc %d : f64 to f32
+    %e = llvm.va_arg %ap : (!llvm.ptr) -> f64
+    %b = llvm.bitcast %e : f64 to i64
+    %g = llvm.va_arg %ap : (!llvm.ptr) -> f64
+    %r = llvm.call @average(%n, %g) vararg(!llvm.func<f32 (i32, ...)>) : (i32, f64) -> f32
+    llvm.intr.vaend %ap : !llvm.ptr
+    %fr = llvm.fadd %f, %r : f32
+    %fb = llvm.bitcast %fr : f32 to i32
+    %fw = llvm.zext %fb : i32 to i64
+    %s = llvm.add %b, %fw : i64
+    llvm.return %s : i64
+  }
+  llvm.func @caller(%x: f32) -> f32 {
+    %two = llvm.mlir.constant(2 : i32) : i32
+    %d = llvm.fpext %x : f32 to f64
+    %half = llvm.mlir.constant(1.5 : f64) : f64
+    %r = llvm.call @average(%two, %d, %half) vararg(!llvm.func<f32 (i32, ...)>) : (i32, f64, f64) -> f32
+    llvm.return %r : f32
   }
 }

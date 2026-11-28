@@ -56,9 +56,18 @@ def LowerHostVariadicsPass
     the index, `va_end` is erased, and `va_arg` reads the words at the index
     the va_list holds and stores the index advanced by the slot words back.
     A va_list is a plain i32, so it may be stored in memory or passed as a
-    value. Other variadic argument types (structures by value, vectors,
-    wider integers, Udon object pointers), `va_start` outside a variadic
-    function and a module without 32-bit pointers are errors.
+    value.
+
+    The Host has no double values, so a double slot never needs one: a
+    float promoted to double for a slot is one `udonhl.float_to_double_bits`,
+    a double constant is its bits, and a va_arg double passed on to another
+    variadic call is the bits it was read as. A va_arg double truncated to
+    float is one `udonhl.double_bits_to_float` of its bits, and its bitcast
+    to i64 is the bits. Any other double variadic argument or use of a
+    va_arg double is an error, as are other variadic argument types
+    (structures by value, vectors, wider integers, Udon object pointers),
+    `va_start` outside a variadic function and a module without 32-bit
+    pointers.
   }];
   let dependentDialects = ["vrc::udonhl::UdonHLDialect"];
 }

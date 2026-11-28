@@ -55,3 +55,33 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 module {
   llvm.func @f(i32, ...) -> i32
 }
+
+// -----
+
+// The Host has no double values: a double variadic argument is a promoted
+// float, a constant or a double variadic argument passed on.
+module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
+  llvm.func @f(i32, ...) -> i32
+  llvm.func @g(%n: i32) -> i32 {
+    %d = llvm.sitofp %n : i32 to f64
+    // expected-error @below {{cannot pass variadic argument 1 of type 'f64': the Host has no double values, so a double variadic argument must be a float promoted to double, a double constant or a double variadic argument}}
+    %r = llvm.call @f(%n, %d) vararg(!llvm.func<i32 (i32, ...)>) : (i32, f64) -> i32
+    llvm.return %r : i32
+  }
+}
+
+// -----
+
+// A va_arg double can only be truncated to float, bitcast to its i64 bits
+// or passed on as a variadic argument.
+module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
+  llvm.func @f(%n: i32, ...) -> i32 {
+    %one = llvm.mlir.constant(1 : i32) : i32
+    %ap = llvm.alloca %one x !llvm.ptr {alignment = 4 : i64} : (i32) -> !llvm.ptr
+    llvm.intr.vastart %ap : !llvm.ptr
+    // expected-error @below {{va_arg of a double is used as a double value, which the Host does not have: it can only be truncated to float, bitcast to i64 or passed on as a variadic argument}}
+    %d = llvm.va_arg %ap : (!llvm.ptr) -> f64
+    %r = llvm.fptosi %d : f64 to i32
+    llvm.return %r : i32
+  }
+}

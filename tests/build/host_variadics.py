@@ -9,15 +9,22 @@ inside a variadic function) through the real pipeline, evaluates the
 exported Udon assembly for several arguments with the interpreter of
 udon_uasm.py, and compares the results with the C semantics. A program
 whose varargs are all ints reads them with no raw-heap access at all.
+
+A double variadic argument is the i64 bits of the double: a float promoted
+to double, a double constant and a double passed on reach a callee that
+truncates them to float or reads their bits, which are checked against the
+IEEE widening of special floats (signed zero, subnormals, infinities and
+NaNs).
 """
 
 import argparse
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed
+from udon_uasm import HOST_FLAGS, Program, signed, single
 
 HOST = '''\
 #include <stdarg.h>
@@ -206,6 +213,103 @@ int sum(int n, ...) {
 UDONCL_EXPORT int sum3(int a, int b, int c) { return sum(3, a, b, c); }
 '''
 
+# Floats promoted to double, a double constant and a double passed on.
+FLOATS = '''\
+#include <stdarg.h>
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("host_variadics_float");
+
+float average(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  float total = 0.0f;
+  for (int i = 0; i < n; ++i)
+    total += (float)va_arg(ap, double);
+  va_end(ap);
+  return total / (float)n;
+}
+
+/* The bits of a double argument, read through a union as Picolibc does. */
+unsigned long long first_bits(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  union {
+    double d;
+    unsigned long long u;
+  } v;
+  v.d = va_arg(ap, double);
+  va_end(ap);
+  return v.u ^ (unsigned long long)(unsigned)(n - 1);
+}
+
+/* Doubles read from one va_list and passed on to another variadic call. */
+float relay(int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double first = va_arg(ap, double);
+  double second = va_arg(ap, double);
+  va_end(ap);
+  return average(n, first, second);
+}
+
+UDONCL_EXPORT float average2(float a, float b) { return average(2, a, b); }
+UDONCL_EXPORT float average3(float a, float b, float c) {
+  return average(3, a, b, c);
+}
+UDONCL_EXPORT float with_constant(float a) { return average(2, 0.25, a); }
+UDONCL_EXPORT float relayed(float a, float b) { return relay(2, a, b); }
+UDONCL_EXPORT int bits_high(float f) { return (int)(first_bits(1, f) >> 32); }
+UDONCL_EXPORT int bits_low(float f) { return (int)first_bits(1, f); }
+'''
+
+
+def float_value(bits):
+    return struct.unpack('<f', struct.pack('<I', bits))[0]
+
+
+def double_bits(bits):
+    """The bits of the double that the float with `bits` widens to, by the
+    IEEE 754 encodings alone."""
+    sign = bits >> 31
+    exponent = (bits >> 23) & 0xFF
+    mantissa = bits & 0x7FFFFF
+    if exponent == 0xFF:
+        # An infinity or a (quiet) NaN keeps its payload.
+        exponent, mantissa = 0x7FF, mantissa << 29
+    elif exponent:
+        exponent, mantissa = exponent - 127 + 1023, mantissa << 29
+    elif mantissa:
+        # A subnormal float is a normal double.
+        width = mantissa.bit_length()
+        exponent = 1023 + width - 1 - 149
+        mantissa = (mantissa << (53 - width)) & ((1 << 52) - 1)
+    return sign << 63 | exponent << 52 | mantissa
+
+
+def average(*values):
+    total = 0.0
+    for value in values:
+        total = single(total + value)
+    return single(total / len(values))
+
+
+# 1.5, -0.0, subnormals, the smallest and largest normal, infinities and
+# quiet NaNs.
+SPECIAL_FLOATS = [0x3FC00000, 0x80000000, 0x00000000, 0x00000001, 0x00400000,
+                  0x807FFFFF, 0x00800000, 0x7F7FFFFF, 0x7F800000, 0xFF800000,
+                  0x7FC00000, 0xFFC12345]
+# Finite floats whose sums stay finite.
+FLOAT_ARGUMENTS = [float_value(bits) for bits in (
+    0x00000000, 0x3FC00000, 0xC0100000, 0x00000001, 0x80000000, 0x42C80000,
+    0x501502F9, 0x3EAAAAAB)]
+FLOAT_EXPECTED = {
+    'average2': average,
+    'average3': average,
+    'with_constant': lambda a: average(0.25, a),
+    'relayed': average,
+}
+
 
 def wrap(value):
     return signed(value, 32)
@@ -277,19 +381,19 @@ def compile_program(compiler, clang, include, output, name, text):
     return program, manifest, assembly
 
 
-def check(program, manifest, expected):
-    """Runs every export of `manifest` for the argument combinations and
-    compares the results with `expected`."""
+def check(program, manifest, expected, first=ARGUMENTS,
+          others=OTHER_ARGUMENTS):
+    """Runs the exports of `expected` for every first argument of `first`
+    and others of `others`, and compares the results with `expected`."""
     exports = {export['c_symbol']: export for export in manifest['exports']}
-    assert set(exports) == set(expected), sorted(exports)
+    assert set(expected) <= set(exports), sorted(exports)
     failures = []
     for symbol, value in expected.items():
         export = exports[symbol]
         parameters = export['parameters']
-        calls = [(argument,) for argument in ARGUMENTS]
+        calls = [(argument,) for argument in first]
         for _ in parameters[1:]:
-            calls = [call + (other,) for call in calls
-                     for other in OTHER_ARGUMENTS]
+            calls = [call + (other,) for call in calls for other in others]
         for arguments in calls:
             heap = program.initial_heap()
             for parameter, argument in zip(parameters, arguments):
@@ -326,11 +430,38 @@ def main():
     assert 'op_RightShift' not in assembly, 'va_arg(int) shifts an address'
     assert '__vrc_raw_heap' not in assembly, 'int varargs use the raw heap'
     assert '__vrc_va_stack' in assembly, 'int varargs bypass the va stack'
+    assert set(INT_ONLY_EXPECTED) == {
+        export['c_symbol'] for export in manifest['exports']}
     check(program, manifest, INT_ONLY_EXPECTED)
 
     program, manifest, assembly = compile_program(
         compiler, clang, include, output, 'variadics', HOST)
+    assert set(EXPECTED) == {
+        export['c_symbol'] for export in manifest['exports']}
     check(program, manifest, EXPECTED)
+
+    # A double slot is the i64 bits of the double, and SystemDouble is only
+    # a transient of the two conversions.
+    program, manifest, assembly = compile_program(
+        compiler, clang, include, output, 'floats', FLOATS)
+    assert '__vrc_raw_heap' not in assembly, 'double varargs use the raw heap'
+    for signature in (
+            'SystemConvert.__ToDouble__SystemSingle__SystemDouble',
+            'SystemBitConverter.__DoubleToInt64Bits__SystemDouble__'
+            'SystemInt64',
+            'SystemBitConverter.__Int64BitsToDouble__SystemInt64__'
+            'SystemDouble',
+            'SystemConvert.__ToSingle__SystemDouble__SystemSingle'):
+        assert signature in assembly, signature
+    check(program, manifest, FLOAT_EXPECTED, FLOAT_ARGUMENTS,
+          FLOAT_ARGUMENTS)
+    special = [float_value(bits) for bits in SPECIAL_FLOATS]
+    check(program, manifest, {
+        'bits_high': lambda f: signed(double_bits(
+            struct.unpack('<I', struct.pack('<f', f))[0]) >> 32, 32),
+        'bits_low': lambda f: signed(double_bits(
+            struct.unpack('<I', struct.pack('<f', f))[0]), 32),
+    }, special)
     print('host_variadics=valid')
 
 

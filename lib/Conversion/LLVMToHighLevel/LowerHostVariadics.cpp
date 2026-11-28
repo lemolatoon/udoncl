@@ -16,6 +16,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 using namespace mlir;
@@ -129,6 +130,42 @@ struct LowerHostVariadicsPass
       callers[caller].push_back(call);
     }
     OpBuilder builder(&getContext());
+    Type i32 = builder.getI32Type();
+    // va_arg before the calls: a double read from a va_list and passed on
+    // is then the bits it was read as.
+    bool readsStack = false;
+    for (Operation *op : listOperations) {
+      auto argument = dyn_cast<LLVM::VaArgOp>(op);
+      if (!argument)
+        continue;
+      builder.setInsertionPoint(op);
+      Location loc = op->getLoc();
+      Type type = argument.getType();
+      std::optional<unsigned> words = slotWords(type);
+      if (!words) {
+        op->emitError() << "cannot lower llvm.va_arg of " << type << ": "
+                        << slotTypes;
+        return signalPassFailure();
+      }
+      Value list = argument.getArg();
+      Value index =
+          LLVM::LoadOp::create(builder, loc, i32, list, /*alignment=*/4);
+      Value value = readSlot(builder, loc, type, index);
+      Value next = LLVM::AddOp::create(builder, loc, index,
+                                       i32Constant(builder, loc, *words));
+      LLVM::StoreOp::create(builder, loc, next, list, /*alignment=*/4);
+      argument.getResult().replaceAllUsesWith(value);
+      if (type.isF64() && failed(useDoubleBits(argument, value, builder)))
+        return signalPassFailure();
+      readsStack = true;
+    }
+    llvm::erase_if(listOperations, [](Operation *op) {
+      if (!isa<LLVM::VaArgOp>(op))
+        return false;
+      op->erase();
+      return true;
+    });
+
     uint64_t stackWords = 0;
     for (auto &[caller, callerCalls] : callers) {
       uint64_t base = stackWords;
@@ -141,8 +178,12 @@ struct LowerHostVariadicsPass
         if (failed(lowerCall(call, base, layout, builder)))
           return signalPassFailure();
     }
+    // The doubles that only reached slots, and the bitcasts of va_arg
+    // doubles that only passed them on.
+    for (Operation *op : deadDoubles.takeVector())
+      if (op->use_empty())
+        op->erase();
 
-    Type i32 = builder.getI32Type();
     for (LLVM::LLVMFuncOp function : functions) {
       function.setFunctionTypeAttr(
           TypeAttr::get(lowerFunctionType(function.getFunctionType())));
@@ -154,7 +195,6 @@ struct LowerHostVariadicsPass
         function.getBody().front().addArgument(i32, function.getLoc());
     }
 
-    bool readsStack = false;
     for (Operation *op : listOperations) {
       builder.setInsertionPoint(op);
       Location loc = op->getLoc();
@@ -172,23 +212,6 @@ struct LowerHostVariadicsPass
                                            /*alignment=*/4);
         LLVM::StoreOp::create(builder, loc, index, copy.getDestList(),
                               /*alignment=*/4);
-      } else if (auto argument = dyn_cast<LLVM::VaArgOp>(op)) {
-        Type type = argument.getType();
-        std::optional<unsigned> words = slotWords(type);
-        if (!words) {
-          op->emitError() << "cannot lower llvm.va_arg of " << type << ": "
-                          << slotTypes;
-          return signalPassFailure();
-        }
-        Value list = argument.getArg();
-        Value index =
-            LLVM::LoadOp::create(builder, loc, i32, list, /*alignment=*/4);
-        Value value = readSlot(builder, loc, type, index);
-        Value next = LLVM::AddOp::create(builder, loc, index,
-                                         i32Constant(builder, loc, *words));
-        LLVM::StoreOp::create(builder, loc, next, list, /*alignment=*/4);
-        argument.getResult().replaceAllUsesWith(value);
-        readsStack = true;
       }
       op->erase();
     }
@@ -232,33 +255,113 @@ struct LowerHostVariadicsPass
     return bits;
   }
 
+  /// Replaces the uses of the va_arg double `value`, a bitcast of the bits
+  /// read from its slot, that need no double: a truncation to float is one
+  /// conversion of the bits and a bitcast to i64 is the bits. A variadic
+  /// argument of another call keeps `value`, which the call lowering
+  /// resolves to the bits; any other use needs a double value.
+  LogicalResult useDoubleBits(LLVM::VaArgOp argument, Value value,
+                              OpBuilder &builder) {
+    auto cast = value.getDefiningOp<LLVM::BitcastOp>();
+    Value bits = cast.getArg();
+    for (OpOperand &use : llvm::make_early_inc_range(value.getUses())) {
+      Operation *user = use.getOwner();
+      if (auto truncation = dyn_cast<LLVM::FPTruncOp>(user);
+          truncation && truncation.getType().isF32()) {
+        builder.setInsertionPoint(truncation);
+        truncation.replaceAllUsesWith(
+            host::DoubleBitsToFloatOp::create(builder, truncation.getLoc(),
+                                              truncation.getType(), bits)
+                .getResult());
+        truncation.erase();
+        continue;
+      }
+      if (auto reinterpretation = dyn_cast<LLVM::BitcastOp>(user);
+          reinterpretation && reinterpretation.getType().isInteger(64)) {
+        reinterpretation.replaceAllUsesWith(bits);
+        reinterpretation.erase();
+        continue;
+      }
+      if (auto call = dyn_cast<LLVM::CallOp>(user);
+          call && call.getVarCalleeType() &&
+          use.getOperandNumber() >= (call.getCallee() ? 0 : 1) +
+                                        call.getVarCalleeType()->getNumParams())
+        continue;
+      return argument.emitError(
+          "va_arg of a double is used as a double value, which the Host does "
+          "not have: it can only be truncated to float, bitcast to i64 or "
+          "passed on as a variadic argument");
+    }
+    deadDoubles.insert(cast);
+    return success();
+  }
+
+  /// The i64 bits of the double variadic argument `value`, which must not
+  /// need a double value: a float promoted to double (converted once, with
+  /// the SystemDouble only a transient of the Udon lowering), a double
+  /// constant, or a va_arg double passed on (the bits it was read as).
+  FailureOr<Value> doubleBits(OpBuilder &builder, Location loc, Value value) {
+    Operation *definition = value.getDefiningOp();
+    Value bits;
+    if (auto extension = dyn_cast_or_null<LLVM::FPExtOp>(definition);
+        extension && extension.getArg().getType().isF32())
+      bits = host::FloatToDoubleBitsOp::create(
+          builder, loc, builder.getI64Type(), extension.getArg());
+    else if (auto constant = dyn_cast_or_null<LLVM::ConstantOp>(definition);
+             constant && isa<FloatAttr>(constant.getValue()))
+      bits = LLVM::ConstantOp::create(
+          builder, loc, builder.getI64Type(),
+          builder.getIntegerAttr(builder.getI64Type(),
+                                 cast<FloatAttr>(constant.getValue())
+                                     .getValue()
+                                     .bitcastToAPInt()));
+    else if (auto reinterpretation =
+                 dyn_cast_or_null<LLVM::BitcastOp>(definition);
+             reinterpretation &&
+             reinterpretation.getArg().getType().isInteger(64))
+      bits = reinterpretation.getArg();
+    else
+      return failure();
+    deadDoubles.insert(definition);
+    return bits;
+  }
+
   /// The i32 words of the slot of the variadic argument `value`.
-  SmallVector<Value, 2> slotValues(OpBuilder &builder, Location loc,
-                                   Value value, DictionaryAttr attributes) {
+  FailureOr<SmallVector<Value, 2>> slotValues(OpBuilder &builder, Location loc,
+                                              Value value,
+                                              DictionaryAttr attributes) {
     Type i32 = builder.getI32Type();
     Type i64 = builder.getI64Type();
     Type type = value.getType();
     if (isa<LLVM::LLVMPointerType>(type))
-      return {LLVM::PtrToIntOp::create(builder, loc, i32, value)};
+      return SmallVector<Value, 2>{
+          LLVM::PtrToIntOp::create(builder, loc, i32, value)};
     if (type.isF32())
-      return {LLVM::BitcastOp::create(builder, loc, i32, value)};
+      return SmallVector<Value, 2>{
+          LLVM::BitcastOp::create(builder, loc, i32, value)};
     if (type.isInteger(32))
-      return {value};
+      return SmallVector<Value, 2>{value};
     if (type.getIntOrFloatBitWidth() < 32) {
       bool isSigned =
           attributes && attributes.get(LLVM::LLVMDialect::getSExtAttrName());
-      return {isSigned ? Value(LLVM::SExtOp::create(builder, loc, i32, value))
-                       : Value(LLVM::ZExtOp::create(builder, loc, i32, value))};
+      return SmallVector<Value, 2>{
+          isSigned ? Value(LLVM::SExtOp::create(builder, loc, i32, value))
+                   : Value(LLVM::ZExtOp::create(builder, loc, i32, value))};
     }
     // A double slot holds the i64 bits of the double.
-    if (type.isF64())
-      value = LLVM::BitcastOp::create(builder, loc, i64, value);
+    if (type.isF64()) {
+      FailureOr<Value> bits = doubleBits(builder, loc, value);
+      if (failed(bits))
+        return failure();
+      value = *bits;
+    }
     Value high = LLVM::LShrOp::create(
         builder, loc, value,
         LLVM::ConstantOp::create(builder, loc, i64,
                                  builder.getI64IntegerAttr(32)));
-    return {LLVM::TruncOp::create(builder, loc, i32, value),
-            LLVM::TruncOp::create(builder, loc, i32, high)};
+    return SmallVector<Value, 2>{
+        LLVM::TruncOp::create(builder, loc, i32, value),
+        LLVM::TruncOp::create(builder, loc, i32, high)};
   }
 
   /// Stores the variadic arguments of `call` into the va stack at
@@ -305,7 +408,16 @@ struct LowerHostVariadicsPass
                                /*isVolatile=*/false);
         value = copy;
       }
-      for (Value slot : slotValues(builder, loc, value, attributes))
+      FailureOr<SmallVector<Value, 2>> slots =
+          slotValues(builder, loc, value, attributes);
+      if (failed(slots))
+        return call.emitError()
+               << "cannot pass variadic argument " << position << " of type "
+               << value.getType()
+               << ": the Host has no double values, so a double variadic "
+                  "argument must be a float promoted to double, a double "
+                  "constant or a double variadic argument";
+      for (Value slot : *slots)
         host::VaStackSetOp::create(builder, loc, slot,
                                    i32Constant(builder, loc, word++));
     }
@@ -323,6 +435,9 @@ struct LowerHostVariadicsPass
     call.removeMemoryEffectsAttr();
     return success();
   }
+
+  /// The double operations whose bits replaced them, erased once unused.
+  llvm::SetVector<Operation *> deadDoubles;
 };
 
 } // namespace
