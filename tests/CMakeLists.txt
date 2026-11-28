@@ -1272,6 +1272,18 @@ add_test(NAME udonlibc-printf-expand
     ${udonlibc_printf_arguments}
 )
 set_tests_properties(udonlibc-printf-expand PROPERTIES TIMEOUT 600)
+# qsort, qsort_r and bsearch in Udon with constant comparators, which are
+# specialized, and with a comparator chosen at run time.
+add_test(NAME udonlibc-sort
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_sort.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-sort"
+    ${udonlibc_printf_arguments}
+)
+set_tests_properties(udonlibc-sort PROPERTIES TIMEOUT 600)
 add_test(NAME udonlibc-cmake-package
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_package.py"
