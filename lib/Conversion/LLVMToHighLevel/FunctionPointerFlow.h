@@ -12,6 +12,7 @@
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
 #include <utility>
@@ -37,12 +38,16 @@ struct FunctionSources {
 /// location without fields may be any field.
 struct FunctionPointerLocation {
   mlir::Operation *root = nullptr;
+  /// The root is an alloca whose address does not escape: only accesses
+  /// through its own address reach it.
+  bool privateRoot = false;
   std::optional<int64_t> offset;
   bool anyField = true;
   llvm::SmallVector<std::pair<mlir::StringAttr, int64_t>, 2> fields;
 
   bool operator==(const FunctionPointerLocation &other) const;
-  /// Two objects never alias; otherwise the fields must agree.
+  /// Two objects never alias, nor a private object and an access through
+  /// a pointer of unknown origin; otherwise the fields must agree.
   bool mayAlias(const FunctionPointerLocation &other) const;
 };
 
@@ -87,6 +92,8 @@ private:
   llvm::DenseMap<mlir::Value, FunctionSources> values;
   llvm::DenseMap<mlir::Operation *, FunctionSources> returns;
   llvm::SmallVector<std::pair<FunctionPointerLocation, FunctionSources>> memory;
+  /// The allocas whose addresses do not escape.
+  llvm::DenseSet<mlir::Operation *> privateAllocas;
   /// The TBAA structure type descriptors of the module, by name.
   llvm::DenseMap<mlir::StringAttr,
                  llvm::SmallVector<mlir::LLVM::TBAATypeDescriptorAttr, 1>>

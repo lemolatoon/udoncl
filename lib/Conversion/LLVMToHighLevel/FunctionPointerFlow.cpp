@@ -9,7 +9,9 @@
 // unless both have struct-path TBAA fields and the fields differ, which is
 // the strict aliasing that Clang's own TBAA metadata states; by the same
 // rule, a pointer loaded or stored with the TBAA type of a data pointer
-// holds no function. A value whose
+// holds no function. An alloca whose address does not escape is reached
+// only through its own address, so it aliases no access through a pointer
+// of unknown origin. A value whose
 // origin the analysis does not follow (an integer cast to a pointer, the
 // result of a declared function, an aggregate, a va_arg) may be any
 // function.
@@ -42,6 +44,8 @@ bool FunctionPointerLocation::mayAlias(
   if (root && other.root)
     return root == other.root &&
            (!offset || !other.offset || *offset == *other.offset);
+  if ((root && privateRoot) || (other.root && other.privateRoot))
+    return false;
   if (anyField || other.anyField)
     return true;
   for (const auto &field : fields)
@@ -138,6 +142,33 @@ bool accessesDataPointer(ArrayAttr tags) {
   return false;
 }
 
+/// Whether the address `pointer` (an alloca or an address computed from it)
+/// may be used other than to access its own memory: stored as a value,
+/// passed to a call, returned, selected, compared or cast. Loads, stores to
+/// it, GEPs and the intrinsics that only access the memory they are given
+/// keep it private.
+bool escapes(Value pointer) {
+  for (OpOperand &use : pointer.getUses()) {
+    Operation *user = use.getOwner();
+    if (isa<LLVM::LoadOp, LLVM::VaStartOp, LLVM::VaEndOp, LLVM::VaCopyOp,
+            LLVM::LifetimeStartOp, LLVM::LifetimeEndOp, LLVM::MemcpyOp,
+            LLVM::MemcpyInlineOp, LLVM::MemmoveOp, LLVM::MemsetOp>(user))
+      continue;
+    if (auto store = dyn_cast<LLVM::StoreOp>(user)) {
+      if (store.getAddr() == pointer && store.getValue() != pointer)
+        continue;
+      return true;
+    }
+    if (auto gep = dyn_cast<LLVM::GEPOp>(user)) {
+      if (gep.getBase() == pointer && !escapes(gep.getResult()))
+        continue;
+      return true;
+    }
+    return true;
+  }
+  return false;
+}
+
 /// The TBAA name of an identified `struct.<tag>` type, without the
 /// uniquing suffix of a linked module.
 std::optional<StringRef> structureName(LLVM::LLVMStructType structure) {
@@ -184,6 +215,10 @@ FunctionPointerFlow::FunctionPointerFlow(ModuleOp module, SymbolTable &symbols,
     : module(module), symbols(symbols), layout(module), functions(functions) {
   for (auto [index, function] : llvm::enumerate(functions))
     indices[function] = index;
+  module.walk([&](LLVM::AllocaOp alloca) {
+    if (!escapes(alloca.getResult()))
+      privateAllocas.insert(alloca);
+  });
   // The structure type descriptors that the accesses name.
   llvm::SmallPtrSet<Attribute, 16> seen;
   std::function<void(LLVM::TBAATypeDescriptorAttr)> collect =
@@ -257,8 +292,10 @@ FunctionPointerLocation FunctionPointerFlow::locate(Value address,
   }
   if (auto global = base.getDefiningOp<LLVM::AddressOfOp>())
     location.root = symbols.lookup<LLVM::GlobalOp>(global.getGlobalName());
-  else if (auto alloca = base.getDefiningOp<LLVM::AllocaOp>())
+  else if (auto alloca = base.getDefiningOp<LLVM::AllocaOp>()) {
     location.root = alloca;
+    location.privateRoot = privateAllocas.contains(alloca);
+  }
   if (location.root)
     location.offset = offset;
   // The structure path of the access: its base structure, then each

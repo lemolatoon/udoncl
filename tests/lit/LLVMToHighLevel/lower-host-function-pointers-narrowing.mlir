@@ -363,3 +363,69 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
     llvm.return %r : i32
   }
 }
+
+// -----
+
+// A local whose address does not escape (only loads, stores, GEPs and
+// intrinsics such as va_start and memcpy use it) is reached only through
+// its own address, so no access through a pointer of unknown origin aliases
+// it. The va_list of a variadic call (vfprintf's) is loaded from one and
+// stored into another with a scalar `any pointer` access, which would
+// otherwise read every function stored through an unknown pointer and
+// store them where every such load sees them.
+
+#root = #llvm.tbaa_root<id = "Simple C/C++ TBAA">
+#char = #llvm.tbaa_type_desc<id = "omnipotent char", members = {<#root, 0>}>
+#any = #llvm.tbaa_type_desc<id = "any pointer", members = {<#char, 0>}>
+#int = #llvm.tbaa_type_desc<id = "int", members = {<#char, 0>}>
+#file = #llvm.tbaa_type_desc<id = "file", members = {<#int, 0>, <#any, 4>, <#any, 8>}>
+#get = #llvm.tbaa_tag<base_type = #file, access_type = #any, offset = 4>
+#flush = #llvm.tbaa_tag<base_type = #file, access_type = #any, offset = 8>
+#scalar = #llvm.tbaa_tag<base_type = #any, access_type = #any, offset = 0>
+
+// CHECK-LABEL: llvm.func @call_flush(
+// CHECK-NOT: __udoncl_indirect_call
+// CHECK: llvm.call @flush_stdout(
+// CHECK-NOT: __udoncl_indirect_call
+module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
+  llvm.func @get_stdin(%p: !llvm.ptr) -> i32 {
+    %0 = llvm.mlir.constant(1 : i32) : i32
+    llvm.return %0 : i32
+  }
+  llvm.func @flush_stdout(%p: !llvm.ptr) -> i32 {
+    %0 = llvm.mlir.constant(2 : i32) : i32
+    llvm.return %0 : i32
+  }
+  llvm.func @open(%p: !llvm.ptr) {
+    %get = llvm.mlir.addressof @get_stdin : !llvm.ptr
+    %flush = llvm.mlir.addressof @flush_stdout : !llvm.ptr
+    %q = llvm.getelementptr inbounds %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+    llvm.store %get, %q {alignment = 4 : i64, tbaa = [#get]} : !llvm.ptr, !llvm.ptr
+    %r = llvm.getelementptr inbounds %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    llvm.store %flush, %r {alignment = 4 : i64, tbaa = [#flush]} : !llvm.ptr, !llvm.ptr
+    llvm.return
+  }
+  llvm.func @print(%p: !llvm.ptr, ...) {
+    %one = llvm.mlir.constant(1 : i32) : i32
+    %ap = llvm.alloca %one x !llvm.ptr {alignment = 4 : i64} : (i32) -> !llvm.ptr
+    llvm.intr.vastart %ap : !llvm.ptr
+    %list = llvm.load %ap {alignment = 4 : i64, tbaa = [#scalar]} : !llvm.ptr -> !llvm.ptr
+    llvm.call @engine(%p, %list) : (!llvm.ptr, !llvm.ptr) -> ()
+    llvm.intr.vaend %ap : !llvm.ptr
+    llvm.return
+  }
+  llvm.func @engine(%p: !llvm.ptr, %list: !llvm.ptr) {
+    %one = llvm.mlir.constant(1 : i32) : i32
+    %saved = llvm.alloca %one x !llvm.ptr {alignment = 4 : i64} : (i32) -> !llvm.ptr
+    llvm.store %list, %saved {alignment = 4 : i64, tbaa = [#scalar]} : !llvm.ptr, !llvm.ptr
+    %copy = llvm.alloca %one x !llvm.ptr {alignment = 4 : i64} : (i32) -> !llvm.ptr
+    llvm.intr.vacopy %saved to %copy : !llvm.ptr, !llvm.ptr
+    llvm.return
+  }
+  llvm.func @call_flush(%p: !llvm.ptr) -> i32 {
+    %q = llvm.getelementptr inbounds %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    %f = llvm.load %q {alignment = 4 : i64, tbaa = [#flush]} : !llvm.ptr -> !llvm.ptr
+    %r = llvm.call %f(%p) : !llvm.ptr, (!llvm.ptr) -> i32
+    llvm.return %r : i32
+  }
+}

@@ -171,7 +171,10 @@ def LowerHostFunctionPointersPass
     a pointer loaded or stored with the TBAA type of a data pointer
     (`p1 <pointee>`, below the `any pointer` of a function pointer) holds no
     function, so the free list of a heap does not mix the fields of the
-    structures it hands out. A callee with an
+    structures it hands out. An alloca whose address does not escape (only
+    loads, stores to it, GEPs and memory intrinsics such as va_start use
+    it) aliases no access through a pointer of unknown origin, so the
+    va_list of vfprintf carries no function. A callee with an
     origin the analysis does not follow (an integer cast to a pointer, the
     result of a declared function, an aggregate, a va_arg) may be every
     address-taken function of the signature. Function pointers copied by
