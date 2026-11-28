@@ -22,6 +22,49 @@ def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
                "Host library modules (.mlir or .mlirbc) to resolve undefined symbols from">
   ];
 }
+def ExpandConstantFormatPrintfPass
+    : Pass<"vrc-expand-constant-format-printf", "mlir::ModuleOp"> {
+  let summary = "Expand constant-format printf calls into UdonLibC output primitives";
+  let description = [{
+    A call of `printf`, `fprintf` on stdout or stderr, `snprintf` or
+    `sprintf` (or their `__i_` names of the integer variant,
+    UdonLibC::printf_int) whose callee is an external variadic declaration
+    of the C signature and whose format is a constant string (the address
+    of a constant global, or a constant offset into one) is replaced by
+    calls of the UdonLibC output primitives
+    (libraries/udonlibc/src/stdio/print.h), one per literal text run or
+    conversion, so it needs neither the vfprintf engine nor the va stack.
+    The primitives thread the count of bytes produced so far from 0 to the
+    result of the call: the stream forms `__udonlibc_print_*` take the
+    FILE (`__udonlibc_stream(1)` for printf, the `__udonlibc_stream(1)` or
+    `(2)` of fprintf), and the string forms `__udonlibc_string_print_*`
+    take the buffer and its size (SIZE_MAX for sprintf), followed by
+    `__udonlibc_string_print_end`, which stores the terminator. A literal
+    run of two or more bytes is a private constant shared by every call, a
+    single byte is a constant %c.
+
+    The format is read as Picolibc's vfprintf reads it. The pass covers
+    `%d %i %u %x %X %o %c %s %p %%` with the flags `-+ #0` (and the
+    ignored `'`), a literal or `*` width and precision, and the length
+    modifiers `hh h l ll j z t` of the integer conversions: a 64-bit
+    argument (long, long long, intmax_t on the SPIR Host) is the int64
+    primitive, every other the int32 one, with hh and h narrowing the int
+    argument first. Each variadic argument must have the type of its
+    promoted C argument. Any other call keeps the generic path: float
+    conversions, positional arguments, `%n`, length modifiers of `%c %s
+    %p`, `L`, `%%` with flags, unknown or cut-off conversions, widths or
+    precisions that mix digits and `*`, missing or mistyped arguments, a
+    format that is not a constant string, stdin or another stream, a
+    callee the module defines, and a primitive name taken by a symbol of
+    another type.
+
+    The pass runs before the Host link libraries are linked, so the
+    primitives an expansion introduces are resolved from UdonLibC with
+    archive semantics and the engine is linked only for the calls that
+    keep it. The format strings and the family declarations left without
+    uses are erased.
+  }];
+}
 def LowerHostVariadicsPass
     : Pass<"vrc-lower-host-variadics", "mlir::ModuleOp"> {
   let summary = "Lower Host C varargs to a dedicated Udon va stack";
