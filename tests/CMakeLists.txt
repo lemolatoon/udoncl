@@ -1305,8 +1305,9 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-host PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-example-artifact)
-  # Long runs of the Host: the default target holds the ice block, and a
-  # heated corner leaves the far cells ice.
+  # Long runs of the Host: under gravity 1e-6 A/fs^2 and friction 0.003 /fs a
+  # 200 K target holds the ice block, and a heated corner leaves the far
+  # cells ice.
   add_test(NAME water-md-ice-holds
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
