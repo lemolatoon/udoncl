@@ -7,6 +7,11 @@ conversions and its float engines. The exported Udon assembly is evaluated
 with the interpreter of udon_uasm.py, and the formatted bytes, read back
 through an export, are compared with the expected strings, which are those
 of the native test (tests/runtime/udonlibc_printf.c).
+
+A Host that formats only into strings defines no stdio hook. A second Host
+defines udonlibc_write over two capture buffers and checks printf, fprintf,
+vprintf and vfprintf on stdout and stderr, a write that fails part of the
+way and stdin, which is not open for writing.
 """
 
 import argparse
@@ -213,6 +218,103 @@ UDONCL_EXPORT int out_word(int index) {{
 '''
 
 
+# printf, fprintf, vprintf and vfprintf over the Host's own udonlibc_write,
+# which captures stdout and stderr and accepts at most `space` bytes in
+# total when it is not negative.
+STREAMS = r'''
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <udoncl/export.h>
+#include <udonlibc/stdio_hooks.h>
+
+UDONCL_PROGRAM("udonlibc_printf_streams");
+
+static char out[128];
+static char err[128];
+static int out_length;
+static int err_length;
+static int space = -1;
+
+int udonlibc_write(int fd, const void *buf, size_t n) {
+  const char *bytes = buf;
+  if (fd != 1 && fd != 2)
+    return -1;
+  int count = 0;
+  while ((size_t)count < n && space != 0) {
+    if (space > 0)
+      --space;
+    if (fd == 1)
+      out[out_length++ & 127] = bytes[count];
+    else
+      err[err_length++ & 127] = bytes[count];
+    ++count;
+  }
+  return count;
+}
+
+int udonlibc_read(int fd, void *buf, size_t n) {
+  (void)fd;
+  (void)buf;
+  (void)n;
+  return 0;
+}
+
+static int forward_printf(const char *format, ...) {
+  va_list ap;
+  va_start(ap, format);
+  int result = vprintf(format, ap);
+  va_end(ap);
+  return result;
+}
+
+static int forward_fprintf(FILE *stream, const char *format, ...) {
+  va_list ap;
+  va_start(ap, format);
+  int result = vfprintf(stream, format, ap);
+  va_end(ap);
+  return result;
+}
+
+static FILE *output(int fd) { return fd == 1 ? stdout : stderr; }
+
+UDONCL_EXPORT int print_case(int x, float f) {
+  return printf("%d|%.2f|%s\n", x, f, "ok");
+}
+UDONCL_EXPORT int eprint_case(int x) { return fprintf(stderr, "e%05x", x); }
+UDONCL_EXPORT int vprint_case(int x) {
+  return forward_printf("<%*d>", 6, x);
+}
+UDONCL_EXPORT int vfprint_case(int fd, int x) {
+  return forward_fprintf(output(fd), "%2$s:%1$lld", (long long)x * 3, "v");
+}
+UDONCL_EXPORT int stdin_case(int x) { return fprintf(stdin, "%d", x); }
+UDONCL_EXPORT int set_space(int bytes) {
+  space = bytes;
+  return 0;
+}
+UDONCL_EXPORT int reset(int fd) {
+  out_length = err_length = 0;
+  space = -1;
+  clearerr(stdin);
+  clearerr(stdout);
+  clearerr(stderr);
+  return fd;
+}
+UDONCL_EXPORT int error_flag(int fd) {
+  return ferror(fd == 0 ? stdin : output(fd));
+}
+UDONCL_EXPORT int captured_length(int fd) {
+  return fd == 1 ? out_length : err_length;
+}
+UDONCL_EXPORT int captured_word(int fd, int index) {
+  int word;
+  memcpy(&word, (fd == 1 ? out : err) + 4 * (index & 31), 4);
+  return word;
+}
+'''
+
+
 def host_source():
     tables = ''.join([
         table('int_formats', [case[0] for case in INT_CASES]),
@@ -340,6 +442,48 @@ def check_bounds(runner, failures):
         failures.append(f'vsnprintf n=4: {result} {runner.out(5)!r}')
 
 
+def captured(runner, fd):
+    count = runner.call('captured_length', fd)
+    words = [runner.call('captured_word', fd, index)
+             for index in range((count + 3) // 4)]
+    return b''.join(struct.pack('<i', word) for word in words)[:count]
+
+
+def check_streams(runner, failures):
+    def expect(label, result, expected_result, out, err):
+        actual = (result, captured(runner, 1), captured(runner, 2))
+        if actual != (expected_result, out, err):
+            failures.append(f'{label}: {actual}, expected '
+                            f'{(expected_result, out, err)}')
+
+    runner.call('reset', 0)
+    expect('printf', runner.call('print_case', -7, 2.5), 11,
+           b'-7|2.50|ok\n', b'')
+    expect('fprintf', runner.call('eprint_case', 0xab), 6,
+           b'-7|2.50|ok\n', b'e000ab')
+    expect('vprintf', runner.call('vprint_case', 42), 8,
+           b'-7|2.50|ok\n<    42>', b'e000ab')
+    expect('vfprintf', runner.call('vfprint_case', 2, -1431655766), 13,
+           b'-7|2.50|ok\n<    42>', b'e000abv:-4294967298')
+    for fd in (1, 2):
+        if runner.call('error_flag', fd):
+            failures.append(f'error indicator of {fd} after the writes')
+    # A write that fails part of the way ends the conversion with a
+    # negative result and sets the error indicator.
+    runner.call('reset', 0)
+    runner.call('set_space', 3)
+    result = runner.call('vfprint_case', 1, 5)
+    if result >= 0 or captured(runner, 1) != b'v:1' or not runner.call(
+            'error_flag', 1):
+        failures.append(f'failed write: {result} {captured(runner, 1)!r}')
+    # stdin is not open for writing.
+    runner.call('reset', 0)
+    result = runner.call('stdin_case', 1)
+    if (result != -1 or captured(runner, 1) or captured(runner, 2) or
+            runner.call('error_flag', 0)):
+        failures.append(f'stdin: {result}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', required=True, type=Path)
@@ -370,6 +514,10 @@ def main():
     failures = []
     check_strings(runner, failures)
     check_bounds(runner, failures)
+
+    program, manifest, assembly = compile_program(
+        args, output, 'streams', STREAMS)
+    check_streams(Runner(program, manifest), failures)
     assert not failures, '\n'.join(failures)
     print('udonlibc_printf=passed')
 

@@ -3,6 +3,7 @@
 // hooks: they record what each stream writes and which streams are flushed,
 // can accept fewer bytes or fail, and read a scripted input.
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <udonlibc/stdio_hooks.h>
@@ -212,6 +213,60 @@ static void check_write_errors(void) {
   CHECK(ferror(stdin));
 }
 
+static int forward_printf(const char *format, ...) {
+  va_list ap;
+  va_start(ap, format);
+  int result = vprintf(format, ap);
+  va_end(ap);
+  return result;
+}
+
+static int forward_fprintf(FILE *stream, const char *format, ...) {
+  va_list ap;
+  va_start(ap, format);
+  int result = vfprintf(stream, format, ap);
+  va_end(ap);
+  return result;
+}
+
+// printf, fprintf, vprintf and vfprintf write through udonlibc_write and
+// return the bytes written.
+static void check_printf(void) {
+  reset();
+  CHECK(printf("%d-%s", 42, "ok") == 5);
+  CHECK(fprintf(stderr, "[%5.1f]", 2.5f) == 7);
+  CHECK(fprintf(stdout, "%c%%\n", 'x') == 3);
+  CHECK(wrote(1, "42-okx%\n"));
+  CHECK(wrote(2, "[  2.5]"));
+  CHECK(printf("") == 0);
+  CHECK(forward_printf("%2$s%1$lld", -4294967296LL, "v") == 12);
+  CHECK(forward_fprintf(stderr, "%x", 0xabcu) == 3);
+  CHECK(wrote(1, "42-okx%\nv-4294967296"));
+  CHECK(wrote(2, "[  2.5]abc"));
+  CHECK(!ferror(stdout) && !ferror(stderr));
+
+  // A failed write ends the conversion: the result is negative and the
+  // error indicator of the stream is set.
+  reset();
+  write_space = 3;
+  CHECK(printf("%s", "hello") < 0);
+  CHECK(ferror(stdout));
+  CHECK(wrote(1, "hel"));
+  reset();
+  write_fails = 1;
+  CHECK(fprintf(stderr, "x") < 0);
+  CHECK(ferror(stderr));
+  // A short write is completed by another call.
+  reset();
+  write_chunk = 1;
+  CHECK(printf("%05d", 12) == 5);
+  CHECK(wrote(1, "00012"));
+  // stdin is not open for writing: vfprintf returns EOF and writes nothing.
+  reset();
+  CHECK(fprintf(stdin, "x") == EOF);
+  CHECK(write_calls == 0 && !ferror(stdin));
+}
+
 static void check_input(void) {
   reset();
   feed("x\xffy", 3);
@@ -317,6 +372,7 @@ int udonlibc_stdio_tests(udonlibc_test_failure *failure) {
   check_output();
   check_short_writes();
   check_write_errors();
+  check_printf();
   check_input();
   check_fgets();
   check_fread();

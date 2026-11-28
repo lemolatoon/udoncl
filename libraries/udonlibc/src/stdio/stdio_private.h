@@ -66,10 +66,8 @@ int __udonlibc_put_string(char c, FILE *stream);
    .pos = (buffer),                                                            \
    .space = (n) ? (n) - 1 : 0}
 
-// Picolibc's vfprintf (picolibc_vfprintf.c), and its copy that writes only
-// to a string sink (picolibc_vfprintf_string.c).
-int vfprintf(FILE *__restrict stream, const char *__restrict format,
-             __gnuc_va_list ap);
+// The copy of Picolibc's vfprintf (picolibc_vfprintf.c) that writes only to
+// a string sink (picolibc_vfprintf_string.c).
 int __udonlibc_string_vfprintf(FILE *__restrict stream,
                                const char *__restrict format,
                                __gnuc_va_list ap);

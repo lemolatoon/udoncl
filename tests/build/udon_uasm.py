@@ -228,8 +228,10 @@ class Program:
 
     def __init__(self, text, raw_heap_slot=None, raw_heap=b''):
         """`raw_heap` initializes the SystemInt32Array `raw_heap_slot` (the
-        manifest's raw heap initializer, raw-heap.bytes)."""
+        manifest's raw heap initializer, raw-heap.bytes). Like the binding,
+        the last word is padded with zero bytes."""
         self.raw_heap_slot = raw_heap_slot
+        raw_heap += bytes(-len(raw_heap) % 4)
         self.raw_heap = list(struct.unpack(f'<{len(raw_heap) // 4}i',
                                            raw_heap))
         self.data = {}

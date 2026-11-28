@@ -74,10 +74,21 @@ size_t fread(void *__restrict __ptr, size_t __size, size_t __nmemb,
              FILE *__restrict __stream);
 
 /*
- * The printf family into strings: Picolibc's vfprintf with every
- * conversion except %n and wide characters, positional arguments included.
- * %e %f %g %a format the double a float argument is promoted to.
+ * The printf family: Picolibc's vfprintf with every conversion except %n
+ * and wide characters, positional arguments included. %e %f %g %a format
+ * the double a float argument is promoted to. printf, fprintf, vprintf and
+ * vfprintf write each byte through udonlibc_write and return the bytes
+ * written, or a negative value with the error indicator set when a write
+ * fails; stdin is not open for writing (EOF).
  */
+int printf(const char *__restrict __format, ...)
+    __attribute__((__format__(__printf__, 1, 2)));
+int fprintf(FILE *__restrict __stream, const char *__restrict __format, ...)
+    __attribute__((__format__(__printf__, 2, 3)));
+int vprintf(const char *__restrict __format, __gnuc_va_list __ap)
+    __attribute__((__format__(__printf__, 1, 0)));
+int vfprintf(FILE *__restrict __stream, const char *__restrict __format,
+             __gnuc_va_list __ap) __attribute__((__format__(__printf__, 2, 0)));
 int sprintf(char *__restrict __s, const char *__restrict __format, ...)
     __attribute__((__format__(__printf__, 2, 3)));
 int snprintf(char *__restrict __s, size_t __n, const char *__restrict __format,

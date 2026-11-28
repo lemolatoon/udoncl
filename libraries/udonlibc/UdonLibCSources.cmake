@@ -93,6 +93,7 @@ set(UDONLIBC_SOURCES
   src/math/rounding.c
   src/math/sign.c
   src/stdio/flush.c
+  src/stdio/printf.c
   src/stdio/read.c
   src/stdio/snprintf.c
   src/stdio/stream.c
