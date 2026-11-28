@@ -24,33 +24,43 @@ def LinkHostLibrariesPass : Pass<"vrc-link-host-libraries", "mlir::ModuleOp"> {
 }
 def LowerHostVariadicsPass
     : Pass<"vrc-lower-host-variadics", "mlir::ModuleOp"> {
-  let summary = "Lower Host C varargs to a raw-heap argument buffer";
+  let summary = "Lower Host C varargs to a dedicated Udon va stack";
   let description = [{
     Clang -target spir keeps the va_arg instruction, and no backend fixes a
     variadic calling convention for SPIR, so UdonCL defines one on the LLVM
     dialect of the whole linked Host program (after LinkHostLibraries,
     before the cleanup and raise passes).
 
-    Every variadic function, defined or declared, takes a trailing `ptr` in
-    place of `...`. Each caller has one argument buffer, an entry-block
-    alloca of 4-byte words as large as its largest variadic call; a
-    variadic call stores its variadic arguments into it at consecutive
-    slots and passes its address (a null pointer when it has no variadic
-    arguments) instead, and is no longer a tail call. Every slot is 4-byte
-    aligned: an integer of at most 32 bits (zero- or sign-extended to i32
-    as its argument attributes say), a float or a pointer takes 4 bytes,
-    an i64 or a double 8 bytes, without 8-byte alignment. A double slot
-    holds the i64 bits of the double. A byval structure is copied into an
-    entry-block alloca of the caller and the slot holds the copy's address.
+    The variadic arguments live in the va stack, one Udon `SystemInt32Array`
+    of the program separate from the raw heap (`udonhl.va_stack_get` and
+    `udonhl.va_stack_set`), and a C `va_list` (`void *`, 4 bytes) holds a
+    word index into it. The Host has no recursion and the whole program is
+    visible, so every function that makes variadic calls owns a static
+    region of the va stack, as large as its largest variadic call; the
+    regions are disjoint and the module attribute `vrc.va_stack_words` is
+    their total length.
 
-    `va_start` stores the trailing pointer into the va_list, `va_copy`
-    copies the pointer, `va_end` is erased, and `va_arg` loads at the
-    pointer the va_list holds (a double as i64 bits and a bitcast) and
-    stores the pointer advanced by the slot size back. Other variadic
-    argument types (structures by value, vectors, wider integers, Udon
-    object pointers), `va_start` outside a variadic function and a module
-    without 32-bit pointers are errors.
+    Every variadic function, defined or declared, takes a trailing `i32`,
+    the word index of its first variadic argument, in place of `...`. A
+    variadic call stores its variadic arguments into its caller's region at
+    consecutive words, at constant indices, passes the region's index (0
+    when it has no variadic arguments) instead, and is no longer a tail
+    call. An integer of at most 32 bits (zero- or sign-extended to i32 as
+    its argument attributes say), a float (as its bits) or a pointer (as its
+    byte address) takes one word, an i64 or a double (as its i64 bits) two
+    words, low word first as in the raw heap. A byval structure is copied
+    into an entry-block alloca of the caller in the raw heap and its word
+    holds the copy's byte address.
+
+    `va_start` stores the trailing index into the va_list, `va_copy` copies
+    the index, `va_end` is erased, and `va_arg` reads the words at the index
+    the va_list holds and stores the index advanced by the slot words back.
+    A va_list is a plain i32, so it may be stored in memory or passed as a
+    value. Other variadic argument types (structures by value, vectors,
+    wider integers, Udon object pointers), `va_start` outside a variadic
+    function and a module without 32-bit pointers are errors.
   }];
+  let dependentDialects = ["vrc::udonhl::UdonHLDialect"];
 }
 def RewriteIntrinsicsToLibcallsPass
     : Pass<"vrc-rewrite-intrinsics-to-libcalls", "mlir::ModuleOp"> {

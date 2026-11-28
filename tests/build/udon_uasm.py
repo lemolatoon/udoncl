@@ -178,6 +178,11 @@ STATIC_EXTERNS = {
         'op_Equality': lambda a, b: a == b,
         'op_Inequality': lambda a, b: a != b,
     },
+    # The constructor of an array the program creates itself, such as the
+    # va stack.
+    'SystemInt32Array': {
+        'ctor': lambda length: [0] * length,
+    },
     'SystemBitConverter': {
         'Int32BitsToSingle': bits_to_single,
         'SingleToInt32Bits': single_to_bits,
