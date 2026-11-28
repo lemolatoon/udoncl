@@ -53,7 +53,7 @@ The units are Å, fs, g/mol, kcal/mol and K.
 | Liquid | A molecule whose tetrahedral order q (four nearest neighbors within 3.2 Å) is below 0.8 |
 
 The model starts the block at rest instead of drawing Maxwell–Boltzmann
-velocities. The bath heats the block to its targets within about 1 ps (100
+velocities. The bath heats the block to its targets within about 2 ps (200
 steps at the default friction). Starting at rest needs no random state on the
 Host, and it is the same start that a late join pre-melts from.
 
@@ -61,21 +61,30 @@ Host, and it is the same start that a late join pre-melts from.
 
 | Parameter | Default | Set by |
 | --- | --- | --- |
-| Target temperature of every cell | 230 K (2300 in 0.1 K units) | `set_temperature_grid` |
-| Gravity toward −y | 1e-7 Å/fs² (about 460 bar at the floor of the block) | `set_parameters` |
-| Friction γ | 0.01 /fs | `set_parameters` |
+| Target temperature of every cell | 200 K (2000 in 0.1 K units) | `set_temperature_grid` |
+| Gravity toward −y | 1e-6 Å/fs² (about 4600 bar at the floor of the block) | `set_parameters` |
+| Friction γ | 0.003 /fs | `set_parameters` |
 | Bath seed | the argument of `initialize` | `initialize` |
 | Steps per call | the argument of `step` | `step` |
 
 mW ice Ih melts at about 274.6 K in bulk. The block is about 5 nm across,
 and a third of its molecules are surface molecules, so its surface premelts
-and it melts lower. At 230 K it stays ice: in the native long run
-(`water-md-ice-holds`) the liquid share of a resting block stays near 0.07,
-mostly surface molecules whose order is below 0.8. At 250 K the surface film
-keeps thickening, and the share grows from 0.05 to 0.14 in 150 ps and to 0.17
-in 300 ps. At 450 K a cell melts to a liquid fraction of about 650 per mille
-within 5 ps; with a 2 × 2 × 2-cell corner at 450 K, the cells two or more
-cells away stay near 0.08 for 150 ps at 230 K (0.23 at 250 K).
+and it melts lower; the default gravity presses on it and lowers its melting
+point further. At 200 K it stays ice: in the native long run
+(`water-md-ice-holds`) the liquid share of a resting block goes from 0.06 to
+0.08 in 150 ps, mostly surface molecules whose order is below 0.8. At 230 K
+the share reaches 0.11 to 0.16 in 150 ps. At 450 K a cell melts to a liquid
+fraction of about 650 per mille within 5 ps; with a 2 × 2 × 2-cell corner at
+450 K, the corner melts to about 0.6 and the cells two or more cells away
+stay at about 0.10 for 150 ps at 200 K.
+
+The default gravity and friction let melted water flow. With the whole block
+pre-melted for 5 ps at 450 K and then held at 300 K
+(`water-md-liquid-slumps`), the top of the liquid drops 5.5 Å in 20 ps, its
+mean height 3.9 Å, and it spreads to 114 % of the ice block's floor area.
+At 1e-7 Å/fs² and 0.01 /fs it keeps the shape of the block. Friction of
+0.001 /fs or less lets the liquid outrun the neighbor list, which then misses
+close pairs.
 
 ## Exports
 
@@ -95,7 +104,7 @@ readback is pending, every other method of the binding returns `StatusBusy`
 
 | C export | U# method | Behaviour |
 | --- | --- | --- |
-| `int initialize(int seed)` | `StartInitialize(int seed, receiver, event)` | Creates the Device objects and builds the ice block at rest. Builds its neighbor list and computes its forces. Sets the grid to 230 K and gravity and friction to their defaults. |
+| `int initialize(int seed)` | `StartInitialize(int seed, receiver, event)` | Creates the Device objects and builds the ice block at rest. Builds its neighbor list and computes its forces. Sets the grid to 200 K and gravity and friction to their defaults. |
 | `int step(int steps)` | `StartStep(int steps, receiver, event)` | Advances `steps` steps of 10 fs (0 does nothing, a negative count is `CL_INVALID_VALUE`). Every step ends in `particles`. |
 | `int set_temperature_grid(udon_int32_array_t grid)` | `StartSetTemperatureGrid(int[] grid, receiver, event)` | Sets the 512 targets (0.1 K units, each in [0, 10000]) and uploads the whole grid. A wrong length or value is `CL_INVALID_VALUE`. |
 | `int set_parameters(float gravity, float friction)` | `TrySetParameters(float gravity, float friction, out int result)` | Sets gravity and friction for the next steps. Both must be finite, and the friction must not be negative. |
@@ -237,10 +246,17 @@ The CTest tests that need the native renderer
   - the pre-melt of half the cells;
   - the dispatch trace: every step ends in `particles`.
 - `water-md-ice-holds` (`water_md_host.py host --check ice_holds`) runs the
-  Host for two 150 ps runs: a resting block at the default 230 K, whose
+  Host for two 150 ps runs at the defaults: a resting block at 200 K, whose
   liquid share must stay below 0.10 without growing, and a block with a
   2 × 2 × 2-cell corner at 450 K, whose corner must melt (above 0.45) while
   the cells beyond x or z index 4 stay below 0.12.
+- `water-md-liquid-slumps` (`water_md_host.py host --check liquid_slumps`)
+  pre-melts the whole block for 500 steps at 450 K and runs 2000 steps at
+  300 K with the default gravity and friction. From the pre-melted state the
+  top of the liquid (98th percentile of the height) must drop at least
+  3.5 Å and its mean height at least 3.0 Å, and its floor area must reach
+  the ice block's. The bath must hold 300 ± 15 K and fewer than 20 molecules
+  may evaporate.
 
 ## Unity Package Sample
 
