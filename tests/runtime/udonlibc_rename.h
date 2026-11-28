@@ -101,6 +101,8 @@ void *bsearch(const void *, const void *, size_t, size_t,
 #pragma redefine_extname feof udonlibc_feof
 #pragma redefine_extname ferror udonlibc_ferror
 #pragma redefine_extname clearerr udonlibc_clearerr
+#pragma redefine_extname fdevopen udonlibc_fdevopen
+#pragma redefine_extname fclose udonlibc_fclose
 #pragma redefine_extname printf udonlibc_printf
 #pragma redefine_extname fprintf udonlibc_fprintf
 #pragma redefine_extname sprintf udonlibc_sprintf

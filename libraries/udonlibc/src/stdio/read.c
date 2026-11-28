@@ -1,17 +1,44 @@
-// Input over udonlibc_read. Nothing is buffered: fgetc and fgets read one
+// Input over udonlibc_read, or the get function of a user stream. Nothing is
+// buffered: fgetc and fgets read one
 // byte per call, so no byte past a newline is consumed. The end-of-file
 // indicator is sticky (C11 7.21.7.1): once it is set, no input is read
 // until clearerr.
 #include "stdio_private.h"
 
+// A user stream: get reads each byte. _FDEV_ERR or a null get sets the
+// error indicator, another negative value the end-of-file indicator. A
+// stream not open for reading reads nothing and sets the error indicator,
+// as in Picolibc. Out of line, so the indirect call of get is in one place.
+static UDONCL_NOINLINE size_t read_functions(FILE *stream, unsigned char *bytes,
+                                             size_t n) {
+  if (!(stream->flags & UDONLIBC_FILE_READ)) {
+    stream->flags |= UDONLIBC_FILE_ERROR;
+    return 0;
+  }
+  size_t done = 0;
+  for (; done < n; ++done) {
+    if (stream->flags & UDONLIBC_FILE_EOF)
+      break;
+    int c = stream->get ? stream->get(stream) : _FDEV_ERR;
+    if (c < 0) {
+      stream->flags |= c == _FDEV_ERR ? UDONLIBC_FILE_ERROR : UDONLIBC_FILE_EOF;
+      break;
+    }
+    bytes[done] = (unsigned char)c;
+  }
+  return done;
+}
+
 // Reads up to n bytes. Returns the bytes read; fewer than n sets the
 // end-of-file indicator (udonlibc_read returned 0) or the error indicator.
 static size_t read_bytes(FILE *stream, unsigned char *bytes, size_t n) {
+  if (stream->__sink == UDONLIBC_SINK_FUNCTIONS)
+    return read_functions(stream, bytes, n);
   size_t done = 0;
   while (done < n) {
     if (stream->flags & UDONLIBC_FILE_EOF)
       break;
-    int count = udonlibc_read(stream->fd, bytes + done, n - done);
+    int count = udonlibc_read(stream->__fd, bytes + done, n - done);
     if (count == 0) {
       stream->flags |= UDONLIBC_FILE_EOF;
       break;

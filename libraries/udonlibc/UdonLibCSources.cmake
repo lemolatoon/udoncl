@@ -94,6 +94,7 @@ set(UDONLIBC_SOURCES
   src/math/fmodf.c
   src/math/rounding.c
   src/math/sign.c
+  src/stdio/fdevopen.c
   src/stdio/flush.c
   src/stdio/print.c
   src/stdio/print_string.c

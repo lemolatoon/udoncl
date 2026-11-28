@@ -434,6 +434,162 @@ static void check_fread(void) {
   CHECK(ferror(stdin) && !feof(stdin));
 }
 
+// A user stream (FDEV_SETUP_STREAM, fdevopen): its put appends to `out`,
+// its get reads `in` and returns _FDEV_EOF after it, and its flush counts
+// its calls. The FILE is the first member, so the functions find the rest.
+struct capture {
+  FILE file;
+  char out[64];
+  int out_size;
+  const char *in;
+  int in_size;
+  int puts, gets, flushes;
+  // put and get fail with _FDEV_ERR; flush fails with -1.
+  int put_fails, get_fails, flush_fails;
+};
+
+static int capture_put(char c, FILE *stream) {
+  struct capture *capture = (struct capture *)stream;
+  ++capture->puts;
+  if (capture->put_fails)
+    return _FDEV_ERR;
+  capture->out[capture->out_size++] = c;
+  return (unsigned char)c;
+}
+
+static int capture_get(FILE *stream) {
+  struct capture *capture = (struct capture *)stream;
+  ++capture->gets;
+  if (capture->get_fails)
+    return _FDEV_ERR;
+  if (!capture->in_size)
+    return _FDEV_EOF;
+  --capture->in_size;
+  return (unsigned char)*capture->in++;
+}
+
+static int capture_flush(FILE *stream) {
+  struct capture *capture = (struct capture *)stream;
+  ++capture->flushes;
+  return capture->flush_fails ? -1 : 0;
+}
+
+static int captured(const struct capture *capture, const char *expected) {
+  return capture->out_size == (int)strlen(expected) &&
+         memcmp(capture->out, expected, strlen(expected)) == 0;
+}
+
+static void check_user_streams(void) {
+  reset();
+  struct capture capture = {
+      .file = FDEV_SETUP_STREAM(capture_put, capture_get, capture_flush,
+                                _FDEV_SETUP_RW),
+      .in = "ab\ncd",
+      .in_size = 5,
+  };
+  FILE *stream = &capture.file;
+  CHECK(_FDEV_SETUP_READ == 0x01 && _FDEV_SETUP_WRITE == 0x02 &&
+        _FDEV_SETUP_RW == 0x03 && _FDEV_ERR == -1 && _FDEV_EOF == -2);
+  // Every output function calls put once per byte.
+  CHECK(fputc(0x141, stream) == 0x41);
+  CHECK(putc('b', stream) == 'b');
+  CHECK(fputs("cd", stream) == 0);
+  CHECK(fwrite("efgh", 2, 2, stream) == 2);
+  CHECK(fprintf(stream, "|%d|%s|%c", -42, "xy", 'z') == 9);
+  CHECK(forward_fprintf(stream, "%05.1f", 2.5f) == 5);
+  CHECK(captured(&capture, "Abcdefgh|-42|xy|z002.5"));
+  CHECK(capture.puts == 22 && !ferror(stream));
+  // Input calls get once per byte; _FDEV_EOF sets the end-of-file
+  // indicator, which is sticky.
+  char line[8];
+  CHECK(fgetc(stream) == 'a');
+  CHECK(fgets(line, sizeof line, stream) == line && strcmp(line, "b\n") == 0);
+  CHECK(fread(line, 1, 8, stream) == 2 && line[0] == 'c' && line[1] == 'd');
+  CHECK(feof(stream) && !ferror(stream) && capture.gets == 6);
+  CHECK(getc(stream) == EOF && capture.gets == 6);
+  clearerr(stream);
+  CHECK(fgetc(stream) == EOF && feof(stream) && capture.gets == 7);
+  // fflush calls flush; a failure returns EOF with the error indicator.
+  CHECK(fflush(stream) == 0 && capture.flushes == 1);
+  capture.flush_fails = 1;
+  CHECK(fflush(stream) == EOF && ferror(stream) && capture.flushes == 2);
+  capture.flush_fails = 0;
+  clearerr(stream);
+  // A failed put or get returns EOF and sets the error indicator.
+  capture.put_fails = 1;
+  CHECK(fputc('x', stream) == EOF && ferror(stream));
+  clearerr(stream);
+  CHECK(fprintf(stream, "%d", 123) < 0 && ferror(stream));
+  CHECK(fputs("xyz", stream) == EOF);
+  capture.put_fails = 0;
+  clearerr(stream);
+  capture.get_fails = 1;
+  CHECK(fgetc(stream) == EOF && ferror(stream) && !feof(stream));
+  // The standard streams are untouched: they write through the hooks and
+  // fflush(NULL) flushes only them.
+  CHECK(printf("%d", 7) == 1 && wrote(1, "7") && capture.puts == 25);
+  capture.flushes = 0;
+  CHECK(fflush(NULL) == 0 && flush_calls == 2 && capture.flushes == 0);
+  CHECK(fclose(stream) == 0 && capture.flushes == 1);
+
+  // A stream open only for writing reads nothing (error indicator), one
+  // open only for reading writes nothing, and a null flush succeeds.
+  struct capture output = {
+      .file = FDEV_SETUP_STREAM(capture_put, NULL, NULL, _FDEV_SETUP_WRITE)};
+  CHECK(fgetc(&output.file) == EOF && ferror(&output.file));
+  CHECK(fflush(&output.file) == 0);
+  struct capture input = {
+      .file = FDEV_SETUP_STREAM(NULL, capture_get, NULL, _FDEV_SETUP_READ),
+      .in = "q",
+      .in_size = 1};
+  CHECK(fputc('x', &input.file) == EOF && input.puts == 0);
+  CHECK(fprintf(&input.file, "x") == EOF);
+  CHECK(fgetc(&input.file) == 'q' && fgetc(&input.file) == EOF);
+}
+
+// fdevopen allocates a stream with malloc; fclose flushes and frees it.
+static struct capture opened;
+
+static int opened_put(char c, FILE *stream) {
+  (void)stream;
+  opened.out[opened.out_size++] = c;
+  return (unsigned char)c;
+}
+
+static int opened_get(FILE *stream) {
+  (void)stream;
+  return opened.in_size-- > 0 ? (unsigned char)*opened.in++ : _FDEV_EOF;
+}
+
+static int opened_flush(FILE *stream) {
+  (void)stream;
+  ++opened.flushes;
+  return 0;
+}
+
+static void check_fdevopen(void) {
+  reset();
+  CHECK(fdevopen(NULL, NULL, opened_flush) == NULL);
+  FILE *stream = fdevopen(opened_put, opened_get, opened_flush);
+  CHECK(stream != NULL);
+  if (!stream)
+    return;
+  opened.in = "in";
+  opened.in_size = 2;
+  CHECK(fprintf(stream, "%x", 0xbeef) == 4 && captured(&opened, "beef"));
+  CHECK(fgetc(stream) == 'i' && fgetc(stream) == 'n');
+  CHECK(fgetc(stream) == EOF && feof(stream));
+  CHECK(fclose(stream) == 0 && opened.flushes == 1);
+  // Open for writing only, or for reading only.
+  stream = fdevopen(opened_put, NULL, NULL);
+  CHECK(stream && fgetc(stream) == EOF && fputc('!', stream) == '!');
+  CHECK(fclose(stream) == 0 && captured(&opened, "beef!"));
+  stream = fdevopen(NULL, opened_get, NULL);
+  CHECK(stream && fputc('?', stream) == EOF && captured(&opened, "beef!"));
+  CHECK(fclose(stream) == 0);
+  CHECK(write_calls == 0);
+}
+
 int udonlibc_stdio_tests(udonlibc_test_failure *failure) {
   report = failure;
   check_streams();
@@ -446,6 +602,8 @@ int udonlibc_stdio_tests(udonlibc_test_failure *failure) {
   check_input();
   check_fgets();
   check_fread();
+  check_user_streams();
+  check_fdevopen();
   reset();
   return failures;
 }

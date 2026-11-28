@@ -1,15 +1,21 @@
 // The UdonLibC FILE and its sinks.
 //
-// A FILE is layout-compatible with Picolibc's struct __file (file_layout.h),
-// so Picolibc's vfprintf reads and sets its flags, and its put, get and
-// flush pointers stay null. After them, the sink selects where the bytes
-// go:
+// <stdio.h> defines FILE: Picolibc's struct __file (file_layout.h), whose
+// flags Picolibc's vfprintf reads and sets, followed by the sink, which
+// selects where the bytes go:
+// - UDONLIBC_SINK_FUNCTIONS (0): a user stream (FDEV_SETUP_STREAM,
+//   fdevopen), whose put, get and flush functions do its I/O. A FILE that
+//   leaves the UdonLibC fields zero is one.
 // - UDONLIBC_SINK_STREAM: stdin, stdout or stderr, whose fd is passed to the
-//   link-time hooks udonlibc_write, udonlibc_read and udonlibc_flush;
+//   link-time hooks udonlibc_write, udonlibc_read and udonlibc_flush, and
+//   whose function pointers are null;
 // - UDONLIBC_SINK_STRING: the buffer of snprintf and sprintf. Every byte is
 //   accepted, and pos stores the first `space` of them.
-// __udonlibc_write and __udonlibc_put write to either sink; they are the
-// output primitives of every stdio and printf function.
+// __udonlibc_write and __udonlibc_put write to any sink; they are the
+// output primitives of every stdio and printf function. Only the functions
+// of a user stream are called through pointers: the standard streams and
+// strings keep their direct paths, so their reads, writes and flushes make
+// no indirect call.
 #ifndef UDONLIBC_STDIO_PRIVATE_H
 #define UDONLIBC_STDIO_PRIVATE_H
 
@@ -21,29 +27,18 @@
 #include "file_layout.h"
 
 enum {
-  UDONLIBC_SINK_STREAM = 0,
-  UDONLIBC_SINK_STRING = 1,
-};
-
-struct __file {
-  // Picolibc's struct __file (__ungetc_t is 16 bits). UdonLibC has no
-  // ungetc and stores no function address.
-  uint16_t unget;
-  uint8_t flags; // UDONLIBC_FILE_READ, _WRITE, _ERROR, _EOF
-  int (*put)(char, struct __file *);
-  int (*get)(struct __file *);
-  int (*flush)(struct __file *);
-  // UdonLibC.
-  int sink;     // UDONLIBC_SINK_STREAM or UDONLIBC_SINK_STRING
-  int fd;       // a stream: 0 (stdin), 1 (stdout) or 2 (stderr)
-  char *pos;    // a string: where the next byte is stored
-  size_t space; // a string: how many more bytes are stored
+  UDONLIBC_SINK_FUNCTIONS = 0,
+  UDONLIBC_SINK_STREAM = 1,
+  UDONLIBC_SINK_STRING = 2,
 };
 
 UDONLIBC_CHECK_FILE_LAYOUT(struct __file);
-_Static_assert(__builtin_offsetof(struct __file, sink) >=
+_Static_assert(__builtin_offsetof(struct __file, __sink) >=
                    UDONLIBC_FILE_PICOLIBC_BYTES,
                "UdonLibC fields follow the Picolibc FILE");
+_Static_assert(_FDEV_SETUP_READ == UDONLIBC_FILE_READ &&
+                   _FDEV_SETUP_WRITE == UDONLIBC_FILE_WRITE,
+               "user stream flags");
 
 // Writes n bytes to the stream's sink. A stream calls udonlibc_write again
 // for the rest of a partial write; a return of 0 or -1 sets the error
@@ -64,9 +59,9 @@ int __udonlibc_put_string(char c, FILE *stream);
 // leaving room for the terminator.
 #define UDONLIBC_STRING_FILE(buffer, n)                                        \
   {.flags = UDONLIBC_FILE_WRITE,                                               \
-   .sink = UDONLIBC_SINK_STRING,                                               \
-   .pos = (buffer),                                                            \
-   .space = (n) ? (n) - 1 : 0}
+   .__sink = UDONLIBC_SINK_STRING,                                             \
+   .__pos = (buffer),                                                          \
+   .__space = (n) ? (n) - 1 : 0}
 
 // The copies of Picolibc's vfprintf that write only to a string sink:
 // the default double variant (picolibc_vfprintf_string.c) and the integer

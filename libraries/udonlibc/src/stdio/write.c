@@ -3,18 +3,38 @@
 
 #include "stdio_private.h"
 
+// A user stream: put writes each byte, and a failed or null put sets the
+// error indicator. A stream not open for writing writes nothing. Out of
+// line, so the indirect call of put is in one place.
+static UDONCL_NOINLINE size_t write_functions(FILE *stream,
+                                              const unsigned char *data,
+                                              size_t n) {
+  if (!(stream->flags & UDONLIBC_FILE_WRITE))
+    return 0;
+  size_t done = 0;
+  for (; done < n; ++done) {
+    if (!stream->put || stream->put((char)data[done], stream) < 0) {
+      stream->flags |= UDONLIBC_FILE_ERROR;
+      break;
+    }
+  }
+  return done;
+}
+
 size_t __udonlibc_write(FILE *stream, const void *bytes, size_t n) {
   const unsigned char *data = bytes;
-  if (stream->sink == UDONLIBC_SINK_STRING) {
-    size_t stored = n < stream->space ? n : stream->space;
-    memcpy(stream->pos, data, stored);
-    stream->pos += stored;
-    stream->space -= stored;
+  if (stream->__sink == UDONLIBC_SINK_STRING) {
+    size_t stored = n < stream->__space ? n : stream->__space;
+    memcpy(stream->__pos, data, stored);
+    stream->__pos += stored;
+    stream->__space -= stored;
     return n;
   }
+  if (stream->__sink == UDONLIBC_SINK_FUNCTIONS)
+    return write_functions(stream, data, n);
   size_t done = 0;
   while (done < n) {
-    int count = udonlibc_write(stream->fd, data + done, n - done);
+    int count = udonlibc_write(stream->__fd, data + done, n - done);
     if (count <= 0) {
       stream->flags |= UDONLIBC_FILE_ERROR;
       break;
@@ -25,15 +45,15 @@ size_t __udonlibc_write(FILE *stream, const void *bytes, size_t n) {
 }
 
 int __udonlibc_put_string(char c, FILE *stream) {
-  if (stream->space) {
-    *stream->pos++ = c;
-    --stream->space;
+  if (stream->__space) {
+    *stream->__pos++ = c;
+    --stream->__space;
   }
   return (unsigned char)c;
 }
 
 int __udonlibc_put(char c, FILE *stream) {
-  if (stream->sink == UDONLIBC_SINK_STRING)
+  if (stream->__sink == UDONLIBC_SINK_STRING)
     return __udonlibc_put_string(c, stream);
   unsigned char byte = (unsigned char)c;
   return __udonlibc_write(stream, &byte, 1) == 1 ? byte : EOF;

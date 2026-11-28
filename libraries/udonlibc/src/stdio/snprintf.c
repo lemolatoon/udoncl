@@ -13,7 +13,7 @@ int UDONLIBC_PRINTF_FUNCTION(vsnprintf)(char *restrict s, size_t n,
   FILE string = UDONLIBC_STRING_FILE(s, n);
   int result = UDONLIBC_STRING_VFPRINTF(&string, format, ap);
   if (n)
-    *string.pos = 0;
+    *string.__pos = 0;
   return result;
 }
 

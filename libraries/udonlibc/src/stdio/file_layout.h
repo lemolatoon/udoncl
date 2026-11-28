@@ -5,9 +5,9 @@
 // both check their struct __file against it at compile time.
 //
 // A Picolibc FILE is a 16-bit ungetc buffer, the flags byte and the put, get
-// and flush function pointers. UdonLibC leaves the pointers null, so no
-// function address is ever stored as data (the Host lowers no indirect
-// call), and appends its own fields after them.
+// and flush function pointers. The UdonLibC FILE appends its own fields
+// after them; its standard streams and strings leave the pointers null, and
+// a user stream sets them.
 #ifndef UDONLIBC_FILE_LAYOUT_H
 #define UDONLIBC_FILE_LAYOUT_H
 
@@ -16,6 +16,8 @@
 #define UDONLIBC_FILE_WRITE 0x02 // __SWR: open for writing
 #define UDONLIBC_FILE_ERROR 0x04 // __SERR: the error indicator
 #define UDONLIBC_FILE_EOF 0x08   // __SEOF: the end-of-file indicator
+// __SCLOSE: fdevopen allocated the FILE, and fclose frees it.
+#define UDONLIBC_FILE_ALLOCATED 0x10
 
 // The offsets of the flags byte and of the put pointer, and the size of the
 // Picolibc structure: put, get and flush are consecutive pointers.
