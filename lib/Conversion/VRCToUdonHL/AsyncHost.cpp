@@ -274,6 +274,26 @@ struct LowerHostToAsyncPass
     if (maySuspend.empty())
       return;
 
+    // A function pointer is an id that a dispatcher of direct calls
+    // resolves (vrc-lower-host-function-pointers), so a may-suspend target
+    // would make every indirect call of its signature a suspension.
+    bool addressTaken = false;
+    for (func::FuncOp function : module.getOps<func::FuncOp>()) {
+      if (!function->hasAttr("vrc.function_id") ||
+          !maySuspend.count(function.getSymName().str()))
+        continue;
+      function.emitError() << "cannot take the address of may-suspend Host "
+                              "function '"
+                           << function.getSymName()
+                           << "': a function that waits for Device work "
+                              "cannot be called through a pointer";
+      addressTaken = true;
+    }
+    if (addressTaken) {
+      signalPassFailure();
+      return;
+    }
+
     bool hasIndirectCall = false;
     for (func::FuncOp function : module.getOps<func::FuncOp>()) {
       if (!maySuspend.count(function.getSymName().str()))
