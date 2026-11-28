@@ -49,7 +49,10 @@ lowered for Udon unless marked otherwise.
 - `<stdlib.h>`: `abs`, `labs`, `llabs`, `div`, `ldiv`, `lldiv`, `atoi`,
   `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`, `rand`,
   `srand`, `rand_r`; `malloc`, `free`, `calloc`, `realloc` (nano-malloc,
-  `NULL` with `ENOMEM` when the arena is full). `long` is 64-bit.
+  `NULL` with `ENOMEM` when the arena is full); `qsort`, `bsearch`, and
+  `qsort_r` in the GNU order with `_GNU_SOURCE` or the BSD order with
+  `_DEFAULT_SOURCE` or `_BSD_SOURCE` (a constant comparator gets its own
+  specialized copy). `long` is 64-bit.
 - `<errno.h>`: a global `errno`.
 - `<math.h>` (float only, UdonLibC's header): `sqrtf`, `expf`, `exp2f`,
   `logf`, `log2f`, `log10f`, `powf`, `sinf`, `cosf`, `tanf`, `asinf`,
@@ -65,6 +68,13 @@ lowered for Udon unless marked otherwise.
   `stdin`, `stdout`, `stderr`. A Host may instead define the hooks
   `udonlibc_write`, `udonlibc_read` and optionally `udonlibc_flush`
   (`<udonlibc/stdio_hooks.h>`).
+- `<stdio.h>` user streams (stage 3, as in Picolibc): `FDEV_SETUP_STREAM`,
+  `fdevopen` (needs `UdonLibC::heap` like `malloc`), `fclose`,
+  `fdev_close`, `_FDEV_SETUP_READ`/`_WRITE`/`_RW`, `_FDEV_EOF`,
+  `_FDEV_ERR`: a `FILE` whose `put`, `get` and `flush` functions do its
+  I/O, usable with every function above. A `put` that writes, a `get` that
+  reads or a `flush` that flushes through `<stdio.h>`, on any `FILE`, is
+  rejected as recursive; a `get` may `fflush(stdout)`.
 - `<stdio.h>` `printf` family (stage 2, Picolibc's `vfprintf`): `printf`,
   `fprintf`, `vprintf`, `vfprintf` (through the hooks) and `snprintf`,
   `sprintf`, `vsnprintf`, `vsprintf` (no hook needed). Every conversion
@@ -91,12 +101,11 @@ lowered for Udon unless marked otherwise.
   declared.
 - Declared but not provided (link error "requires a definition"): the
   other Picolibc `string.h`/`stdlib.h` functions, such as `strdup`,
-  `strerror`, `strtok`, `strtod`, `atof`, `aligned_alloc`, `reallocarray`,
-  `qsort` and `bsearch`.
+  `strerror`, `strtok`, `strtod`, `atof`, `aligned_alloc` and
+  `reallocarray`.
 - `<fenv.h>` is Picolibc's header (no exceptions, `FE_TONEAREST` only).
-- Not yet: the `scanf` family; `qsort`, `bsearch` and Picolibc `FILE`
-  streams with `put`/`get` functions need indirect calls (stage 3);
-  `double` arithmetic is not supported (no f64 storage on the Host).
+- Not yet: the `scanf` family and `ungetc`; `double` arithmetic is not
+  supported (no f64 storage on the Host).
 
 ## Packages
 
@@ -135,13 +144,15 @@ lowered for Udon unless marked otherwise.
 
 - `libraries/udonlibc/UdonLibCSources.cmake` lists what UdonLibC compiles:
   the Picolibc sources, UdonLibC's own C sources (`src/math`, `src/stdio`,
-  `src/malloc`), the Host C sources that consumers compile (`host/heap.c`,
-  `backends/stdio_buffer.c`, `backends/stdio_debuglog.c`), the MLIR
+  `src/stdlib`, `src/malloc`), the Host C sources that consumers compile
+  (`host/heap.c`, `backends/stdio_buffer.c`, `backends/stdio_debuglog.c`),
+  the MLIR
   modules of Udon extern stubs (`src/math/mathf.mlir`), the public include
   directories
   (`libraries/udonlibc/include` with the hand-written `picolibc.h`, and
   Picolibc's `libc/include`), the private Picolibc include directories
-  (`libc/locale`) and the compile definitions (`__IEEE_LITTLE_ENDIAN`:
+  (`libc/locale`, `libc/search`, `libc/stdio`) and the compile definitions
+  (`__IEEE_LITTLE_ENDIAN`:
   `machine/ieeefp.h` needs the float byte order before it includes
   `picolibc.h`, and the SPIR target does not predefine
   `__FLOAT_WORD_ORDER__`).
@@ -199,7 +210,8 @@ lowered for Udon unless marked otherwise.
   headers.
 - The headers follow the C standard: `-std=c11` hides POSIX functions such
   as `strnlen` and `strtok_r` unless the Host defines `_POSIX_C_SOURCE`
-  (or `_DEFAULT_SOURCE`) before including them.
+  (or `_DEFAULT_SOURCE`) before including them, and `qsort_r` unless it
+  defines `_GNU_SOURCE`, `_DEFAULT_SOURCE` or `_BSD_SOURCE`.
 - `string.h` (stage 1): `memchr`, `memcmp`, `memcpy`, `memmove`, `memset`,
   `strcat`, `strchr`, `strcmp`, `strcpy`, `strcspn`, `strlen`, `strncat`,
   `strncmp`, `strncpy`, `strnlen`, `strpbrk`, `strrchr`, `strspn`, `strstr`
@@ -302,6 +314,49 @@ lowered for Udon unless marked otherwise.
     `malloc_usable_size`, `reallocarray`, `mallinfo` and the other
     `malloc.h` extensions.
 
+- `stdlib.h` sorting and searching (stage 3): `qsort`, `qsort_r`,
+  `__bsd_qsort_r` and `bsearch` in `udonlibc.mlirbc`.
+  - `qsort` is UdonLibC's own (`src/stdlib/qsort.c` and the template
+    `qsort_body.h`), derived from Picolibc's `libc/search/qsort.c`
+    (Bentley and McIlroy's "Engineering a Sort Function") and keeping its
+    University of California notice. Picolibc keeps the larger part of a
+    partition on a stack of 8 levels and calls itself when the stack is
+    full; the Host has no recursion, so the stack has
+    `sizeof(size_t) * CHAR_BIT` levels and the call is gone. The larger
+    part is pushed and the smaller one, at most half of the elements,
+    sorted first, so the depth stays below log2 of the count. Elements are
+    swapped as 32-bit words when the base and the size are multiples of 4,
+    and as bytes otherwise; Picolibc's `unsigned long` would be a 64-bit
+    Udon value per word.
+  - The three argument orders share that body: `qsort`, the GNU
+    `qsort_r(base, n, size, compar, thunk)` that Picolibc's `<stdlib.h>`
+    declares with `_GNU_SOURCE`, and the BSD
+    `__bsd_qsort_r(base, n, size, thunk, compar)` that its `qsort_r` names
+    (assembler label) with `_DEFAULT_SOURCE` or `_BSD_SOURCE` otherwise.
+    Under `-std=c11` without these macros no `qsort_r` is declared.
+  - `bsearch` is Picolibc's `libc/search/bsearch.c`, vendored unmodified
+    and iterative; `src/stdlib/picolibc_bsearch.c` declares it
+    `UDONCL_NOINLINE` before including it (built like the printf wrapper
+    sources, with `libc/search` as a private include directory).
+  - All four are `UDONCL_NOINLINE`, so
+    `vrc-specialize-host-function-pointer-arguments` gives a call with a
+    constant comparator its own clone (`qsort__compare_ints`) whose
+    comparisons are direct, inlined calls, and no dispatcher is left. A
+    comparator chosen at run time is called through the dispatcher of its
+    signature from one generic body.
+  - Clang folds the comparator idiom `(a > b) - (a < b)` into `llvm.scmp`
+    or `llvm.ucmp`, which `vrc-expand-scalar-intrinsics` expands, for every
+    operand and result width, into the difference of the zero-extended
+    greater and less comparisons.
+  - Cost of sorting 64 random `int`s, measured by `udonlibc-sort` with the
+    interpreter of `tests/build/udon_uasm.py`: with a constant comparator
+    46,271 Udon instructions (7,627 externs); with a comparator picked
+    from a table, 51,599 instructions (8,017 externs). The line counts are
+    those of the whole test Hosts: 50,337 lines of Udon assembly for the
+    constant one, which holds a clone for each of its 9 comparator calls,
+    and 8,671 for the run-time one, which holds one `qsort` and one
+    `bsearch` body.
+
 - `math.h`: UdonLibC's own header, not Picolibc's, which is built around
   `double`. It declares only `float` functions, `float_t`, `HUGE_VALF`,
   `INFINITY`, `NAN`, the `FP_*` classes, the classification and comparison
@@ -346,37 +401,39 @@ lowered for Udon unless marked otherwise.
     (`math_errhandling` is 0).
 
 - `stdio.h` (stage 1): UdonLibC's own header and code
-  (`libraries/udonlibc/src/stdio`), not Picolibc's tinystdio. A tinystdio
-  `FILE` carries `put`, `get` and `flush` function pointers, which need
-  indirect calls; stage 3 moves to tinystdio once indirect calls are
-  lowered. It provides `fputc`, `putc`, `putchar`, `fputs`, `puts`,
-  `fwrite`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fread`, `feof`,
-  `ferror`, `clearerr`, `EOF` and the streams `stdin`, `stdout` and
-  `stderr`, and (stage 2) the `printf` family over Picolibc's `vfprintf`
-  (see "Varargs and printf"); it declares nothing else, so a call of
+  (`libraries/udonlibc/src/stdio`), not Picolibc's tinystdio, whose `FILE`
+  calls its `put`, `get` and `flush` function pointers. Stage 1 had no
+  indirect calls; stage 3 adds the user streams of tinystdio (below) and
+  keeps UdonLibC's direct paths for the standard streams and strings. It
+  provides `fputc`, `putc`, `putchar`, `fputs`,
+  `puts`, `fwrite`, `fflush`, `fgetc`, `getc`, `getchar`, `fgets`, `fread`,
+  `feof`, `ferror`, `clearerr`, `EOF` and the streams `stdin`, `stdout` and
+  `stderr`, (stage 2) the `printf` family over Picolibc's `vfprintf` (see
+  "Varargs and printf") and (stage 3) `FDEV_SETUP_STREAM`, `fdevopen`,
+  `fclose` and `fdev_close`; it declares nothing else, so a call of
   `scanf` fails in Clang.
-  - `FILE` is opaque to the Host (`struct __file`, spelled as in
-    Picolibc's `wchar.h`). In the library (`src/stdio/stdio_private.h`) it
-    is layout-compatible with Picolibc's tinystdio `struct __file`, which
-    Picolibc's `vfprintf` reads: the 16-bit `unget`, the `flags` byte with
-    Picolibc's bits (`__SRD`, `__SWR`, `__SERR`, `__SEOF`) and the `put`,
-    `get` and `flush` pointers, which stay null, so no function address is
-    stored as data. `src/stdio/file_layout.h` holds the shared offsets and
-    bits, which the UdonLibC and Picolibc sides check with static
-    assertions. After them come the UdonLibC fields: the sink, a stream
-    (`fd`, passed to the hooks) or a string buffer (`pos` and the bytes of
-    `space` left, for `snprintf`), and `__udonlibc_write` and
-    `__udonlibc_put` write to either.
-  - The streams are three `FILE`s of the library, which
-    `__udonlibc_stream(fd)` returns (`stdin` is `__udonlibc_stream(0)`, a
-    `__const__` function that the Host inlines to the address). The Host
-    never declares the array, because `LinkHostLibraries` links a Host
-    declaration of a library global only if both have the same type, and
-    the Host's incomplete `struct __file` is not the library's (which
-    `llvm-link` also merges with an isomorphic structure such as `div_t`).
-    `stdin` is open for reading (`__SRD`) and `stdout` and `stderr` for
-    writing (`__SWR`); `clearerr` clears only the indicators.
-  - Every function reads and writes through two link-time hooks declared
+  - `FILE` (`struct __file`, spelled as in Picolibc's `wchar.h`) is
+    complete in `<stdio.h>` since stage 3, so a Host can define a user
+    stream. It is layout-compatible with Picolibc's tinystdio
+    `struct __file`, which Picolibc's `vfprintf` reads: the 16-bit
+    `unget`, the `flags` byte with Picolibc's bits (`__SRD`, `__SWR`,
+    `__SERR`, `__SEOF`, and `__SCLOSE` for a `FILE` of `fdevopen`) and the
+    `put`, `get` and `flush` pointers. `src/stdio/file_layout.h` holds the
+    shared offsets and bits, which the UdonLibC and Picolibc sides check
+    with static assertions. After them come the UdonLibC fields
+    (`__sink`, `__fd`, `__pos`, `__space`), zero in a user stream. The sink
+    is 0 (`UDONLIBC_SINK_FUNCTIONS`) for a user stream, 1 for a standard
+    stream (`__fd`, passed to the hooks) and 2 for a string buffer
+    (`__pos` and the bytes of `__space` left, for `snprintf`), and
+    `__udonlibc_write` and `__udonlibc_put` write to any of them.
+  - The standard streams are three `FILE`s of the library with null
+    function pointers, which `__udonlibc_stream(fd)` returns (`stdin` is
+    `__udonlibc_stream(0)`, a `__const__` function that the Host inlines to
+    the address). The Host never declares the array, and the
+    constant-format expansion recognizes `stdout` and `stderr` as these
+    calls. `stdin` is open for reading (`__SRD`) and `stdout` and `stderr`
+    for writing (`__SWR`); `clearerr` clears only the indicators.
+  - The standard streams read and write through two link-time hooks declared
     in `<udonlibc/stdio_hooks.h>`: `int udonlibc_write(int fd, const void
     *buf, size_t n)` and `int udonlibc_read(int fd, void *buf, size_t n)`.
     Each returns the bytes it transferred or -1 on an error; a read of 0 is
@@ -402,6 +459,45 @@ lowered for Udon unless marked otherwise.
     returned 0, every read returns `EOF` without calling the hook until
     `clearerr`. A Host that waits for U# to supply more input calls
     `clearerr(stdin)` before it reads again.
+  - User streams (stage 3, as in Picolibc): a `FILE` of the Host whose
+    `put`, `get` and `flush` functions do its I/O; the hooks are not used.
+    `FDEV_SETUP_STREAM(put, get, flush, flags)` initializes one (each
+    function may be null; `flags` is `_FDEV_SETUP_READ`, `_FDEV_SETUP_WRITE`
+    or `_FDEV_SETUP_RW`). `fdevopen(put, get, flush)` allocates one with
+    `calloc`, open for writing when `put` is not null and for reading when
+    `get` is not null, and returns `NULL` when both are null or the
+    allocation fails; like `malloc` it needs `UdonLibC::heap` or a Host
+    `sbrk`, and fails to link with "requires a definition: sbrk" otherwise.
+    `fclose` flushes any `FILE` and frees one of `fdevopen` (`__SCLOSE`),
+    returning 0 or `EOF` when the flush fails; Picolibc's closes only the
+    `FILE`s of `fdevopen`. `fdev_close(f)` is `fflush(f)`.
+    - Every function of `<stdio.h>` calls `put` once per byte it writes and
+      `get` once per byte it reads, and `fflush` calls `flush`. A `put`
+      returns the byte, or a negative value on an error; a `get` returns the
+      byte as an `unsigned char`, `_FDEV_EOF` at the end of the input or
+      `_FDEV_ERR` on an error. A `put` or `get` that fails or is null sets
+      the error indicator, and `_FDEV_EOF` sets the sticky end-of-file
+      indicator. A `flush` that returns a negative value makes `fflush`
+      return `EOF` with the error indicator set; a null `flush` succeeds.
+      A stream not open for writing writes nothing, and one not open for
+      reading reads nothing and sets the error indicator, as in Picolibc.
+      `fflush(NULL)` flushes only `stdout` and `stderr`.
+    - The calls through the pointers are each in one out-of-line
+      `UDONCL_NOINLINE` function (`write_functions`, `read_functions` and
+      `flush_functions` of `write.c`, `read.c` and `stream.c`), reached
+      when the sink is 0. The standard streams and strings keep their
+      direct paths and make no indirect call.
+    - The constant-format expansion covers only `stdout` and `stderr`: a
+      `fprintf` to a user stream stays on the generic path (`vfprintf`),
+      which writes it through `__udonlibc_put`.
+    - Limitation: the Host has no recursion, and udonclc cannot tell which
+      `FILE` a call reaches. A `put` that writes, a `get` that reads or a
+      `flush` that flushes through the `<stdio.h>` functions, on any `FILE`
+      (the standard streams included), makes the program recursive, which
+      udonclc rejects. They may call the hooks
+      and `snprintf`, and a `get` may `fflush(stdout)` (as Picolibc's
+      buffered `stdin` does), since the flush of a standard stream makes no
+      indirect call.
   - `UdonLibC::stdio_buffer` (`libraries/udonlibc/backends/stdio_buffer.c`)
     is the bundled buffer backend. It is Host C, not a link library: its
     exports must be part of the program and a link library must not use
@@ -797,8 +893,9 @@ expansion implemented 2026-11-28.
 - The UdonLibC `FILE` becomes layout-compatible with Picolibc's
   `struct __file`: the `flags` byte at the same offset (`__SWR`, `__SERR`)
   and `put`, `get` and `flush` left null, so no function address is stored
-  as data. An UdonLibC sink-kind field after it selects the
-  `udonlibc_write` stream or a string buffer (`snprintf`, `sprintf`), and
+  as data (until the user streams of stage 3, which set them). An UdonLibC
+  sink-kind field after it selects the `udonlibc_write` stream or a string
+  buffer (`snprintf`, `sprintf`), or since stage 3 a user stream, and
   `my_putc` dispatches on it. UdonLibC defines its own `printf` wrappers,
   since Picolibc's store `put` pointers.
 - `UdonLibC::libc` links the default double variant. An integer-only light
@@ -940,8 +1037,8 @@ va stack.
 
 ## Function pointers (stage 3)
 
-Status: the compiler part is implemented (2026-11-28); `qsort`, `bsearch`
-and Picolibc `FILE` streams come next.
+Status: the compiler part is implemented (2026-11-28); `qsort`, `qsort_r`,
+`bsearch` and the user streams of `<stdio.h>` followed (2026-11-29).
 
 - Function pointers are a general Host compiler feature, for user code as
   well as the library: taking `&f`, storing it in variables, structures,
@@ -1003,6 +1100,22 @@ and Picolibc `FILE` streams come next.
     spells out the padding). So the `get` and `flush` pointers of a `FILE`
     (one signature) have separate candidates, and a `get` that flushes
     another stream is not a recursion.
+  - By the same strict aliasing, a pointer loaded or stored with the TBAA
+    type of a data pointer holds no function: Clang gives a C function
+    pointer the type `any pointer` and a data pointer its own type below
+    it (`p1 <pointee>`). Such accesses are not followed. The free list of
+    nano-malloc moves its pointers, some of them aligned addresses cast
+    from integers, through such accesses without a structure path; read as
+    function pointers they mixed up the `get` and `flush` of a `FILE` from
+    `fdevopen`.
+  - An alloca whose address does not escape (only loads, stores to it,
+    GEPs and memory intrinsics such as `va_start`, `va_copy`, `memcpy` and
+    the lifetime markers use it) is reached only through its own address,
+    so it aliases no access through a pointer of unknown origin. `fprintf`
+    loads its `va_list` from such an alloca with a scalar `any pointer`
+    access and `vfprintf` stores it into another; without this rule they
+    read and published every function stored through an unknown pointer,
+    which mixed up the `get` and `flush` of a user stream.
   - A callee with an origin the analysis does not follow (an integer cast
     to a pointer, the result of a declared function, an aggregate, a
     `va_arg`) may be every address-taken function of the signature.
@@ -1066,7 +1179,10 @@ and Picolibc `FILE` streams come next.
 2. Varargs in the compiler (`vrc-lower-host-variadics`), then the `printf`
    family and the expansion of its constant formats (see above).
 3. Indirect calls lowered to a switch over function ids (see "Function
-   pointers" above), then `qsort`, `bsearch` and Picolibc `FILE` streams.
+   pointers" above), then `qsort`, `qsort_r` and `bsearch` (with the
+   `llvm.scmp`/`llvm.ucmp` expansion of their comparators) and Picolibc's
+   user streams (`FDEV_SETUP_STREAM`, `fdevopen`, `fclose`), with two
+   refinements of the function pointer analysis. Done 2026-11-29.
 
 `double` is not supported: Host has no f64 storage, so only `float` math
 functions are declared.
@@ -1115,7 +1231,17 @@ library functions.
   `realloc` growing, shrinking, `NULL` and 0, and exhaustion of the arena
   with `ENOMEM`, then merging of the freed blocks. Its checks depend only
   on the arena size, because the native chunk header and alignment differ
-  from the SPIR Host.
+  from the SPIR Host. The sort test (`tests/runtime/udonlibc_sort.c`)
+  compares `qsort`, the GNU `qsort_r` and `__bsd_qsort_r` with an
+  insertion sort under the same comparator: random, sorted, reversed,
+  constant and few-valued arrays of every count from 0 to 64 and of 1000
+  and 5000 elements, with elements of 1, 2, 3, 4, 8 and 12 bytes on an
+  aligned and an unaligned base, and records ordered by a key only; it
+  checks `bsearch` too. The stdio test also runs user streams
+  (`FDEV_SETUP_STREAM` and `fdevopen`/`fclose`): every output and input
+  function, failing `put`, `get` and `flush`, the sticky `_FDEV_EOF`,
+  streams open only for reading or writing, a null `flush`, and standard
+  streams untouched by `fflush(NULL)`.
 - The `printf` family natively (`tests/runtime/udonlibc_printf.c`,
   `udonlibc_printf_int.c` and the stream checks of `udonlibc_stdio.c`):
   integers of every length, flags, width, precision, `*`, `%s %c %p %%`,
@@ -1163,8 +1289,29 @@ library functions.
   comparator keeps its dispatched body. The lit tests of the passes cover
   the ids, the dispatchers, the narrowing (constants through calls,
   selects and block arguments, two tables, the TBAA fields of structures
-  and of literal structure initializers), the specialization and the
-  diagnostics.
+  and of literal structure initializers, data-pointer TBAA accesses that
+  carry no function, private allocas), the specialization and the
+  diagnostics; those of `vrc-expand-scalar-intrinsics` cover `llvm.scmp`
+  and `llvm.ucmp` of several operand and result widths.
+- `udonlibc-sort` compiles Hosts that link the UdonLibC link libraries and
+  runs them with the interpreter of `tests/build/udon_uasm.py`, comparing
+  the elements with Python's sort under the same order: `qsort`, the BSD
+  `qsort_r` and `bsearch` with constant comparators of 1- to 12-byte
+  elements (Clang folds their comparisons into `llvm.scmp` and `llvm.ucmp`
+  of i8 to i64), whose Host has one clone per call
+  (`<function>__<comparator>`) and no dispatcher; `qsort` and `bsearch`
+  with a comparator picked from a table at run time, which keep one
+  dispatched body each; and the GNU `qsort_r`. It prints the cost of
+  sorting 64 ints with both kinds (see "`stdlib.h` sorting and
+  searching").
+- `udonlibc-streams` runs user streams in Udon the same way, with the
+  constant-format expansion on, next to standard streams over the Host's
+  hooks: `fputc`, `fputs`, `fwrite`, `fgetc`, `fgets`, `feof` and `fflush`
+  on a `FDEV_SETUP_STREAM` stream whose `get` flushes `stdout`, with
+  expanded `printf` and `fprintf(stderr)` and no `vfprintf` linked;
+  `fprintf` and `vfprintf` to a user stream on the generic path; and a
+  stream from `fdevopen` over UdonLibC's arena, written, read and closed
+  with `fclose`.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
