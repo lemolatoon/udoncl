@@ -44,10 +44,10 @@ CL_INVALID_OPERATION = -59
 
 # The Host's fixed time step and the defaults of its parameters (host.c).
 DT = 10.0
-GRAVITY = 1e-7
-FRICTION = 0.01
-DEFAULT_KELVIN = 230.0
-DEFAULT_TEMPERATURE = 2300
+GRAVITY = 1e-6
+FRICTION = 0.003
+DEFAULT_KELVIN = 200.0
+DEFAULT_TEMPERATURE = 2000
 REBUILD_INTERVAL = 10
 # The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)
 # with the liquid cells at 450 K.
@@ -562,7 +562,7 @@ def check_temperature(host, device):
             ("dispose", CL_SUCCESS, 0),
         ],
     )
-    assert np.all(default() == DEFAULT_TEMPERATURE), "230 K by default; the invalid grids changed nothing"
+    assert np.all(default() == DEFAULT_TEMPERATURE), "200 K by default; the invalid grids changed nothing"
     assert np.array_equal(targets(), grid), "the kick reads the grid U# set"
     particles, launches = trace()
     check_step_launches(particles, launches, 15, 5, 5, gravity, friction)
@@ -796,21 +796,14 @@ def check_premelt(host, device):
 # of the sample at 2 steps per frame and 100 frames per second.
 ICE_HOLD_STEPS = 15000
 ICE_HOLD_BLOCK = 2500
-# The parameters of the long runs: gravity 1e-6 A/fs^2 and friction 0.003
-# /fs, under which melted water slumps, and a 200 K target for the cells
-# that hold the ice.
-ICE_HOLD_GRAVITY = 1e-6
-ICE_HOLD_FRICTION = 0.003
-ICE_HOLD_TEMPERATURE = 2000
 
 
-def ice_state(host, steps, grid):
-    """Queues initialize, the long-run parameters, the grid and `steps`
-    steps in blocks with a measurement after each; returns the per-block
-    (state, order) loaders."""
+def ice_state(host, steps, grid=None):
+    """Queues initialize, an optional grid and `steps` steps in blocks with a
+    measurement after each; returns the per-block (state, order) loaders."""
     host.call("initialize 1")
-    host.call(f"parameters {f32_bits(ICE_HOLD_GRAVITY):08x} {f32_bits(ICE_HOLD_FRICTION):08x}")
-    host.call(f"grid {int_file(host, grid)}")
+    if grid is not None:
+        host.call(f"grid {int_file(host, grid)}")
     blocks = []
     for _ in range(steps // ICE_HOLD_BLOCK):
         host.call(f"step {ICE_HOLD_BLOCK}")
@@ -831,23 +824,24 @@ def liquid_share(state, order, mask_of_cells=None):
 
 
 def check_ice_holds(host):
-    """At the long-run parameters a 200 K target holds the ice block for a
-    long run, and a heated corner melts without melting the far cells.
+    """The default target holds the ice block for a long run, and a heated
+    corner melts without melting the far cells.
 
     mW ice Ih melts at 274.6 K in bulk, but this block is about 5 nm across:
     a third of its molecules are surface molecules, whose order falls below
-    0.8 when the surface premelts, and its melting point is lower. Gravity
-    of 1e-6 A/fs^2 presses on the block (about 4600 bar at its floor) and
-    lowers it further: at 230 K the liquid share of a resting block reaches
-    0.11 to 0.16 in 150 ps, while at 200 K it grows from 0.06 to 0.08. With
-    a corner of 2 x 2 x 2 cells at 450 K, the corner melts to about 0.6 and
-    the cells two cells or more beyond it stay at about 0.10 at 200 K."""
+    0.8 when the surface premelts, and its melting point is lower. The
+    default gravity of 1e-6 A/fs^2 presses on the block (about 4600 bar at
+    its floor) and lowers it further: at 230 K the liquid share of a resting
+    block reaches 0.11 to 0.16 in 150 ps, while at the default 200 K it
+    grows from 0.06 to 0.08. With a corner of 2 x 2 x 2 cells at 450 K, the
+    corner melts to about 0.6 and the cells two cells or more beyond it stay
+    at about 0.10 at 200 K."""
     cells = np.arange(ref.CELLS)
     ix, iy, iz = cells % ref.GRID, (cells // ref.GRID) % ref.GRID, cells // (ref.GRID * ref.GRID)
     hot = (ix >= 1) & (ix <= 2) & (iz >= 1) & (iz <= 2) & (iy <= 1)
     far = (ix >= 5) | (iz >= 5)
-    resting = ice_state(host, ICE_HOLD_STEPS, np.full(ref.CELLS, ICE_HOLD_TEMPERATURE))
-    heated = ice_state(host, ICE_HOLD_STEPS, np.where(hot, 4500, ICE_HOLD_TEMPERATURE))
+    resting = ice_state(host, ICE_HOLD_STEPS)
+    heated = ice_state(host, ICE_HOLD_STEPS, np.where(hot, 4500, DEFAULT_TEMPERATURE))
     calls = host.execute(timeout=7200)
     assert all(status == CL_SUCCESS for _, status, _ in calls), calls
     rest = [liquid_share(states(s()), o().reshape(-1, ref.ORDER_WORDS)) for s, o in resting]
@@ -871,9 +865,94 @@ def check_ice_holds(host):
     assert max(far for _, far in corner) < 0.12, corner
 
 
+
+# The runs of check_liquid_slumps: the whole block pre-melted for 500 steps
+# (5 ps) at 450 K, then 2000 steps (20 ps) at 300 K, measured every 500.
+SLUMP_PREMELT_STEPS = 500
+SLUMP_STEPS = 2000
+SLUMP_BLOCK = 500
+# The floor: 4 x 4 A bins of the x-z plane that hold a condensed molecule
+# below 5 A.
+FLOOR_HEIGHT = 5.0
+FLOOR_BIN = 4.0
+
+
+def condensed(order):
+    """The molecules with at least one order neighbor; the others are
+    vapor."""
+    return order[:, 1] >= 1
+
+
+def floor_area(state, order):
+    """The area (A^2) of the floor bins that hold a condensed molecule."""
+    floor = condensed(order) & (state[:, 1] < FLOOR_HEIGHT)
+    bins = np.clip((state[floor][:, [0, 2]] / FLOOR_BIN).astype(int), 0, int(ref.BOX[0] / FLOOR_BIN) - 1)
+    return np.unique(bins, axis=0).shape[0] * FLOOR_BIN**2
+
+
+def check_liquid_slumps(host):
+    """At the Host's default gravity and friction, melted water slumps: the
+    whole block, pre-melted at 450 K and then held at 300 K, sinks and
+    spreads over the floor within 20 ps.
+
+    At the defaults, gravity 1e-6 A/fs^2 and friction 0.003 /fs, the top of
+    the liquid (98th percentile of the height) drops 5.5 A over the 2000
+    steps after the pre-melt, its mean height 3.9 A, and its floor area
+    grows to 114 % of the ice block's. At gravity 1e-7 A/fs^2 and friction
+    0.01 /fs it keeps the shape of the block: the top drops 0.4 A, the mean
+    height 0.07 A, and the floor area shrinks to 82 %."""
+    def sample():
+        host.call("measure")
+        return host.save("particles"), host.save("output", "water_order")
+
+    host.call("initialize 1")
+    ice = sample()
+    host.call(f"grid {int_file(host, np.full(ref.CELLS, 4500))}")
+    host.call(f"step {SLUMP_PREMELT_STEPS}")
+    melted = sample()
+    host.call(f"grid {int_file(host, np.full(ref.CELLS, 3000))}")
+    blocks = []
+    for _ in range(SLUMP_STEPS // SLUMP_BLOCK):
+        host.call(f"step {SLUMP_BLOCK}")
+        blocks.append(sample())
+    host.call("dispose")
+    calls = host.execute()
+    assert all(status == CL_SUCCESS for _, status, _ in calls), calls
+
+    def load(saved):
+        state, order = saved
+        return states(state()).astype(np.float64), order().reshape(-1, ref.ORDER_WORDS)
+
+    ice, melted, blocks = load(ice), load(melted), [load(block) for block in blocks]
+    assert all(np.all(np.isfinite(state)) for state, _ in [ice, melted] + blocks)
+
+    def heights(state, order):
+        y = state[condensed(order), 1]
+        return np.percentile(y, 98), y.mean()
+
+    (top, mean), (final_top, final_mean) = heights(*melted), heights(*blocks[-1])
+    top_drop, mean_drop = top - final_top, mean - final_mean
+    area = floor_area(*blocks[-1]) / floor_area(*ice)
+    # The mean temperature of the samples of the last 1000 steps.
+    tail = blocks[-(1000 // SLUMP_BLOCK):]
+    kelvin = np.mean([ref.kinetic_temperature(state) for state, _ in tail])
+    vapor = max(int((~condensed(order)).sum()) for _, order in [melted] + blocks)
+    print(
+        f"liquid_slumps steps={SLUMP_PREMELT_STEPS}+{SLUMP_STEPS} top={top:.2f}->{final_top:.2f} "
+        f"top_drop={top_drop:.2f} mean_drop={mean_drop:.2f} floor_area={100 * area:.1f}% "
+        f"kelvin={kelvin:.1f} vapor={vapor}"
+    )
+    # The liquid sinks and spreads ...
+    assert top_drop >= 3.5 and mean_drop >= 3.0, (top_drop, mean_drop)
+    assert area >= 1.0, area
+    # ... at the bath's 300 K, without boiling off.
+    assert abs(kelvin - 300.0) <= 15.0, kelvin
+    assert vapor < 20, vapor
+
 CHECKS = ["lifecycle", "failed_initialize", "temperature", "liquid_fraction", "premelt"]
-# Long runs, a CTest test of their own (water-md-ice-holds).
-LONG_CHECKS = ["ice_holds"]
+# Long runs, CTest tests of their own (water-md-ice-holds,
+# water-md-liquid-slumps).
+LONG_CHECKS = ["ice_holds", "liquid_slumps"]
 
 
 def host_checks(args):
@@ -900,6 +979,8 @@ def host_checks(args):
         check_premelt(host, device)
     if "ice_holds" in selected:
         check_ice_holds(host)
+    if "liquid_slumps" in selected:
+        check_liquid_slumps(host)
 
 
 def main():
