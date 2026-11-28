@@ -167,7 +167,11 @@ def LowerHostFunctionPointersPass
     has the fields of the TBAA type descriptor `<tag>` of its identified
     `struct.<tag>` with that layout, or else of every type descriptor with
     the layout of its structure, whose padding Clang spells out in a
-    literal structure), as Clang's strict aliasing states. A callee with an
+    literal structure), as Clang's strict aliasing states; by the same rule
+    a pointer loaded or stored with the TBAA type of a data pointer
+    (`p1 <pointee>`, below the `any pointer` of a function pointer) holds no
+    function, so the free list of a heap does not mix the fields of the
+    structures it hands out. A callee with an
     origin the analysis does not follow (an integer cast to a pointer, the
     result of a declared function, an aggregate, a va_arg) may be every
     address-taken function of the signature. Function pointers copied by

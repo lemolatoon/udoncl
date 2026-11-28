@@ -297,3 +297,69 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
     llvm.return %r : i32
   }
 }
+
+// -----
+
+// Clang accesses a C function pointer with the TBAA type `any pointer` and a
+// data pointer with its own type (`p1 node`, a child of `any pointer`), so
+// by strict aliasing a pointer loaded or stored with a data pointer type
+// holds no function. The free list of a heap (nano-malloc's) moves its
+// pointers, some of them aligned addresses, through such accesses without
+// a structure path, which would otherwise read every field and store it, or
+// any function, where every load sees it: the `flush` of a `file` on the
+// heap keeps its one candidate.
+
+#root = #llvm.tbaa_root<id = "Simple C/C++ TBAA">
+#char = #llvm.tbaa_type_desc<id = "omnipotent char", members = {<#root, 0>}>
+#any = #llvm.tbaa_type_desc<id = "any pointer", members = {<#char, 0>}>
+#int = #llvm.tbaa_type_desc<id = "int", members = {<#char, 0>}>
+#node = #llvm.tbaa_type_desc<id = "p1 node", members = {<#any, 0>}>
+#file = #llvm.tbaa_type_desc<id = "file", members = {<#int, 0>, <#any, 4>, <#any, 8>}>
+#get = #llvm.tbaa_tag<base_type = #file, access_type = #any, offset = 4>
+#flush = #llvm.tbaa_tag<base_type = #file, access_type = #any, offset = 8>
+#link = #llvm.tbaa_tag<base_type = #node, access_type = #node, offset = 0>
+
+// CHECK-LABEL: llvm.func @call_flush(
+// CHECK-NOT: __udoncl_indirect_call
+// CHECK: llvm.call @flush_stdout(
+// CHECK-NOT: __udoncl_indirect_call
+module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
+  llvm.func @get_stdin(%p: !llvm.ptr) -> i32 {
+    %0 = llvm.mlir.constant(1 : i32) : i32
+    llvm.return %0 : i32
+  }
+  llvm.func @flush_stdout(%p: !llvm.ptr) -> i32 {
+    %0 = llvm.mlir.constant(2 : i32) : i32
+    llvm.return %0 : i32
+  }
+  llvm.func @open(%p: !llvm.ptr) {
+    %get = llvm.mlir.addressof @get_stdin : !llvm.ptr
+    %flush = llvm.mlir.addressof @flush_stdout : !llvm.ptr
+    %q = llvm.getelementptr inbounds %p[4] : (!llvm.ptr) -> !llvm.ptr, i8
+    llvm.store %get, %q {alignment = 4 : i64, tbaa = [#get]} : !llvm.ptr, !llvm.ptr
+    %r = llvm.getelementptr inbounds %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    llvm.store %flush, %r {alignment = 4 : i64, tbaa = [#flush]} : !llvm.ptr, !llvm.ptr
+    llvm.return
+  }
+  llvm.func @relink(%from: !llvm.ptr, %to: !llvm.ptr) {
+    %next = llvm.load %from {alignment = 4 : i64, tbaa = [#link]} : !llvm.ptr -> !llvm.ptr
+    llvm.store %next, %to {alignment = 4 : i64, tbaa = [#link]} : !llvm.ptr, !llvm.ptr
+    llvm.return
+  }
+  // An aligned address, an integer cast to a pointer, which may be any
+  // function: stored as a data pointer, it is none.
+  llvm.func @align(%from: !llvm.ptr, %to: !llvm.ptr) {
+    %bits = llvm.ptrtoint %from : !llvm.ptr to i32
+    %mask = llvm.mlir.constant(-8 : i32) : i32
+    %aligned_bits = llvm.and %bits, %mask : i32
+    %aligned = llvm.inttoptr %aligned_bits : i32 to !llvm.ptr
+    llvm.store %aligned, %to {alignment = 4 : i64, tbaa = [#link]} : !llvm.ptr, !llvm.ptr
+    llvm.return
+  }
+  llvm.func @call_flush(%p: !llvm.ptr) -> i32 {
+    %q = llvm.getelementptr inbounds %p[8] : (!llvm.ptr) -> !llvm.ptr, i8
+    %f = llvm.load %q {alignment = 4 : i64, tbaa = [#flush]} : !llvm.ptr -> !llvm.ptr
+    %r = llvm.call %f(%p) : !llvm.ptr, (!llvm.ptr) -> i32
+    llvm.return %r : i32
+  }
+}

@@ -7,7 +7,9 @@
 // pointer load reads every location that may alias its own. Two different
 // objects (globals or allocas) never alias; otherwise two locations alias
 // unless both have struct-path TBAA fields and the fields differ, which is
-// the strict aliasing that Clang's own TBAA metadata states. A value whose
+// the strict aliasing that Clang's own TBAA metadata states; by the same
+// rule, a pointer loaded or stored with the TBAA type of a data pointer
+// holds no function. A value whose
 // origin the analysis does not follow (an integer cast to a pointer, the
 // result of a declared function, an aggregate, a va_arg) may be any
 // function.
@@ -113,6 +115,27 @@ std::optional<int64_t> gepOffset(LLVM::GEPOp gep, const DataLayout &layout) {
 bool isRawPointer(Type type) {
   auto pointer = dyn_cast<LLVM::LLVMPointerType>(type);
   return pointer && pointer.getAddressSpace() == 0;
+}
+
+/// Whether an access with the TBAA `tags` is one of a data pointer: Clang
+/// gives a C function pointer the type `any pointer` and a data pointer its
+/// own type below it (`p1 <pointee>`), so by strict aliasing such an access
+/// reads or writes no function pointer.
+bool accessesDataPointer(ArrayAttr tags) {
+  auto tag = tags && tags.size() == 1 ? dyn_cast<LLVM::TBAATagAttr>(tags[0])
+                                      : LLVM::TBAATagAttr();
+  if (!tag || tag.getAccessType().getId() == "any pointer")
+    return false;
+  for (Attribute type = tag.getAccessType(); type;) {
+    auto descriptor = dyn_cast<LLVM::TBAATypeDescriptorAttr>(type);
+    if (!descriptor || descriptor.getMembers().size() != 1)
+      return false;
+    type = descriptor.getMembers().front().getTypeDesc();
+    if (auto parent = dyn_cast<LLVM::TBAATypeDescriptorAttr>(type);
+        parent && parent.getId() == "any pointer")
+      return true;
+  }
+  return false;
 }
 
 /// The TBAA name of an identified `struct.<tag>` type, without the
@@ -437,13 +460,15 @@ bool FunctionPointerFlow::transfer(Operation *op) {
     return changed;
   }
   if (auto load = dyn_cast<LLVM::LoadOp>(op)) {
-    if (isRawPointer(load.getType()))
+    if (isRawPointer(load.getType()) &&
+        !accessesDataPointer(load.getTbaaAttr()))
       changed |= flow(load.getResult(),
                       this->load(locate(load.getAddr(), load.getTbaaAttr())));
     return changed;
   }
   if (auto store = dyn_cast<LLVM::StoreOp>(op)) {
-    if (isRawPointer(store.getValue().getType()))
+    if (isRawPointer(store.getValue().getType()) &&
+        !accessesDataPointer(store.getTbaaAttr()))
       changed |= this->store(locate(store.getAddr(), store.getTbaaAttr()),
                              sourcesOf(store.getValue()));
     return changed;
