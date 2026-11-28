@@ -31,7 +31,7 @@ are imported with **Tools → udoncl → Import Artifacts...**.
 | [`tinyllama-chat`](tinyllama-chat/README.md) | The real TinyLlama-1.1B-Chat with its tokenizer, one Host C file + an OpenCL C ArgMax kernel on `UdonONNXRuntime` | Generated U# binding with streamed reply text and a token history to sync the conversation between players; backs the **TinyLlama Chat** Package Sample | 2048-token conversations, built from user-downloaded files |
 | [`lfm2-chat`](lfm2-chat/README.md) | The real LFM2.5-1.2B-JP (q4) with its ByteLevel tokenizer, the same Host C exports as `tinyllama-chat` + an OpenCL C ArgMax kernel on `UdonONNXRuntime` | Generated U# binding with streamed reply text and a token history to sync the conversation between players | Up to 32768-token conversations, built from user-downloaded files; no Package Sample yet |
 | [`onnx-transformer-tiny`](onnx-transformer-tiny/README.md) | Synthetic transformer, or the real TinyLlama-1.1B with its tokenizer | Generated U# bindings; the advanced 512- and 4096-token Conversation and Chat Artifacts | The real model is built from user-downloaded files |
-| [`water-md`](water-md/README.md) | Host C on the standard OpenCL API + eight OpenCL C kernels of mW water molecular dynamics on `UdonCL::OpenCLRuntime` | Asynchronous step, temperature-grid and liquid-fraction exports, the public state buffer `particles` for a display shader, and a late-join pre-melt | 4096 molecules in a fixed box; no Package Sample yet, and no texture accessor for `particles` in the binding yet |
+| [`water-md`](water-md/README.md) | Host C on the standard OpenCL API + eight OpenCL C kernels of mW water molecular dynamics on `UdonCL::OpenCLRuntime` | **Import Water MD** and the **Water MD** Package Sample: an exhibit players start, stop and heat with their hands, with particle rendering and shared temperature and liquid-fraction state | 4096 molecules in a fixed box; each client integrates its own particles |
 | [`mnist-cnn`](mnist-cnn/README.md) | Trained CNN | Native C reference and the ONNX model of `onnx-mnist` | Reference only |
 
 `onnx-q4-component`, `onnx-rms-component`, and `onnx-transpose-component` are
@@ -42,23 +42,26 @@ focused operator tests under `tests/build`.
 ## Fastest importable example
 
 After installing the VPM package, the shortest user path needs no compiler
-checkout. The package bundles two prebuilt artifacts under
+checkout. The package bundles prebuilt artifacts under
 **Tools → udoncl → Examples**:
 
 - **Import C and OpenCL SAXPY**: the `saxpy` artifact.
 - **Import ONNX MNIST**: the `onnx-mnist` artifact.
+- **Import Water MD**: the `water-md-unity-library` artifact.
 
 Each import generates a typed U# binding prefab after Unity reloads the
-imported wrapper, and attaches a generated example controller to it. Choose
-**Add after Compile** in the import dialog to place the prefab in the active
-scene, then interact with it in Play Mode to run the example.
+imported wrapper. The SAXPY and MNIST imports also attach a generated example
+controller to it. Choose **Add after Compile** in the import dialog to place
+the prefab in the active scene. Interact with the SAXPY or MNIST prefab in
+Play Mode to run the example; Water MD is driven by its Package Sample.
 
-The package also ships three Package Samples (Package Manager → **UdonCL
+The package also ships Package Samples (Package Manager → **UdonCL
 Runtime and ONNX Importer** → **Samples**), each a U# component of your own
 that calls a generated binding:
 
 - **C and OpenCL SAXPY** (`SaxpyCaller`) and **ONNX MNIST**
-  (`MnistClassifier`) work with the two bundled imports above.
+  (`MnistClassifier`) work with their bundled imports.
+- **Water MD** (`WaterMd`) works with the bundled Water MD import.
 - **TinyLlama Chat** (`TinyLlamaChat`) needs the `tinyllama-chat` artifact
   that you build from the downloaded model; the model is too large to bundle.
 
