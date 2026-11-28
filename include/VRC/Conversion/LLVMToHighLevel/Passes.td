@@ -114,6 +114,25 @@ def LowerHostVariadicsPass
   }];
   let dependentDialects = ["vrc::udonhl::UdonHLDialect"];
 }
+def SpecializeHostFunctionPointerArgumentsPass
+    : Pass<"vrc-specialize-host-function-pointer-arguments", "mlir::ModuleOp"> {
+  let summary = "Clone UDONCL_NOINLINE functions for their constant function pointer arguments";
+  let description = [{
+    The whole-program inliner keeps a UDONCL_NOINLINE function (marked
+    `vrc.no_inline`) out of line, so a function pointer it takes stays a
+    dispatched id inside its one body. A call of such a function whose
+    argument is the address of a function (`llvm.mlir.addressof` of an
+    `llvm.func`) instead calls a clone for that address: an internal
+    `vrc.no_inline` copy named `<callee>__<function>` (one suffix per
+    address, uniqued when the name is taken) that takes the other arguments
+    and uses the address in place of the parameter, so
+    vrc-lower-host-function-pointers turns its indirect calls into direct
+    calls. Calls with the same addresses share a clone, and the calls of a
+    clone are specialized in turn. Other callees and arguments are left
+    alone; the inliner and SCCP devirtualize the calls of every other
+    function at its inlined call sites.
+  }];
+}
 def LowerHostFunctionPointersPass
     : Pass<"vrc-lower-host-function-pointers", "mlir::ModuleOp"> {
   let summary = "Lower Host C function pointers to function ids and dispatchers";
