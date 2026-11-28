@@ -27,6 +27,16 @@ set_property(TARGET aggregate_host PROPERTY UDONCL_HOST_LIBRARIES
              aggregate_host_sources UdonLibC::libc)
 udoncl_add_unity_library(aggregate_unity HOST_LIBRARIES aggregate_host)
 
+# snprintf with the default printf variant, and with the integer variant
+# that UdonLibC::printf_int selects.
+udoncl_add_host_library(printf_host "${CMAKE_CURRENT_SOURCE_DIR}/printf_host.c")
+target_link_libraries(printf_host INTERFACE UdonLibC::libc)
+udoncl_add_unity_library(printf_unity HOST_LIBRARIES printf_host)
+udoncl_add_host_library(printf_int_host
+                        "${CMAKE_CURRENT_SOURCE_DIR}/printf_host.c")
+target_link_libraries(printf_int_host INTERFACE UdonLibC::printf_int)
+udoncl_add_unity_library(printf_int_unity HOST_LIBRARIES printf_int_host)
+
 udoncl_add_host_library(plain_host "${CMAKE_CURRENT_SOURCE_DIR}/host.c")
 udoncl_add_unity_library(plain_unity HOST_LIBRARIES plain_host)
 

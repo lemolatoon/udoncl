@@ -17,6 +17,7 @@ way and stdin, which is not open for writing.
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -218,6 +219,49 @@ UDONCL_EXPORT int out_word(int index) {{
 '''
 
 
+# The integer variant (UDONLIBC_PRINTF_INT, UdonLibC::printf_int): the same
+# calls name __i_snprintf and __i_sprintf, which format with Picolibc's
+# integer vfprintf. A float conversion consumes its double and prints a
+# placeholder. (format, int, long long, float, expected)
+INTEGER_CASES = [
+    ('%d|%lld', '-7|30064771072'), ('%05x|%llx', 'fffffff9|300000000'),
+    ('%f|%d', '*float*|-7'), ('%.3e %g|%c', '*float* *float*|x'),
+    ('%+d %zu|%-6.3d|', '-7 3|003   |'),
+]
+INTEGER = r'''
+#include <stdio.h>
+#include <string.h>
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("udonlibc_printf_integer");
+
+static char out[64];
+
+static const char *const formats[] = {%s};
+
+UDONCL_EXPORT int format_integer(int which, int a, float f) {
+  switch (which) {
+  case 0:
+    return snprintf(out, sizeof out, formats[0], a, (long long)-a << 32);
+  case 1:
+    return snprintf(out, sizeof out, formats[1], a, (long long)3 << 32);
+  case 2:
+    return snprintf(out, sizeof out, formats[2], f, a);
+  case 3:
+    return snprintf(out, sizeof out, formats[3], f, f, 'x');
+  default:
+    return sprintf(out, formats[4], a, (size_t)3, 3);
+  }
+}
+
+UDONCL_EXPORT int out_word(int index) {
+  int word;
+  memcpy(&word, out + 4 * (index & 15), 4);
+  return word;
+}
+'''
+
+
 # printf, fprintf, vprintf and vfprintf over the Host's own udonlibc_write,
 # which captures stdout and stderr and accepts at most `space` bytes in
 # total when it is not negative.
@@ -357,13 +401,14 @@ class Runner:
         return data[:count]
 
 
-def compile_program(args, output, name, text):
+def compile_program(args, output, name, text, definitions=()):
     source = output / f'{name}.c'
     source.write_text(text, encoding='utf-8')
     module = output / f'{name}.bc'
     subprocess.run([
         str(args.clang), *HOST_FLAGS,
         *(f'-D{definition}' for definition in args.definition),
+        *(f'-D{definition}' for definition in definitions),
         *(f'-I{include}' for include in args.udonlibc_include),
         f'-I{args.include}', str(source), '-o', str(module),
     ], check=True)
@@ -384,6 +429,13 @@ def compile_program(args, output, name, text):
         assembly, manifest['program'].get('raw_heap_slot'),
         (artifact / initializer).read_bytes() if initializer else b'')
     return program, manifest, assembly
+
+
+def recovered_functions(artifact):
+    recovered = (artifact / 'frontend.recovered.mlir').read_text(
+        encoding='utf-8')
+    return set(re.findall(r'func\.func (?:private )?@([A-Za-z_0-9]+)',
+                          recovered))
 
 
 def latin1(text):
@@ -518,6 +570,29 @@ def main():
     program, manifest, assembly = compile_program(
         args, output, 'streams', STREAMS)
     check_streams(Runner(program, manifest), failures)
+
+    program, manifest, integer_assembly = compile_program(
+        args, output, 'integer', INTEGER % ', '.join(
+            c_string(case[0]) for case in INTEGER_CASES),
+        ['UDONLIBC_PRINTF_INT'])
+    functions = recovered_functions(output / 'integer')
+    for name in ['__i_snprintf', '__i_sprintf',
+                 '__udonlibc_string_i_vfprintf']:
+        if name not in functions:
+            failures.append(f'the integer variant does not link {name}')
+    for name in ['snprintf', 'vfprintf', '__udonlibc_string_vfprintf',
+                 '__dtoa_engine', '__dtox_engine']:
+        if name in functions:
+            failures.append(f'the integer variant links {name}')
+    runner = Runner(program, manifest)
+    for which, (form, expected) in enumerate(INTEGER_CASES):
+        result = runner.call('format_integer', which, -7, 1.5)
+        data = runner.out(len(expected) + 1)
+        if result != len(expected) or data != latin1(expected) + b'\0':
+            failures.append(f'integer {form!r}: {result} {data!r}, '
+                            f'expected {expected!r}')
+    print(f'host_uasm_lines strings={len(assembly.splitlines())} '
+          f'integer={len(integer_assembly.splitlines())}')
     assert not failures, '\n'.join(failures)
     print('udonlibc_printf=passed')
 

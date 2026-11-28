@@ -36,6 +36,15 @@ find_dependency(UdonCL 0.1 CONFIG)
 #   target_link_libraries(app INTERFACE UdonLibC::stdio_buffer)
 #   target_compile_definitions(app INTERFACE UDONLIBC_STDIO_BUFFER_BYTES=1024)
 #
+# The printf family is Picolibc's vfprintf, by default its double variant
+# (every conversion but %n and wide characters, positional arguments, %e %f
+# %g %a). UdonLibC::printf_int selects the integer variant, without the
+# float engines and positional arguments: it defines UDONLIBC_PRINTF_INT for
+# the linking Host library, so <stdio.h> names the functions __i_printf,
+# __i_snprintf, ..., which the same link library defines:
+#
+#   target_link_libraries(app INTERFACE UdonLibC::printf_int)
+#
 # UdonLibC::stdio_debuglog is the Debug.Log backend: Host C sources that
 # define the stdio hooks to log each line of stdout with
 # UnityEngine.Debug.Log and each line of stderr with Debug.LogError. Its
@@ -104,6 +113,22 @@ if(NOT TARGET udonlibc_libc)
 endif()
 if(NOT TARGET UdonLibC::libc)
   add_library(UdonLibC::libc ALIAS udonlibc_libc)
+endif()
+
+# The integer printf variant is a compile definition of the linking Host
+# library: both variants are in the link library under different names, and
+# udonclc links only the one the Host calls. A Host library without sources
+# provides link libraries, so it names those of UdonLibC::libc, which
+# udoncl_add_unity_library links once.
+if(NOT TARGET udonlibc_printf_int)
+  udoncl_add_host_library(udonlibc_printf_int)
+  target_compile_definitions(udonlibc_printf_int INTERFACE UDONLIBC_PRINTF_INT)
+  set_property(TARGET udonlibc_printf_int PROPERTY UDONCL_HOST_LINK_LIBRARIES
+               ${_UDONLIBC_LINK_LIBRARIES})
+  target_link_libraries(udonlibc_printf_int INTERFACE UdonLibC::libc)
+endif()
+if(NOT TARGET UdonLibC::printf_int)
+  add_library(UdonLibC::printf_int ALIAS udonlibc_printf_int)
 endif()
 
 # The arena of malloc is compiled as Host sources of its consumers. It is

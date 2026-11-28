@@ -66,10 +66,26 @@ int __udonlibc_put_string(char c, FILE *stream);
    .pos = (buffer),                                                            \
    .space = (n) ? (n) - 1 : 0}
 
-// The copy of Picolibc's vfprintf (picolibc_vfprintf.c) that writes only to
-// a string sink (picolibc_vfprintf_string.c).
+// The copies of Picolibc's vfprintf that write only to a string sink:
+// the default double variant (picolibc_vfprintf_string.c) and the integer
+// variant of UDONLIBC_PRINTF_INT (picolibc_vfiprintf_string.c).
 int __udonlibc_string_vfprintf(FILE *__restrict stream,
                                const char *__restrict format,
                                __gnuc_va_list ap);
+int __udonlibc_string_i_vfprintf(FILE *__restrict stream,
+                                 const char *__restrict format,
+                                 __gnuc_va_list ap);
+//
+// UDONLIBC_PRINTF_FUNCTION(name) is the name a function of the printf family
+// is defined with: __i_<name> in the integer variant, the name <stdio.h>
+// gives its declaration. The definition spells it out rather than relying on
+// the assembler label of the declaration, which a native test may rename.
+#ifdef UDONLIBC_PRINTF_INT
+#define UDONLIBC_STRING_VFPRINTF __udonlibc_string_i_vfprintf
+#define UDONLIBC_PRINTF_FUNCTION(name) __i_##name
+#else
+#define UDONLIBC_STRING_VFPRINTF __udonlibc_string_vfprintf
+#define UDONLIBC_PRINTF_FUNCTION(name) name
+#endif
 
 #endif

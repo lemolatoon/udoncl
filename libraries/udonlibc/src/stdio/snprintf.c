@@ -7,16 +7,18 @@
 
 #include "stdio_private.h"
 
-int vsnprintf(char *restrict s, size_t n, const char *restrict format,
-              va_list ap) {
+int UDONLIBC_PRINTF_FUNCTION(vsnprintf)(char *restrict s, size_t n,
+                                        const char *restrict format,
+                                        va_list ap) {
   FILE string = UDONLIBC_STRING_FILE(s, n);
-  int result = __udonlibc_string_vfprintf(&string, format, ap);
+  int result = UDONLIBC_STRING_VFPRINTF(&string, format, ap);
   if (n)
     *string.pos = 0;
   return result;
 }
 
-int snprintf(char *restrict s, size_t n, const char *restrict format, ...) {
+int UDONLIBC_PRINTF_FUNCTION(snprintf)(char *restrict s, size_t n,
+                                       const char *restrict format, ...) {
   va_list ap;
   va_start(ap, format);
   int result = vsnprintf(s, n, format, ap);
@@ -26,11 +28,14 @@ int snprintf(char *restrict s, size_t n, const char *restrict format, ...) {
 
 // sprintf has no bound: the string holds every byte but the terminator of
 // the largest object.
-int vsprintf(char *restrict s, const char *restrict format, va_list ap) {
+int UDONLIBC_PRINTF_FUNCTION(vsprintf)(char *restrict s,
+                                       const char *restrict format,
+                                       va_list ap) {
   return vsnprintf(s, SIZE_MAX, format, ap);
 }
 
-int sprintf(char *restrict s, const char *restrict format, ...) {
+int UDONLIBC_PRINTF_FUNCTION(sprintf)(char *restrict s,
+                                      const char *restrict format, ...) {
   va_list ap;
   va_start(ap, format);
   int result = vsprintf(s, format, ap);

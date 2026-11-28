@@ -51,6 +51,13 @@
 /* Picolibc's own small stdio (tinystdio). */
 #define __TINY_STDIO 1
 #define __IO_DEFAULT 'd'
+/*
+ * The C99 length modifiers (%jd, %zu, %td) also in the integer printf
+ * variant (UdonLibC::printf_int), as in Picolibc's default configuration
+ * (io-c99-formats); the double variant has them anyway. Its positional
+ * arguments (__IO_POS_ARGS) stay off, so it stays small.
+ */
+#define __IO_C99_FORMATS 1
 
 /* malloc is nano-malloc over a static arena. */
 #define __NANO_MALLOC 1

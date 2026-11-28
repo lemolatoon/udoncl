@@ -80,23 +80,40 @@ size_t fread(void *__restrict __ptr, size_t __size, size_t __nmemb,
  * vfprintf write each byte through udonlibc_write and return the bytes
  * written, or a negative value with the error indicator set when a write
  * fails; stdin is not open for writing (EOF).
+ *
+ * UDONLIBC_PRINTF_INT (UdonLibC::printf_int) selects Picolibc's integer
+ * variant instead: each function is named __i_<name> (the assembler label
+ * of its declaration), which the link library defines over __i_vfprintf.
+ * It has no float engine (%e %f %g %a consume their argument and print
+ * "*float*") and no positional arguments.
  */
-int printf(const char *__restrict __format, ...)
+#ifdef UDONLIBC_PRINTF_INT
+#define __UDONLIBC_PRINTF_NAME(name) __asm__("__i_" #name)
+#else
+#define __UDONLIBC_PRINTF_NAME(name)
+#endif
+int printf(const char *__restrict __format, ...) __UDONLIBC_PRINTF_NAME(printf)
     __attribute__((__format__(__printf__, 1, 2)));
 int fprintf(FILE *__restrict __stream, const char *__restrict __format, ...)
-    __attribute__((__format__(__printf__, 2, 3)));
+    __UDONLIBC_PRINTF_NAME(fprintf)
+        __attribute__((__format__(__printf__, 2, 3)));
 int vprintf(const char *__restrict __format, __gnuc_va_list __ap)
-    __attribute__((__format__(__printf__, 1, 0)));
+    __UDONLIBC_PRINTF_NAME(vprintf)
+        __attribute__((__format__(__printf__, 1, 0)));
 int vfprintf(FILE *__restrict __stream, const char *__restrict __format,
-             __gnuc_va_list __ap) __attribute__((__format__(__printf__, 2, 0)));
+             __gnuc_va_list __ap) __UDONLIBC_PRINTF_NAME(vfprintf)
+    __attribute__((__format__(__printf__, 2, 0)));
 int sprintf(char *__restrict __s, const char *__restrict __format, ...)
-    __attribute__((__format__(__printf__, 2, 3)));
+    __UDONLIBC_PRINTF_NAME(sprintf)
+        __attribute__((__format__(__printf__, 2, 3)));
 int snprintf(char *__restrict __s, size_t __n, const char *__restrict __format,
-             ...) __attribute__((__format__(__printf__, 3, 4)));
+             ...) __UDONLIBC_PRINTF_NAME(snprintf)
+    __attribute__((__format__(__printf__, 3, 4)));
 int vsprintf(char *__restrict __s, const char *__restrict __format,
-             __gnuc_va_list __ap) __attribute__((__format__(__printf__, 2, 0)));
+             __gnuc_va_list __ap) __UDONLIBC_PRINTF_NAME(vsprintf)
+    __attribute__((__format__(__printf__, 2, 0)));
 int vsnprintf(char *__restrict __s, size_t __n, const char *__restrict __format,
-              __gnuc_va_list __ap)
+              __gnuc_va_list __ap) __UDONLIBC_PRINTF_NAME(vsnprintf)
     __attribute__((__format__(__printf__, 3, 0)));
 
 int feof(FILE *__stream);

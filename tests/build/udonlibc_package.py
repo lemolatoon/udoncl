@@ -78,6 +78,12 @@ MALLOC_LINKED = ['malloc', 'free', 'calloc', 'realloc', 'sbrk']
 MALLOC_UNUSED = ['cfree', 'strlen']
 # The default arena (UDONLIBC_HEAP_BYTES) of a Host that does not set it.
 DEFAULT_HEAP_BYTES = 65536
+# snprintf of the default printf variant and of the integer variant
+# (UdonLibC::printf_int), each over its copy of vfprintf for strings.
+PRINTF_LINKED = ['snprintf', 'vsnprintf', '__udonlibc_string_vfprintf',
+                 '__dtoa_engine', '__dtox_engine']
+PRINTF_INT_LINKED = ['__i_snprintf', '__i_vsnprintf',
+                     '__udonlibc_string_i_vfprintf']
 # The exports of the stdio buffer backend (UdonLibC::stdio_buffer).
 STDIO_BUFFER_EXPORTS = ['UdonlibcStdioDrain', 'UdonlibcStdioPending',
                         'UdonlibcStdioFeed']
@@ -293,6 +299,22 @@ def main():
     assert ('Unity library helper requires a definition: udonlibc_write'
             in missing.stdout + missing.stderr), (missing.stdout,
                                                   missing.stderr)
+
+    # snprintf links the copy of vfprintf for strings and no stdio hook;
+    # UdonLibC::printf_int links the integer variant instead, without the
+    # float engines.
+    uasm_lines = {}
+    for unity, linked, unused in [
+            ('printf_unity', PRINTF_LINKED, PRINTF_INT_LINKED),
+            ('printf_int_unity', PRINTF_INT_LINKED, PRINTF_LINKED)]:
+        run([args.cmake, '--build', consumer, '--target', unity], check=True)
+        artifact = consumer / 'udoncl' / unity / 'artifact'
+        uasm = (artifact / 'host.uasm').read_text(encoding='utf-8')
+        check_exports(uasm, ['FormatNumber', 'TextByte'])
+        check_linked(artifact, [*linked, '__udonlibc_put_string'],
+                     [*unused, 'vfprintf', 'udonlibc_write'])
+        uasm_lines[unity] = len(uasm.splitlines())
+    print(f'printf_uasm_lines={uasm_lines}')
 
     # A Host library that does not link UdonLibC::libc does not see the
     # UdonLibC headers.

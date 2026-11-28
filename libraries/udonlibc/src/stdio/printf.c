@@ -5,11 +5,11 @@
 
 #include "stdio_private.h"
 
-int vprintf(const char *restrict format, va_list ap) {
+int UDONLIBC_PRINTF_FUNCTION(vprintf)(const char *restrict format, va_list ap) {
   return vfprintf(stdout, format, ap);
 }
 
-int printf(const char *restrict format, ...) {
+int UDONLIBC_PRINTF_FUNCTION(printf)(const char *restrict format, ...) {
   va_list ap;
   va_start(ap, format);
   int result = vfprintf(stdout, format, ap);
@@ -17,7 +17,8 @@ int printf(const char *restrict format, ...) {
   return result;
 }
 
-int fprintf(FILE *restrict stream, const char *restrict format, ...) {
+int UDONLIBC_PRINTF_FUNCTION(fprintf)(FILE *restrict stream,
+                                      const char *restrict format, ...) {
   va_list ap;
   va_start(ap, format);
   int result = vfprintf(stream, format, ap);

@@ -94,6 +94,7 @@ set(UDONLIBC_SOURCES
   src/math/sign.c
   src/stdio/flush.c
   src/stdio/printf.c
+  src/stdio/printf_int.c
   src/stdio/read.c
   src/stdio/snprintf.c
   src/stdio/stream.c
@@ -104,10 +105,14 @@ set(UDONLIBC_SOURCES
 # Picolibc include directories): the generic printf engine, Picolibc's
 # tinystdio vfprintf.c unmodified, whose output is a direct call of an
 # UdonLibC put function, once for every sink (vfprintf) and once for strings
-# alone (snprintf, sprintf). They are built into udonlibc.mlirbc too.
+# alone (snprintf, sprintf), each as the default double variant and as the
+# integer variant of UdonLibC::printf_int. They are built into
+# udonlibc.mlirbc too.
 set(UDONLIBC_PICOLIBC_WRAPPER_SOURCES
   src/stdio/picolibc_vfprintf.c
-  src/stdio/picolibc_vfprintf_string.c)
+  src/stdio/picolibc_vfprintf_string.c
+  src/stdio/picolibc_vfiprintf.c
+  src/stdio/picolibc_vfiprintf_string.c)
 
 # The arena of malloc (UdonLibC::heap), relative to libraries/udonlibc: sbrk
 # over a static array of UDONLIBC_HEAP_BYTES bytes. It is Host C, not part
