@@ -27,7 +27,7 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 // -----
 
 // A Udon object (udon_string_t) is not raw memory and cannot be stored into
-// the argument buffer.
+// the va stack.
 module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
   llvm.func @f(i32, ...) -> i32
   llvm.func @g(%n: i32, %s: !llvm.ptr<200>) -> i32 {
@@ -39,7 +39,7 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4
 
 // -----
 
-// va_start outside a variadic function has no argument buffer.
+// va_start outside a variadic function has no variadic arguments.
 module attributes {dlti.dl_spec = #dlti.dl_spec<!llvm.ptr = dense<32> : vector<4xi64>, i64 = dense<64> : vector<2xi64>, i1 = dense<8> : vector<2xi64>, i8 = dense<8> : vector<2xi64>, i16 = dense<16> : vector<2xi64>, i32 = dense<32> : vector<2xi64>, "dlti.endianness" = "little">} {
   llvm.func @f(%ap: !llvm.ptr) {
     // expected-error @below {{va_start outside a variadic function}}

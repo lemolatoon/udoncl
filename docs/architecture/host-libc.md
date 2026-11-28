@@ -694,24 +694,47 @@ Status: design agreed 2026-11-28; implementation in progress.
 - `vrc-lower-host-variadics` (`lib/Conversion/LLVMToHighLevel`) lowers them
   on the LLVM dialect after `LinkHostLibraries` and before the cleanup and
   raise passes, so it sees the whole linked program:
-  - Every variadic function, defined or declared, takes a trailing `ptr`
-    in place of `...`.
-  - Each variadic call stores its promoted variadic arguments into a
-    buffer, an entry-block `alloca` of the caller (raw heap, since its
-    address escapes), and passes the buffer's address.
-  - `va_start` stores that pointer into the `va_list`, `va_copy` copies its
-    4 bytes, `va_end` does nothing, and `va_arg` loads at the current
-    pointer and advances it by the slot size.
+  - The variadic arguments live in the va stack, one Udon
+    `SystemInt32Array` of the program (`__vrc_va_stack`), separate from the
+    raw heap. A `va_list` holds a word index into it, an opaque 4-byte
+    value that may be stored in memory or passed like any `int`.
+  - The Host has no recursion and the program is whole, so every function
+    that makes variadic calls owns a static region of the va stack, as
+    large as its largest variadic call. The regions are disjoint; the
+    module attribute `vrc.va_stack_words` is their total length.
+  - Every variadic function, defined or declared, takes a trailing `i32`
+    in place of `...`: the index of its first variadic argument.
+  - Each variadic call stores its promoted variadic arguments into its
+    caller's region at constant indices (`udonhl.va_stack_set`, one
+    `__Set` per word) and passes the region's index (0 without variadic
+    arguments).
+  - `va_start` stores that index into the `va_list`, `va_copy` copies it,
+    `va_end` does nothing, and `va_arg` reads the words at the current
+    index (`udonhl.va_stack_get`, one `__Get` per word) and advances the
+    index by the slot words. `va_arg(int)` is a `__Get` and an addition,
+    with no byte-to-word shift and no raw-heap access.
+  - The scalar Udon lowering declares `__vrc_va_stack` and
+    `__vrc_va_stack_length` only for a program with va stack operations,
+    and creates the array in the global initialization of every export,
+    like the typed global banks: it has no initial content, so the
+    binding does not initialize it. The manifest does not change.
+  - `vrc-fold-immutable-host-memory` tracks the va stack as one cell, so an
+    address passed as a variadic argument is followed into the callee.
   - `vrc-raise-llvm-raw-memory` rejects a variadic function, a variadic
     call or a `va_*` operation that reaches it, instead of dropping the
     `...`.
   - `host-variadics` compiles variadic C (`int`, `long long` and pointer
-    arguments, a promoted `char`, a forwarded `va_list`, `va_copy`) with
-    udonclc and runs the exported Udon assembly with the interpreter of
-    `tests/build/udon_uasm.py`, which mimics the C# semantics of the externs.
-- Slots are 4-byte aligned: an `int` (or smaller) or a pointer takes 4
-  bytes, a `long long` or `double` 8 bytes (two words, no 8-byte
-  alignment). A structure argument is its `byval` pointer.
+    arguments, a promoted `char`, a forwarded `va_list`, `va_copy`, a
+    `va_list` in a structure and in a global, a variadic call between the
+    `va_arg`s of a variadic function) with udonclc and runs the exported
+    Udon assembly with the interpreter of `tests/build/udon_uasm.py`, which
+    mimics the C# semantics of the externs. A program with only `int`
+    varargs has no raw heap and no shift.
+- Slots are words: an `int` (or smaller, sign- or zero-extended), a `float`
+  (its bits) or a pointer (its byte address) takes one word, a
+  `long long` or `double` two words, low word first as in the raw heap. A
+  structure argument is its `byval` copy, which stays in the raw heap; its
+  byte address fills one word.
 - A `double` is passed as its i64 bits; general `double` stays
   unsupported. The caller's `fpext float to double` whose result only
   reaches a slot becomes one conversion, `System.Convert.ToDouble(Single)`
@@ -720,7 +743,16 @@ Status: design agreed 2026-11-28; implementation in progress.
   becomes `BitConverter.Int64BitsToDouble` then `Convert.ToSingle(Double)`;
   one bitcast to `i64`, how Picolibc reads it, is an i64 load. Any other
   `double` use is an error.
-- printf is Picolibc's `vfprintf.c`, unmodified, through a wrapper TU that
+- Constant formats are the fast path: a `printf`, `fprintf(stdout)`,
+  `fprintf(stderr)`, `snprintf` or `sprintf` call whose format is a
+  constant string is expanded at compile time into direct calls of the
+  output primitives, with no varargs at all. It covers
+  `%d %i %u %x %X %o %c %s %p %%` with flags, width and precision,
+  including `*`. Float conversions (`%f %e %g %a`) and positional
+  arguments (`%1$d`) fall back to the generic `vfprintf`, as do a
+  non-constant format, a forwarded `va_list` and user variadic functions,
+  which are not specialized.
+- The generic printf is Picolibc's `vfprintf.c`, unmodified, through a wrapper TU that
   defines `my_putc` as a direct call (`stream->put` is vfprintf's only
   indirect call) and neutralizes `__strong_reference` (`LinkHostLibraries`
   does not link aliases). Floats use the non-exact `dtoa_engine` (integer
