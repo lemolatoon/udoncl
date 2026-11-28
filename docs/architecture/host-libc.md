@@ -708,8 +708,8 @@ element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
 
 ## Varargs and printf (stage 2)
 
-Status: varargs and the generic `printf` family implemented 2026-11-28; the
-constant-format fast path is pending.
+Status: varargs, the generic `printf` family and the constant-format
+expansion implemented 2026-11-28.
 
 - Scope: the `printf` family (`printf`, `fprintf`, `sprintf`, `snprintf`
   and their `v` forms). `scanf` is deferred.
@@ -780,12 +780,12 @@ constant-format fast path is pending.
 - Constant formats are the fast path: a `printf`, `fprintf(stdout)`,
   `fprintf(stderr)`, `snprintf` or `sprintf` call whose format is a
   constant string is expanded at compile time into direct calls of the
-  output primitives, with no varargs at all. It covers
-  `%d %i %u %x %X %o %c %s %p %%` with flags, width and precision,
-  including `*`. Float conversions (`%f %e %g %a`) and positional
-  arguments (`%1$d`) fall back to the generic `vfprintf`, as do a
-  non-constant format, a forwarded `va_list` and user variadic functions,
-  which are not specialized.
+  output primitives, with no varargs at all (see "Constant-format
+  expansion" below). It covers `%d %i %u %x %X %o %c %s %p %%` with flags,
+  width and precision, including `*`, and the integer length modifiers.
+  Float conversions (`%f %e %g %a`) and positional arguments (`%1$d`) fall
+  back to the generic `vfprintf`, as do a non-constant format, a forwarded
+  `va_list` and user variadic functions, which are not specialized.
 - The generic printf is Picolibc's `vfprintf.c`, unmodified, through a wrapper TU that
   defines `my_putc` as a direct call (`stream->put` is vfprintf's only
   indirect call) and neutralizes `__strong_reference` (`LinkHostLibraries`
@@ -856,14 +856,87 @@ constant-format fast path is pending.
     `llvm.usub.sat`/`uadd.sat` (`n ? n - 1 : 0`) and
     `vrc-zero-poison-call-arguments` (the poison that IPSCCP passes for a
     parameter that is constant in every call).
-  - Size: one `snprintf(buffer, n, "%d", x)` in a Host is about 15200
-    lines of Udon assembly (2600 externs) with the double variant and 5900
+  - Size on the generic path (`--no-host-printf-expansion`, or a format
+    that is not constant): one `snprintf(buffer, n, "%d", x)` in a Host is
+    about 15200 lines of Udon assembly (2600 externs) with the double variant and 5900
     (970 externs) with `UdonLibC::printf_int`; formatting -123456 executes
     about 4250 instructions (920 externs) and 4100 (860 externs). Ten
     calls with different formats are about 18600 and 9400 lines: each call
     adds a few hundred lines to the one engine body. Before the engines
     were `UDONCL_NOINLINE`, every call inlined its own copy (about 13800
     and 5200 lines for one call, 136000 and 50000 for ten).
+
+## Constant-format expansion
+
+`vrc-expand-constant-format-printf` (`lib/Conversion/LLVMToHighLevel`)
+rewrites a `printf`, `fprintf` on `stdout` or `stderr`, `snprintf` or
+`sprintf` call (or its `__i_` name of `UdonLibC::printf_int`) whose format
+is a constant string into calls of the UdonLibC output primitives
+(`libraries/udonlibc/src/stdio/print.h`), one per literal text run or
+conversion. The common case then needs neither the vfprintf engine nor the
+va stack.
+
+- Pipeline: udonclc runs the pass when the link libraries define the
+  primitives (UdonLibC does), on the imported C Host and on its own copy of
+  every link library, after the libcall intrinsic rewrite and before
+  `LinkHostLibraries`. Before linking, the family is still declared, so
+  the pass recognizes UdonLibC's functions (an external variadic
+  declaration with the C signature) and leaves a Host or library
+  definition of the same name alone; archive linking then pulls in exactly
+  the primitives the expansions introduce, and `vfprintf`, the va stack and
+  the float engines only for the calls that keep the generic path. A
+  library emitted with `--emit-host-link-library` keeps its calls, because
+  the emission does not know the UdonLibC it will be linked with: they are
+  expanded when a Host links the library. `--no-host-printf-expansion`
+  keeps every call on the generic path (the generic tests use it).
+- Scope: the format is read as Picolibc's vfprintf reads it: flags
+  (`-+ #0` and the ignored `'`), a literal or `*` width and precision, the
+  length modifiers `hh h l ll j z t` of the integer conversions, then
+  `%d %i %u %x %X %o %c %s %p` or `%%`. Each variadic argument must have the
+  type of its promoted C argument (`long`, `long long` and `intmax_t` are
+  64-bit on the Host, `size_t` and `ptrdiff_t` 32-bit). Anything else keeps
+  the generic path for the whole call: float conversions, positional
+  arguments, `%n`, length modifiers of `%c %s %p` (wide characters), `L`,
+  `%%` with flags, unknown or cut-off conversions, a width or precision
+  that mixes digits and `*`, missing or mistyped arguments, a format that is
+  not a constant string (or a constant offset into one), `stdin` or a
+  stream that is not `__udonlibc_stream(1)` or `(2)`, and a primitive name
+  taken by a symbol of another type.
+- Primitives: every primitive takes the count of bytes the call has
+  produced so far and returns it plus its own, so the expansion threads one
+  value from 0 to the result of the call. Text runs of two or more bytes
+  become shared private constants (`__udonlibc_printf_text`), a single byte
+  a constant `%c`; `%c`, `%s` and the integer conversions pass their width
+  (0 without one) and precision (-1 without one) and the flags of
+  `print.h`, where a negative `*` width is the `-` flag and a negative `*`
+  precision none, as in vfprintf. An argument of at most 32 bits uses the
+  `int32` primitive, so an `int` needs no i64 arithmetic in Udon; `hh` and
+  `h` narrow it in the caller, and `%p` is the alternate hexadecimal form
+  of the 32-bit address. Only `l`, `ll` and `j` use the `int64` primitive.
+  - `__udonlibc_print_{text,char,string,int32,int64}` write a `FILE`
+    through `__udonlibc_write`. A failed write sets the error indicator and
+    returns -1, and a primitive given a negative count writes nothing, so
+    the output ends at the byte where vfprintf ends it. The bytes reach the
+    hook in larger pieces than vfprintf's one byte per call (a text run, a
+    field's digits), which a hook that accepts bytes by count does not
+    observe.
+  - `__udonlibc_string_print_*` take snprintf's buffer and size (`SIZE_MAX`
+    for sprintf) instead of a `FILE`: byte `i` of the output is stored at
+    `s[i]` when `i + 1 < n`, and `__udonlibc_string_print_end` stores the
+    terminator, so the result, the truncation, `n == 0` and the terminator
+    are those of the string `FILE`, and no stdio hook is referenced.
+  - `print_fields.h` is a template over the sink, included by `print.c` and
+    `print_string.c`, that follows Picolibc's `vfprintf_{int,str,char}.c`
+    step by step. The primitives, their write and fill helpers and
+    `__udonlibc_string_print_end` are `UDONCL_NOINLINE`, so a call site is
+    a few calls and each primitive has one Udon body.
+- Size: one `snprintf(buffer, n, "%d", x)` expands to an `int32` and an
+  `end` call; its Host is about 1300 lines of Udon assembly (190 externs) in
+  both printf variants instead of 15200 and 5900, and formatting -123456
+  executes about 2300 instructions (450 externs) instead of 4250 (920) and
+  4100 (860). Ten calls with different formats are about 2500 lines
+  instead of 18600 and 9400, and the ten calls execute 25800 instructions
+  instead of 47200 and 45500.
 
 ## Stages
 
@@ -878,7 +951,7 @@ constant-format fast path is pending.
    nano-malloc over a static arena of `UDONLIBC_HEAP_BYTES` (default 64 KiB,
    `UdonLibC::heap`). Exhaustion returns `NULL` with `errno = ENOMEM`.
 2. Varargs in the compiler (`vrc-lower-host-variadics`), then the `printf`
-   family (see above).
+   family and the expansion of its constant formats (see above).
 3. Indirect calls lowered to a switch over function ids, then `qsort`,
    `bsearch` and Picolibc `FILE` streams.
 
@@ -938,13 +1011,31 @@ library functions.
   `fprintf` through the hooks with failed and short writes and `stdin`,
   and the integer variant. Native `long` may be 32-bit, so the 64-bit
   checks use `long long`.
+- `udonlibc-native` also compares the output primitives of the
+  constant-format expansion (`tests/runtime/udonlibc_print.c`) with
+  `snprintf` for every flag set, width and precision (including negative
+  `*` values) of every integer conversion, `%c` and `%s` at several buffer
+  sizes, sequences of primitives that are cut at every byte, and the stream
+  primitives with `fprintf` through the hooks of `udonlibc_stdio.c`,
+  including a write that fails at every byte.
 - `udonlibc-printf` compiles Host C with the UdonLibC headers and link
-  libraries through the real pipeline and runs its Udon assembly with the
+  libraries through the real pipeline, on the generic path
+  (`--no-host-printf-expansion`) and runs its Udon assembly with the
   interpreter of `tests/build/udon_uasm.py`: the same expected strings for
   every kind of argument (including positional ones that skip `long long`
   and `double` slots), `snprintf` bounds, a second Host with its own
   `udonlibc_write` for `printf`, `fprintf`, `vprintf` and `vfprintf`, and
   the integer variant, which links no float engine.
+- `udonlibc-printf-expand` compiles each Host twice, with the
+  constant-format expansion and on the generic path, runs both with the
+  interpreter of `tests/build/udon_uasm.py` and compares every result and
+  every byte: snprintf and sprintf calls of every covered conversion, flag,
+  width, precision and length modifier at four buffer sizes, in both printf
+  variants; printf and fprintf on stdout and stderr with a hook that fails
+  at every byte, next to a float call that stays generic; and a link
+  library emitted with `--emit-host-link-library` that calls snprintf. The
+  expanded string Host links no engine and has no va stack, and one
+  expanded snprintf call is less than half the size of the generic one.
 - `udonlibc-cmake-package` installs UdonCL, builds a Unity library whose Host
   links `UdonLibC::libc` through the installed package (with
   `target_link_libraries` and as an aggregate), checks its exports, that
@@ -961,9 +1052,11 @@ library functions.
   `SystemCharArray` and a `SystemString` and calls
   `UnityEngineDebug.__Log__SystemObject__SystemVoid` and `__LogError__`;
   one that links both backends fails to link. A Host that calls `snprintf`
-  links the string copy of `vfprintf` and the float engines and no hook;
-  the same Host with `UdonLibC::printf_int` links `__i_snprintf` and the
-  integer variant instead. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
+  with a format picked at run time links the string copy of `vfprintf` and
+  the float engines and no hook; the same Host with `UdonLibC::printf_int`
+  links `__i_snprintf` and the integer variant instead. Its call with the
+  constant format `"%d"` links only `__udonlibc_string_print_int32` and
+  `__udonlibc_string_print_end` of the output primitives. A Host that calls `malloc`, `free`, `calloc` and `realloc` and
   links `UdonLibC::heap` links them and `sbrk` and has an arena of
   `UDONLIBC_HEAP_BYTES` (4096) bytes; the same Host with the default arena
   has exactly 65536 - 4096 bytes more raw heap. Without `UdonLibC::heap`
