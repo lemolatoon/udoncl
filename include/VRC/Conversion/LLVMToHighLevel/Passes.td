@@ -156,6 +156,20 @@ def FoldUnreachableBranchesPass
     the recovery to reject.
   }];
 }
+def ZeroPoisonCallArgumentsPass
+    : Pass<"vrc-zero-poison-call-arguments", "mlir::ModuleOp"> {
+  let summary = "Refine poison call arguments to zeros";
+  let description = [{
+    When every call of an internal function passes the same constant for a
+    parameter, Clang's IPSCCP uses the constant in the function and passes
+    poison in the calls (a variadic printf wrapper that is always called
+    with one buffer, for example). The Host recovery raises no
+    `llvm.mlir.poison`, and poison may be refined to any value, so a
+    poison integer, float or pointer whose only uses are operands of
+    `llvm.call` becomes a zero of its type. Poison with another use or of
+    another type is left alone.
+  }];
+}
 def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
   let summary = "Raise proven scalar LLVM functions and CFG to func/arith/cf";
   let description = [{

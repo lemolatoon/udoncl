@@ -9,6 +9,7 @@ add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   RaiseLLVMToScalar.cpp
   RaiseLLVMMemory.cpp
   RaiseLLVMRawMemory.cpp
+  ZeroPoisonCallArguments.cpp
   DEPENDS VRCRecoveryPassIncGen
   LINK_LIBS PUBLIC
     VRCDialectVRC
