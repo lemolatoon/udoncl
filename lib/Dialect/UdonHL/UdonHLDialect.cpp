@@ -9,6 +9,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Transforms/InliningUtils.h"
@@ -327,6 +328,15 @@ mlir::LogicalResult vrc::udonhl::AllocaOp::verify() {
 
 mlir::LogicalResult vrc::udonhl::HeapAllocOp::verify() {
   return verifyAlignment(*this, getAlignment());
+}
+
+mlir::OpFoldResult vrc::udonhl::PtrToIntOp::fold(FoldAdaptor) {
+  llvm::APInt address;
+  if (auto cast = getPointer().getDefiningOp<IntToPtrOp>())
+    if (mlir::matchPattern(cast.getAddress(), mlir::m_ConstantInt(&address)) &&
+        !address.isZero())
+      return cast.getAddress();
+  return {};
 }
 
 mlir::LogicalResult vrc::udonhl::PtrAddOp::verify() {

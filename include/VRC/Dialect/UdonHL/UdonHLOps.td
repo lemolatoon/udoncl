@@ -75,8 +75,15 @@ def UdonHL_PtrAddOp : Op<UdonHL_Dialect, "ptr_add", [Pure]> {
 }
 def UdonHL_PtrToIntOp : Op<UdonHL_Dialect, "ptrtoint", [Pure]> {
   let summary = "Convert a logical pointer to its u32 byte address";
+  let description = [{
+    The address of a pointer made from a nonzero constant address by
+    `udonhl.inttoptr` is that constant, which the folder returns: a function
+    id stored as a pointer folds back to its constant. Function ids are
+    never 0, and the null pointer keeps the lowering of its comparisons.
+  }];
   let arguments = (ins UdonHL_PtrType:$pointer);
   let results = (outs I32:$result);
+  let hasFolder = 1;
 }
 def UdonHL_IntToPtrOp : Op<UdonHL_Dialect, "inttoptr", [Pure]> {
   let summary = "Convert a u32 byte address to a logical pointer";
