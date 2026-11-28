@@ -144,7 +144,9 @@ def RaiseLLVMRawMemoryPass : Pass<"vrc-raise-llvm-raw-memory", "mlir::ModuleOp">
     Convert remaining LLVM pointer types, raw allocas, GEPs, loads, stores,
     pointer-valued direct calls and simple globals to the UdonHL logical byte
     memory model. This runs after typed memref recovery so proven homogeneous
-    arrays retain their higher-level representation.
+    arrays retain their higher-level representation. A variadic function, a
+    variadic call or a va_* operation is rejected: vrc-lower-host-variadics
+    lowers them first.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect", "mlir::func::FuncDialect",
                            "vrc::udonhl::UdonHLDialect"];

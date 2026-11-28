@@ -1072,6 +1072,30 @@ struct MemsetPattern : OpConversionPattern<LLVM::MemsetOp> {
 struct RaiseLLVMRawMemoryPass
     : impl::RaiseLLVMRawMemoryPassBase<RaiseLLVMRawMemoryPass> {
   void runOnOperation() override {
+    // vrc-lower-host-variadics lowers Host varargs first; the function
+    // pattern would otherwise drop the `...` of a variadic definition.
+    bool variadic = false;
+    getOperation().walk([&](Operation *op) {
+      if (auto function = dyn_cast<LLVM::LLVMFuncOp>(op);
+          function && function.isVarArg()) {
+        (void)reject(op, ("the variadic function '" + function.getSymName() +
+                          "' must be lowered by vrc-lower-host-variadics first")
+                             .str());
+        variadic = true;
+      } else if (auto call = dyn_cast<LLVM::CallOp>(op);
+                 call && call.getVarCalleeType()) {
+        (void)reject(op, "a variadic call must be lowered by "
+                         "vrc-lower-host-variadics first");
+        variadic = true;
+      } else if (isa<LLVM::VaStartOp, LLVM::VaArgOp, LLVM::VaCopyOp,
+                     LLVM::VaEndOp>(op)) {
+        (void)reject(op, "va_list operations must be lowered by "
+                         "vrc-lower-host-variadics first");
+        variadic = true;
+      }
+    });
+    if (variadic)
+      return signalPassFailure();
     llvm::StringMap<int64_t> globalAddressSpaces;
     for (LLVM::GlobalOp global : getOperation().getOps<LLVM::GlobalOp>())
       globalAddressSpaces.try_emplace(global.getSymName(),
