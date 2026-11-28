@@ -85,7 +85,13 @@ artifact = example / "udoncl/lfm2-chat/artifact"
 assembly = artifact / "host.uasm"
 assert assembly.is_file() and assembly.stat().st_size > 0, assembly
 assert (artifact / "display.shader").is_file()
-assert (artifact / "binding.cs").is_file()
+binding = (artifact / "binding.cs").read_text(encoding="utf-8")
+assert "TryObserveAwaitedWordReadback(" in binding
+completion = binding.split("private void CompleteAsyncCommandReadback(", 1)[1]
+completion = completion.split("private void FinishAsyncCommand(", 1)[0]
+assert completion.index("wordReadbackObserver.SendCustomEvent(") < completion.index(
+    "FinishAsyncCommand(StatusSuccess)"
+)
 manifest = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
 assert manifest["ready_for_unity"] is True
 assert manifest["program"]["texel_format"] == "rgba32_float", manifest["program"]

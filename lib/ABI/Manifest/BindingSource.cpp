@@ -615,7 +615,10 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
               "        private int asyncCommandOffsetWords;\n"
               "        private int asyncCommandSizeWords;\n"
               "        private int asyncCommandPointerBytes;\n"
-              "        private int[] asyncCommandHeap;\n";
+              "        private int[] asyncCommandHeap;\n"
+              "        private UdonSharpBehaviour wordReadbackObserver;\n"
+              "        private string wordReadbackEvent;\n"
+              "        private int observedWordBufferIndex;\n";
   if (hasAsync)
     output << "        public const int AsyncFrameBudgetMicroseconds = "
            << asyncCommands->frameBudgetMicroseconds
@@ -1314,6 +1317,25 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
   if (hasAsync) {
     const AsyncCommands &commands = *asyncCommands;
     output << R"(
+        // Observe an existing, successful awaited read of word 0. The event
+        // runs synchronously before the Host can reuse its Device resources.
+        public int TryObserveAwaitedWordReadback(int physicalBufferId, UdonSharpBehaviour receiver, string eventName)
+        {
+            if (receiver == null)
+            {
+                wordReadbackObserver = null;
+                wordReadbackEvent = null;
+                return StatusSuccess;
+            }
+            if (deviceBuffers == null || physicalBufferId <= 0 || physicalBufferId > deviceBuffers.Length
+                || deviceBuffers[physicalBufferId - 1] == null || string.IsNullOrEmpty(eventName))
+                return StatusInvalidArgument;
+            observedWordBufferIndex = physicalBufferId - 1;
+            wordReadbackObserver = receiver;
+            wordReadbackEvent = eventName;
+            return StatusSuccess;
+        }
+
         private void PumpAsyncCommand()
         {
             if (!busy || program == null || pendingAsyncGeneration != generation)
@@ -1496,6 +1518,10 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 Color32 pixel = pixels[asyncCommandOffsetWords + word];
                 asyncCommandHeap[heapWord] = pixel.r | (pixel.g << 8) | (pixel.b << 16) | (pixel.a << 24);
             }
+            if (wordReadbackObserver != null && asyncCommandAwaited
+                && asyncCommandBufferIndex == observedWordBufferIndex
+                && asyncCommandOffsetWords == 0 && asyncCommandSizeWords == 1)
+                wordReadbackObserver.SendCustomEvent(wordReadbackEvent);
             FinishAsyncCommand(StatusSuccess);
         }
 
