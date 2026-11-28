@@ -7,7 +7,9 @@ example
 the mW model of Molinero and Moore, simulated on the GPU in a closed
 56 × 112 × 56 Å box. A Langevin bath pulls every molecule toward the target
 temperature of its cell of an 8 × 8 × 8 grid. Cells near a hand get a hot
-target and melt; the rest stay at 230 K, which holds the ice.
+target and melt; the rest stay at 200 K, which holds the ice. The sample
+leaves gravity and friction at the Host's defaults, under which the melted
+water slumps and spreads over the floor.
 
 | File | Contents |
 | --- | --- |
@@ -39,15 +41,15 @@ target and melt; the rest stay at 230 K, which holds the ice.
   around the 0.8 that counts as liquid. U# reads no positions. Even intact
   ice shows some blue discs: surface molecules have fewer than four
   tetrahedral neighbors, and a free block of this size has a premelted
-  surface film; in a long native run about 7 % of a resting block's
-  molecules count as liquid at 230 K.
+  surface film; in a long native run 6 to 8 % of a resting block's
+  molecules count as liquid at 200 K.
 - **Heating.** The owner of the behaviour maps the hands of every player
   (`GetBonePosition` of both hands), every **Heater** transform, and any
   **Heat** button pulse into the grid. The button heats a spot near a corner
   of the ice for six seconds by default, using the same radius and
   temperature as a hand. Every cell within **Heat Radius** of a heat source
   gets **Heat Temperature** (450 K by default); the others get **Base
-  Temperature** (230 K). The grid
+  Temperature** (200 K). The grid
   is in 0.1 K units, the unit of `set_temperature_grid`. When the grid
   changes, the owner syncs it, and every player uploads it with
   `StartSetTemperatureGrid`, only on a change, and retries while the binding

@@ -1316,6 +1316,17 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-ice-holds PROPERTIES TIMEOUT 3600
     FIXTURES_REQUIRED water-md-example-artifact)
+  # At the default gravity and friction the melted block slumps and spreads
+  # over the floor.
+  add_test(NAME water-md-liquid-slumps
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
+      --runner $<TARGET_FILE:water-md-host-runner>
+      --kernel-runner $<TARGET_FILE:water-md-runner>
+      --check liquid_slumps
+      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
+  set_tests_properties(water-md-liquid-slumps PROPERTIES TIMEOUT 1800
+    FIXTURES_REQUIRED water-md-example-artifact)
   # The Water MD Package Sample: the package bundles the current
   # examples/water-md artifact, and the sample calls only what its
   # generated binding declares.

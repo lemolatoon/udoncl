@@ -40,8 +40,8 @@ public class WaterMd : UdonSharpBehaviour
     private const int PremeltLiquid = 500;
     private const int ClSuccess = 0;
 
-    // The grid initialize starts the Host with (0.1 K units, 230 K).
-    private const int InitialTemperature = 2300;
+    // The grid initialize starts the Host with (0.1 K units, 200 K).
+    private const int InitialTemperature = 2000;
     private const int NoRun = -1;
     private const float ButtonRequestInterval = 1.0f;
 
@@ -60,11 +60,11 @@ public class WaterMd : UdonSharpBehaviour
     private int seed = 1;
 
     [Tooltip(
-        "Target of an unheated cell in 0.1 K; 2300 (230 K) holds the ice. At 250 K the"
-            + " small block's surface keeps premelting."
+        "Target of an unheated cell in 0.1 K; 2000 (200 K) holds the ice under the Host's"
+            + " default gravity. At 230 K the small block's surface keeps premelting."
     )]
     [SerializeField]
-    private int baseTemperature = 2300;
+    private int baseTemperature = 2000;
 
     [Tooltip("Target of a cell near a hand in 0.1 K; 4500 (450 K) melts it in about 5 ps.")]
     [SerializeField]
@@ -287,7 +287,7 @@ public class WaterMd : UdonSharpBehaviour
         for (int cell = 0; cell < Cells; cell++)
             appliedGrid[cell] = InitialTemperature;
 
-        // Initialize builds the ice block at rest at 230 K everywhere.
+        // Initialize builds the ice block at rest at 200 K everywhere.
         inFlight = true;
         int status = binding.StartInitialize(seed, this, nameof(_OnWaterInitialized));
         Started("StartInitialize", status);
@@ -307,7 +307,7 @@ public class WaterMd : UdonSharpBehaviour
             return;
         BindDisplay();
         SetDisplay(true);
-        // The Host starts at 230 K everywhere; upload any other grid.
+        // The Host starts at 200 K everywhere; upload any other grid.
         CheckGrid();
         // Take the latest measured fraction at initialization, including
         // when local GPU commands from an old run delayed this start.
