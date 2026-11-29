@@ -129,3 +129,61 @@ __kernel void water_oil_drift(__global const float *state,
                : lane == 6u ? vz
                             : 0.0f;
 }
+
+/* A compact quartic splat at each point of a regular 3D grid. Samples
+ * include both ends of every axis. The display interpolates these samples
+ * spatially and uses separate water/oil densities for color and opacity. */
+__kernel void water_oil_density(__global const float *state,
+                                __global float *field) {
+  uint word = (uint)get_global_id(0), voxel = word / 4u, lane = word % 4u;
+  uint ix = voxel % WO_FIELD_X;
+  uint iy = (voxel / WO_FIELD_X) % WO_FIELD_Y;
+  uint iz = voxel / (WO_FIELD_X * WO_FIELD_Y);
+  float x = -WO_HALF_X + (float)ix * (2.0f * WO_HALF_X / (WO_FIELD_X - 1u));
+  float y = -WO_HALF_Y + (float)iy * (2.0f * WO_HALF_Y / (WO_FIELD_Y - 1u));
+  float z = -WO_HALF_Z + (float)iz * (2.0f * WO_HALF_Z / (WO_FIELD_Z - 1u));
+  float water = 0.0f, oil = 0.0f;
+  for (uint i = 0u; i < WO_PARTICLES; ++i) {
+    uint base = 8u * i;
+    float dx = x - state[base], dy = y - state[base + 1u],
+          dz = z - state[base + 2u];
+    float squared = dx * dx + dy * dy + dz * dz;
+    if (squared < WO_FIELD_RADIUS_SQUARED) {
+      float falloff = 1.0f - squared / WO_FIELD_RADIUS_SQUARED;
+      float weight = falloff * falloff;
+      if (state[base + 3u] == 0.0f)
+        water += weight;
+      else
+        oil += weight;
+    }
+  }
+  field[word] = lane == 0u ? water : lane == 1u ? oil : 0.0f;
+}
+
+/* A cheap visual mixing measurement for late joiners. It considers the
+ * mixed volume as well as vertical stratification, so tilting a separated
+ * liquid alone does not imply complete mixing. */
+__kernel void water_oil_measure(__global const float *field,
+                                __global float *summary) {
+  uint lane = (uint)get_global_id(0);
+  float water_sum = 0.0f, oil_sum = 0.0f, water_height = 0.0f,
+        oil_height = 0.0f;
+  float overlap = 0.0f;
+  for (uint i = 0u; i < WO_FIELD_VOXELS; ++i) {
+    uint offset = i * 4u;
+    float water = field[offset], oil = field[offset + 1u];
+    float height = (float)((i / WO_FIELD_X) % WO_FIELD_Y);
+    water_sum += water;
+    oil_sum += oil;
+    water_height += water * height;
+    oil_height += oil * height;
+    overlap += water < oil ? water : oil;
+  }
+  float sum = water_sum + oil_sum;
+  float fraction = sum > 0.0f ? (2.0f * overlap) / sum : 0.0f;
+  float gap = (water_sum > 0.0f && oil_sum > 0.0f)
+                  ? (oil_height / oil_sum - water_height / water_sum) *
+                        (2.0f * WO_HALF_Y / (WO_FIELD_Y - 1u))
+                  : 0.0f;
+  summary[lane] = lane == 0u ? fraction : lane == 1u ? gap : 0.0f;
+}

@@ -5,12 +5,16 @@
 
 UDONCL_PROGRAM("water_oil_md");
 UDONCL_PUBLIC(float) cl_mem particles;
+UDONCL_PUBLIC(float) cl_mem density_field;
+UDONCL_PUBLIC(float) cl_mem mixing_summary;
 
 static cl_context context;
 static cl_command_queue queue;
 static cl_program program;
 static cl_kernel kick;
 static cl_kernel drift;
+static cl_kernel density;
+static cl_kernel measure;
 static cl_mem intermediate;
 static cl_mem impulse;
 static int initialized;
@@ -47,7 +51,11 @@ static cl_int release_resources(void) {
   } while (0)
   RELEASE(impulse, clReleaseMemObject);
   RELEASE(intermediate, clReleaseMemObject);
+  RELEASE(mixing_summary, clReleaseMemObject);
+  RELEASE(density_field, clReleaseMemObject);
   RELEASE(particles, clReleaseMemObject);
+  RELEASE(measure, clReleaseKernel);
+  RELEASE(density, clReleaseKernel);
   RELEASE(drift, clReleaseKernel);
   RELEASE(kick, clReleaseKernel);
   RELEASE(program, clReleaseProgram);
@@ -76,8 +84,22 @@ static cl_int create_resources(void) {
   drift = clCreateKernel(program, "water_oil_drift", &status);
   if (status != CL_SUCCESS)
     return status;
+  density = clCreateKernel(program, "water_oil_density", &status);
+  if (status != CL_SUCCESS)
+    return status;
+  measure = clCreateKernel(program, "water_oil_measure", &status);
+  if (status != CL_SUCCESS)
+    return status;
   particles =
       clCreateBuffer(context, CL_MEM_READ_WRITE, sizeof(initial), 0, &status);
+  if (status != CL_SUCCESS)
+    return status;
+  density_field = clCreateBuffer(context, CL_MEM_READ_WRITE,
+                                 WO_FIELD_WORDS * sizeof(float), 0, &status);
+  if (status != CL_SUCCESS)
+    return status;
+  mixing_summary =
+      clCreateBuffer(context, CL_MEM_READ_WRITE, 4 * sizeof(float), 0, &status);
   if (status != CL_SUCCESS)
     return status;
   intermediate =
@@ -208,6 +230,27 @@ UDONCL_EXPORT int step_pairs(int pairs) {
     step_index += 2u;
   }
   return CL_SUCCESS;
+}
+
+UDONCL_EXPORT int refresh_field(int measure_mixing) {
+  if (!initialized)
+    return CL_INVALID_OPERATION;
+  if (measure_mixing != 0 && measure_mixing != 1)
+    return CL_INVALID_VALUE;
+  const size_t field_words = WO_FIELD_WORDS;
+  const size_t summary_words = 4;
+  const size_t local = 1;
+  cl_int status;
+  ARG(density, 0, particles);
+  ARG(density, 1, density_field);
+  CHECK(clEnqueueNDRangeKernel(queue, density, 1, 0, &field_words, &local, 0, 0,
+                               0));
+  if (!measure_mixing)
+    return CL_SUCCESS;
+  ARG(measure, 0, density_field);
+  ARG(measure, 1, mixing_summary);
+  return clEnqueueNDRangeKernel(queue, measure, 1, 0, &summary_words, &local, 0,
+                                0, 0);
 }
 
 UDONCL_EXPORT int dispose(void) {

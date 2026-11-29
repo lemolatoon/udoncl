@@ -19,6 +19,14 @@
 #define WO_STATE_WORDS (8u * WO_PARTICLES)
 #define WO_KICK_WORDS (4u * WO_PARTICLES)
 
+/* Linear texture, with water and oil density in its first two lanes. */
+#define WO_FIELD_X 12u
+#define WO_FIELD_Y 16u
+#define WO_FIELD_Z 8u
+#define WO_FIELD_VOXELS (WO_FIELD_X * WO_FIELD_Y * WO_FIELD_Z)
+#define WO_FIELD_WORDS (4u * WO_FIELD_VOXELS)
+#define WO_FIELD_RADIUS_SQUARED (1.45f * 1.45f)
+
 /* Units are reduced MD units. The exhibit clock uses 180 substeps/s. */
 #define WO_SECONDS_TO_STEPS 180u
 #define WO_DT 0.012f

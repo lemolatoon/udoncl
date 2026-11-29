@@ -24,7 +24,7 @@ def pcg(value):
     return (mixed >> 22) ^ mixed
 
 
-def initial_state():
+def initial_state(wall_contact=True):
     particles = []
     for i in range(PARTICLES):
         row, depth_column = divmod(i, 40)
@@ -35,8 +35,9 @@ def initial_state():
                    for salt in (0x28a48749, 0x71162c4b, 0xb9739ec1)]
         position = tuple(a + b for a, b in zip(base, jitters))
         particles.append([*position, float(i >= 160), 0.0, 0.0, 0.0, 0.0])
-    particles[0][0] = 4.09
-    particles[0][4] = 5.0
+    if wall_contact:
+        particles[0][0] = 4.09
+        particles[0][4] = 5.0
     return particles
 
 
@@ -105,7 +106,9 @@ def artifact_kernels(artifact, output):
     assert set(kernels) >= {"water_oil_kick", "water_oil_drift"}
     assert kernels["water_oil_kick"]["global_size"] == [4 * PARTICLES, 1, 1]
     assert kernels["water_oil_drift"]["global_size"] == [8 * PARTICLES, 1, 1]
-    assert len(manifest["dispatch_sites"]) == 4
+    sites = [site for site in manifest["dispatch_sites"]
+             if site["kernel_id"] in {kernels[name]["id"] for name in ("water_oil_kick", "water_oil_drift")}]
+    assert len(sites) == 4
     for name in ("water_oil_kick", "water_oil_drift"):
         shader = artifact / "kernels" / f"kernel_{kernels[name]['id']}.hlsl"
         yield fragment(shader.read_text(encoding="utf-8"), name, output)

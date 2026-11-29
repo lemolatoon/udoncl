@@ -2,8 +2,8 @@
 
 The separate [Android prototype](prototype/README.md) tests graphics
 compatibility for this standalone UdonCL example. This directory contains
-the full particle simulation and its model tests. The pickup, network
-coordination and final liquid renderer are separate integration work.
+the particle simulation, liquid renderer, pickup driver and standalone
+validation fixtures.
 
 ## Model
 
@@ -27,8 +27,8 @@ The driver supplies local gravity `Rᵀg`, local negative origin acceleration
 Convert m/s² by 0.4, rad/s by 0.10 and rad/s² by 0.01, so upright gravity is
 `(0, -3.924, 0)`. The kernel applies `Rᵀ(g − a) − α × r − ω × (ω × r) − 2ω × v`.
 It limits the combined shake contribution to magnitude 42 while preserving
-gravity. The eventual driver filters motion and uses zero origin and angular
-input during the dock return.
+gravity. The driver filters motion and uses zero origin and angular input
+during the dock return.
 
 ## Build and binding
 
@@ -50,17 +50,63 @@ completion status and OpenCL result for each asynchronous export.
 | `reset(seed, mixing)` | `StartReset` | Rebuilds state and clears shake. |
 | `set_motion(gx, gy, gz, ax, ay, az, wx, wy, wz, rx, ry, rz)` | `TrySetMotion` | Sets the four local vectors for subsequent steps. |
 | `step_pairs(pairs)` | `StartStepPairs` | Advances 0 to 4 pairs of substeps. |
+| `refresh_field(measure_mixing)` | `StartRefreshField` | Rebuilds both density fields and, when requested, their mixing summary. |
 | `dispose()` | `TryDispose` | Releases simulation resources. |
 
 Use `mixing = 0` with a fixed seed for a two-layer reset. A number up to
 1000 permutes species between vertically paired sites to approximate a mixed
 state while preserving both populations.
 
-`GetParticlesTexture()` returns the same 640 × 1 RGBA32 float texture after
-each pair of substeps. Particle `i` occupies texels `2i` and `2i+1`, holding
+`GetParticlesTexture()` returns the same RGBA32 float texture after each pair
+of substeps. Its first 640 texels hold particle state. Particle `i` occupies
+texels `2i` and `2i+1`, holding
 `(x, y, z, species)` and `(vx, vy, vz, 0)`. Species 0 is water and 1 is oil.
 Each substep has one all-pairs kick draw and one drift draw. The host alternates
 the same private and public state buffers at the four fixed dispatch sites.
+
+`GetDensityFieldTexture()` returns a 1536 × 1 RGBA32 float atlas representing
+12 × 16 × 8 samples of the liquid volume. The R and G lanes hold the separate
+water and oil densities. The display interpolates the atlas and ray integrates
+it in box coordinates. The owner asks a GPU reduction for density overlap and
+species height gap, then reads four words using `StartReadMixingSummary`.
+At the default cadence, the driver requests the field at 15 Hz and the mixing
+summary about twice per second.
+
+## Isolated Unity setup
+
+1. Import the artifact into the isolated Worlds SDK project, then copy the
+   companion sources under [`unity/`](unity) into that copy's Assets folder.
+   Keep the two liquid shader files in the same folder.
+2. Build the provisional fixture with `WaterOilExhibit`, `VRCPickup`,
+   `VRCObjectSync` and a Rigidbody on the pickup root. Assign an ordinary box
+   collider sized for the container. Place its dock transform outside that
+   hierarchy and start the root at the dock.
+3. Add an unscaled moving visual child with zero local position and rotation.
+   Keep the liquid proxy and the clear vessel under this child. The proxy
+   uses Unity's centered cube mesh, no collider, scale 0.22 × 0.30 × 0.14 m
+   and a dedicated material using **UdonCL/Water and Oil Liquid**. Store the
+   generated binding prefab under the scene's exhibit root.
+4. Assign the binding, pickup, object sync, Rigidbody, dock, moving visual
+   child, proxy renderer and its material to the driver. Add a separate
+   interactable with `WaterOilReset` and assign the exhibit.
+
+For an editor-assisted setup, copy the companion sources and their
+`Editor` subfolder into a folder under `Assets`. Import the artifact first.
+Select the dock anchor and run **Tools → udoncl → Assemble Water and Oil at
+Selected Dock**. It creates the functional scene root, generated binding
+instance, liquid proxy and reset control. The helper stores the liquid
+material beside the liquid shader. The scene stays open for review. Place
+the clear vessel under **Moving Display** and use the same centered
+dimensions as the liquid proxy.
+
+The pickup root pose uses VRC Object Sync. The brief desktop Use shake moves
+the visual child from a shared start time and sends its result through the
+same pose filter used in VR. The holder is the only motion source. On
+release or owner loss the new pose settles to the dock while acceleration and
+angular terms are zero. Input older than 600 ms is discarded locally.
+The owner keeps the measured mix and reset generation in manual sync so a
+late joiner can reconstruct an approximate state. Reset requests can be sent
+by any visitor while the container is docked.
 
 ## Model checks
 
@@ -79,11 +125,11 @@ unlike neighbors within 1.65 diameters and compares the two species' height
 distributions. It executes the Device source with a CPU work-item index for
 testing. The exhibit runtime dispatches the kernels through UdonCL.
 
-The two-second fixture raised the unlike-neighbor fraction from 7.90% to a
-14.40% peak. It was 11.81% at docking and 11.84% at the first check three
-seconds after docking. At that check, the 25th-percentile oil particle was
-1.41 diameters above the 75th-percentile water particle. GCC and Clang
-produced the same reported measurements for this trace.
+With the analytic two-second motion trace on Windows Clang, the
+unlike-neighbor fraction rose from 7.90% to a 14.51% peak. It was 10.37% at
+docking and 10.86% at the first check three seconds after docking. At that
+check, the 25th-percentile oil particle was 1.57 diameters above the
+75th-percentile water particle.
 
 With the [prototype's GLES dependencies](prototype/README.md#run-the-software-gles-31-check):
 
@@ -100,14 +146,54 @@ stationary tilt and capped shake. A particle starts near a wall to exercise
 reflection in every case. On Mesa llvmpipe GLES 3.1 the largest error was
 `2.56e-6` across the five cases.
 
+Run the full GLES trace with:
+
+```sh
+LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=3.1 python3 \
+  examples/water-oil-md/tests/gles_liquid.py \
+  build/water-oil-md-model/udoncl/water-oil-md-unity-library/artifact \
+  build/water-oil-md-model/gles-liquid
+```
+
+It advances the generated dynamics, compares all density samples and the
+mixing reduction to independent references, then saves `rest-left.png`,
+`rest-right.png`, `disturbed-left.png` and `disturbed-right.png` to the
+selected output directory. The test requires visible blue water, amber oil,
+transparent headspace and distinct left and right perspectives. The measured
+field overlap increased from 0.0928 at rest to 0.1330 during disturbance.
+The fixture uses the kernels' logical draw widths. The Unity importer pads
+the fragment buffers to a shared physical width, which the Quest timing
+measurement needs to include.
+
+Run [`tests/compile_driver.ps1`](tests/compile_driver.ps1) with the Editor
+installation, a prepared SDK project's assembly directory via
+`-SdkProjectDirectory`, the artifact and a dedicated output directory.
+This compiles the C# driver, generated binding and Editor assembly helper
+against the installed SDK.
+Unity's UdonSharp import and ClientSim behavior are separate checks.
+
+For the provisional PC review, confirm that UdonSharp imports both behaviors
+and that the rendered liquid appears in ClientSim. Pick up the container,
+use it once, release it and watch the dock return while the liquid continues
+moving. Reset twice after docking and compare starting layers. Check that a
+reset sent while another client holds the container leaves its generation
+unchanged. In a two-client review, transfer ownership and disconnect the
+holder during a shake. The new owner should stop the shake and return to the
+dock. A late joiner should see the latest broad mixing stage and the current
+reset generation.
+
 ## Quest acceptance
 
 Use the [isolated probe scene](prototype/README.md#wire-an-isolated-unity-scene)
 first, with Unity 2022.3.22f1, the matching Worlds SDK and the Android target
-set to OpenGLES3. Keep the Editor and SDK build logs for the generated target
-5.0 kernel and transfer passes. Run the SDK's Android Build & Test procedure
-locally and capture the probe's upload, dispatch and readback log plus the
-liquid view from each eye. [VRChat Android Build & Test](https://creators.vrchat.com/platforms/android/build-test-mobile/)
+set to OpenGLES3. Use **Compile and show code** in the Shader Inspector to
+force OpenGL ES compilation of the generated target 5.0 kernel and transfer
+passes and the liquid display variants. Save the generated code and compile
+logs. [Unity Shader Inspector](https://docs.unity3d.com/2022.3/Documentation/Manual/class-Shader.html)
+
+Run the SDK's Android Build & Test procedure locally and capture the probe's
+upload, dispatch and readback log plus the liquid view from each eye.
+[VRChat Android Build & Test](https://creators.vrchat.com/platforms/android/build-test-mobile/)
 
 After the full model and renderer are available in an isolated candidate,
 compare exhibit-off and exhibit-on captures on the same Quest device. Hold
