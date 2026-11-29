@@ -1,9 +1,10 @@
 # Typed heaps of Host storage
 
 Status: design agreed 2026-11-29; stage 0 (VM verification of the
-externs), stage 1 (the points-to analysis in `lib/Analysis`) and stage 2
-(the placement pass and the Byte heap) done 2026-11-29, the other stages
-not implemented.
+externs), stage 1 (the points-to analysis in `lib/Analysis`), stage 2 (the
+placement pass and the Byte heap) and stage 3 (`memcpy`, `memmove` and
+`memset` as `Buffer.BlockCopy` and `Array.Clear`) done 2026-11-29, the
+other stages not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -93,7 +94,9 @@ whole-struct copy. Anything else keeps the object in the raw heap:
   does not see (an extern, an untracked function pointer target);
 - a `char *` byte walk through a struct;
 - `inttoptr` (and a pointer to integer round trip);
-- a variable-size `memcpy`, `memmove` or `memset`;
+- a variable-size `memcpy`, `memmove` or `memset` of an object of several
+  parts (an object of one Byte part takes any size, stage 3), or one whose
+  end may be the object or raw memory at run time;
 - a union read as a different member type than was stored;
 - the raw-heap contracts: `udonRawMemoryArray`/`udonRawMemoryWordIndex`,
   the host pointer of an asynchronous buffer upload or readback, and
@@ -227,6 +230,7 @@ fine-grained commits. Checks are functional; no performance measurement.
 1. Extract the points-to analysis into `lib/Analysis`. Done.
 2. The Byte heap and the placement pass. Done; see below.
 3. `memcpy`/`memmove`/`memset` as `Buffer.BlockCopy` and `Array.Clear`.
+   Done; see below.
 4. The Single heap.
 5. The UInt16 heap.
 6. One-shot constant-size `malloc` calls as static typed slots.
@@ -344,6 +348,112 @@ Done 2026-11-29.
   through the interpreter and checks the report, and a buffer whose
   address is observed as an integer that stays raw.
 
+### Stage 3: memcpy, memmove and memset
+
+Done 2026-11-29.
+
+- Raising: `vrc-rewrite-intrinsics-to-libcalls` no longer turns
+  `llvm.memmove` into a call of the C `memmove`; `vrc-raise-llvm-raw-memory`
+  raises it to `udonhl.memmove` as it raises `llvm.memcpy` (a 64-bit length
+  is truncated to the 32-bit `size_t`, a volatile one is rejected). A Host
+  that links UdonLibC no longer links its `memmove` for the intrinsic.
+- Raw heap (`LowerScalar.cpp`): a raw pointer is a byte offset of
+  `__vrc_raw_heap`.
+  - `memcpy` and `memmove` of any size, constant or dynamic, are one
+    `Buffer.BlockCopy(raw, source, raw, destination, size)`: memmove
+    semantics within one array at any alignment (stage 0); a size of zero
+    copies nothing.
+  - A zero `memset` is `Array.Clear`, which counts words of the
+    `SystemInt32Array`. When the address (a raw global or alloca plus a
+    constant offset) and a constant size are known word multiples it is one
+    `Array.Clear` of literal words. When neither is known to be unaligned, a
+    run-time test `((address | size) & 3) == 0` takes `Array.Clear(raw,
+    address >> 2, size >> 2)`, and otherwise the fill below.
+  - Every other `memset` (a nonzero or a non-constant value, or a zero one
+    that is not word aligned) is a doubling fill: the value is masked to 8
+    bits before the checked `Convert.ToByte`, `Buffer.SetByte` stores the
+    first byte, and while fewer than `size` bytes are filled, one
+    `Buffer.BlockCopy` copies min(filled, size - filled) bytes of the filled
+    prefix right after it. The ranges of each copy are disjoint, and a fill
+    is ceil(log2(size)) copies. A constant size unrolls them with literal
+    counts (and literal destinations for a known address); a dynamic size
+    loops and stores nothing for a size that is not positive. This was
+    chosen over a `Buffer.SetByte` loop (4 EXTERNs per byte with the
+    loop) and over a word-pattern fill (it needs an aligned start and saves
+    at most two copies); no `Array.Fill` is verified on the VM.
+- Byte heap: `vrc-place-host-objects` places an object whose accesses are
+  i8 loads and stores and `memset`, `memcpy` or `memmove` ends of constant
+  or dynamic size. A memory operation copies bytes whatever their type, so
+  the reinterpretation and non-byte checks look at loads and stores only; a
+  constant size at an exact offset is bounds checked. As before, every
+  access that may reach a placed object, each end of a copy included, can
+  only reach placed objects, so the heap of each end is known at compile
+  time. A `memset` becomes `udonhl.byte_heap_fill`, a copy
+  `udonhl.byte_heap_copy`, whose end that reaches no placed object reaches
+  only raw memory and is marked `raw_source` or `raw_destination` (never
+  both). An end that may reach a candidate or raw memory at run time keeps
+  the candidate raw: `bulk_memory_operation` for a constant size,
+  `variable_size_memory_operation` otherwise. The two reasons now mean
+  that, not any memory operation as in stage 2. There is no run-time
+  translation.
+- Byte heap lowering: a copy is one `Buffer.BlockCopy` between the
+  `SystemByteArray` and the `SystemByteArray` or the raw `SystemInt32Array`
+  (little-endian, stage 0). `Array.Copy` would also copy `byte[]` to
+  `byte[]`; `BlockCopy` covers the three cases with one extern. A zero fill
+  is one `Array.Clear(heap, address, size)` at any alignment; a nonzero fill
+  is the doubling fill with `SystemByteArray.Set` for the first byte.
+- Contracts: `<udoncl/raw_memory.h>`, the manifest raw-heap fields, the
+  asynchronous commands and the binding are unchanged. A program whose only
+  raw-heap use is a memory operation still gets a raw heap.
+- Interpreter: `tests/build/udon_uasm.py` implements `Array.Clear` (words of
+  an `int[]`, bytes of a `byte[]`) and `Buffer.SetByte`, both throwing out
+  of range as .NET does, next to `Buffer.BlockCopy`.
+
+EXTERNs per operation, counted from the `.uasm` the lit tests emit
+(excluding the address arithmetic of the operands); "stage 2" is the cost
+table above:
+
+| Operation | Stage 2 | Stage 3 |
+| --- | --- | --- |
+| raw `memcpy`/`memmove`, any size | about 21 per byte (677 for 32 bytes) | 1 |
+| raw zero `memset`, word multiples known | 451 for 32 bytes | 1 |
+| raw zero `memset`, word aligned at run time | byte loop | 6 (or, and, ==, 2 shifts, `Clear`) |
+| raw `memset`, other value or alignment, constant size n, known address | byte loop | 3 + ceil(log2 n) (8 for 32 bytes) |
+| the same at an address known at run time | byte loop | 3 + 2 ceil(log2 n) (13 for 32 bytes) |
+| raw `memset`, dynamic size n (executed) | byte loop | 5 + 6 ceil(log2 n) (35 for 32 bytes), 3 more for the alignment test of a zero value |
+| Byte heap copy (Byte to Byte, Byte and raw) | kept raw | 1 |
+| Byte heap zero fill | kept raw | 1 |
+| Byte heap nonzero fill | kept raw | as the raw fill, with `Set` for `SetByte` |
+
+Remaining gaps:
+
+- UdonLibC is compiled with `-fno-builtin`, so its own calls of `memcpy`,
+  `memmove` and `memset` (in `vfprintf` and the string functions) still run
+  the Picolibc C loops; definitions in terms of the builtins would now
+  lower to one extern.
+- The example Hosts and the packaged examples place nothing new: their byte
+  buffers stay raw for other reasons (`pointer_compare`,
+  `unmodeled_operation`, `shared_with_raw_memory` through the libc
+  functions), which context sensitivity or the pending pointer-compare
+  decision would address.
+- A zero `memset` that is not word aligned at run time takes the doubling
+  fill instead of an `Array.Clear` of its aligned words plus up to three
+  head and tail bytes.
+- A copy between a split struct of several heaps and a raw object (one
+  `BlockCopy` per contiguous field run) waits for the Single and UInt16
+  heaps.
+- Overlapping `memcpy` ranges get memmove semantics, which C allows.
+- Tests: `tests/lit/LLVMToHighLevel/raise-llvm-raw-memory-memmove.mlir`,
+  `tests/lit/UdonHLToUdonAsm/raw-memory-copy.mlir`, `raw-memory-fill.mlir`,
+  `byte-heap-memory.mlir`, the memory-operation case of
+  `tests/lit/VRCToUdonHL/place-host-objects.mlir`, and the
+  `host-bulk-memory` build test, which runs copies (overlapping in both
+  directions, unaligned, of size zero, constant and dynamic, between the
+  Byte heap and raw words) and fills (zero and nonzero, aligned at compile
+  time, at run time and not at all) of raw and Byte heap buffers through the
+  interpreter, compares every byte with C, and checks the placements and
+  reasons of `storage-report.json`.
+
 ## Non-goals
 
 Run-time pointer translation or address-range tables, a typed allocator,
@@ -365,7 +475,9 @@ checks only).
   `BlockCopy` per contiguous field run.
 - The raw-heap byte access through `Buffer.GetByte`/`SetByte` has no stage
   of its own; it needs only stage 0, which is done.
-- A nonzero `memset` fill without an `Array.Fill` extern.
+- A nonzero `memset` without an `Array.Fill` extern is a doubling
+  `BlockCopy` fill (stage 3); an `Array.Fill`, if the VM allows it, would
+  make it one extern.
 - Contracts that could later accept typed heaps: `udonSortFloat` sorting a
   Single heap range directly, `udonhl.string_from_utf16` reading a UInt16
   heap, and asynchronous transfers staged with `BlockCopy`.
@@ -380,8 +492,7 @@ checks only).
   and a Byte heap address (a libc string function called on many buffers)
   makes every object it reaches `shared_with_raw_memory`; cloning such
   functions per heap would place more.
-- `_Bool` (i1) parts in the Byte heap, and constant-size `memset` and
-  `memcpy` of Byte heap objects (stage 3) are not placed yet.
+- `_Bool` (i1) parts in the Byte heap are not placed yet.
 - The staged initial image doubles the memory of initialized byte tables;
   a heap image of its own needs a manifest field and a binding finalizer
   change in `unity/Packages`.
