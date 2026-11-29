@@ -3649,10 +3649,10 @@ int main(int argc, char **argv) {
     udon.addPass(::vrc::createPromoteHostGlobalsToUdonVariablesPass());
     // The objects left in the raw heap whose every access is typed move to
     // the typed heaps (docs/architecture/host-typed-heaps.md). After the
-    // promotion, which takes the constant-offset ones, and after the async
-    // transform, so no function is cloned any more and every alloca is one
-    // static range. An address spilled across a suspension is a use the
-    // points-to analysis does not model, which keeps its object raw.
+    // promotion, which holds scalar globals in Udon variables instead, and
+    // after the async transform, so no function is cloned any more and every
+    // alloca is one static range. An address spilled across a suspension is a
+    // use the points-to analysis does not model, which keeps its object raw.
     udon.addPass(::vrc::createPlaceHostObjectsPass());
     // One material per dispatch site, so the scalar lowering binds each
     // site's fixed arguments once.

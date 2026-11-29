@@ -1,8 +1,9 @@
 # Typed heaps of Host storage
 
 Status: design agreed 2026-11-29; stage 0 (VM verification of the
-externs) and stage 1 (the points-to analysis in `lib/Analysis`) done
-2026-11-29, the other stages not implemented.
+externs), stage 1 (the points-to analysis in `lib/Analysis`) and stage 2
+(the placement pass and the Byte heap) done 2026-11-29, the other stages
+not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -60,10 +61,13 @@ Int32 part is `v[0..3], inner.a, inner.c` (6 slots), the Byte part
 
 ## Pointers and accesses
 
-- A pointer value stays a logical, contiguous C byte address. `sizeof`,
-  `offsetof`, pointer difference, comparison and `NULL` (0) keep their C
-  meaning, and a split object keeps a unique byte address range; the
-  range is not backed by raw-heap words.
+- A pointer value stays a logical, contiguous C byte address within its
+  object: `sizeof`, `offsetof` and the offsets of pointer arithmetic keep
+  their C meaning. A pointer to a split object is never compared or
+  observed as an integer (the eligibility rule below), so a split object
+  needs no raw-heap address range at all: an address of it is its address
+  in its typed heap (stage 2: the Byte heap element index, the object's
+  base plus the byte offset).
 - Every access to a split object is resolved at compile time to a (heap,
   element index) pair. `s[i].c` is the Int32 element `base + 2*i + 1`,
   `s[i].b` the Single element `base + i`, `s[i].tag` the Byte element
@@ -132,8 +136,11 @@ allocator and no heap growth.
   `program.async_commands.raw_heap_slot`, and the
   `GeneratedBindingFinalizer` that packs the image into the `int[]` public
   variable.
-- Each new heap gets its own initializer image and its own manifest fields,
-  validated like the raw heap's by `ArtifactManifestValidator`.
+- A new heap needs no manifest field and no binding change: its initial
+  image is staged in the raw heap image and copied into the heap by the
+  program itself (stage 2). Its own initializer image and manifest fields,
+  validated like the raw heap's by `ArtifactManifestValidator`, would
+  avoid the staging copy but need a `unity/Packages` change.
 - `storage-report.json` records the placement of every object: its heap or
   heaps, the partial structs with their slot counts and base elements, and
   the reason of every raw object.
@@ -190,13 +197,19 @@ of two).
   not shared: it runs on the LLVM dialect (`llvm.getelementptr`, TBAA tags)
   and keeps only exact offsets, while `HostPointsTo` sees byte
   `udonhl.ptr_add` arithmetic, where no TBAA is left.
-- Types: keep the element type information through
-  `vrc-raise-llvm-raw-memory`. Today `AllocaPattern` keeps only a byte size
-  and alignment, `GEPPattern` lowers to a byte-offset `udonhl.ptr_add`, and
-  `GlobalPattern` keeps aggregate initializers as bytes and drops TBAA.
-- Placement: a new MLIR pass decides each object's heap and partial structs
-  from the analysis, rewrites typed accesses to (heap, index) and copies to
-  per-part copies, and records the decision for `storage-report.json`.
+- Types: the layout is derived from the access types on UdonHL, where
+  `HostPointsTo` runs, instead of carrying C struct types through
+  `vrc-raise-llvm-raw-memory` (decided in stage 2). For an eligible object
+  every offset class `base mod stride` is accessed with exactly one value
+  type and width, and that is the partial struct; accesses of different
+  types or widths that may share a byte reinterpret the object, which stays
+  raw. C types would still be needed for what the accesses do not show:
+  padding inside a constant-size `memcpy` of a struct that is never read
+  field by field, and a union member that is only ever copied as a whole.
+- Placement: `vrc-place-host-objects` decides each object's heap and
+  partial structs from the analysis, rewrites typed accesses to (heap,
+  index) and copies to per-part copies, and records the decision for
+  `storage-report.json`.
 - Unify with the existing typed path: `RaiseLLVMMemory`'s
   `MemoryPlan::canUseTyped` arrays and the `__vrc_global_bank_{i32,f32}`
   banks of `LowerScalar.cpp` become the Int32 and Single typed heaps instead
@@ -212,7 +225,7 @@ fine-grained commits. Checks are functional; no performance measurement.
    and `Convert` externs and the `SystemByteArray`, `SystemUInt16Array` and
    `SystemSingleArray` `ctor`/`Get`/`Set` externs. Done; see below.
 1. Extract the points-to analysis into `lib/Analysis`. Done.
-2. The Byte heap and the placement pass.
+2. The Byte heap and the placement pass. Done; see below.
 3. `memcpy`/`memmove`/`memset` as `Buffer.BlockCopy` and `Array.Clear`.
 4. The Single heap.
 5. The UInt16 heap.
@@ -254,6 +267,83 @@ halts the VM. Lowering therefore masks the value (`& 0xFF`, `& 0xFFFF`)
 before every narrowing `Convert` and never relies on `Convert` to truncate;
 the store costs in the table above already count that `and`.
 
+### Stage 2: the placement pass and the Byte heap
+
+Done 2026-11-29.
+
+- Analysis: every `HostMemoryObject` lists its accesses (load, store, fill,
+  copy source or destination, with the offset class, the width and the
+  type) and the other uses of its addresses with a reason
+  (`escape_to_extern`, `returned_to_udon`, `raw_heap_contract`,
+  `variadic_argument`, `pointer_compare`, `pointer_to_integer`,
+  `integer_to_pointer`, `masking`, `integer_use`, `unmodeled_operation`).
+  Offsets, branches, calls of defined functions, returns from internal
+  functions, selects and stores of an address into memory are flows the
+  analysis follows, not uses. `vrc-test-host-points-to` prints both.
+- Placement: `vrc-place-host-objects` places an internal global or an
+  alloca of constant size in the Byte heap when its address has no other
+  use and the object is neither exposed nor clobbered, every access is an
+  i8 load or store inside the object, and every access that may reach it
+  goes through an address that can only reach Byte heap objects (iterated
+  to a fixed point). A dynamic byte offset is fine: every offset class of
+  such an object is i8. Every other object keeps the raw heap and records
+  `vrc.raw_heap_reason`: the address use above, `clobbered`,
+  `address_exposed`, `unaccessed`, `bulk_memory_operation` (a
+  constant-size memory operation, stage 3), `variable_size_memory_operation`,
+  `out_of_bounds_access`, `reinterpreted_access`, `non_byte_access` (a
+  typed object of another heap, stages 4 and 5; `_Bool` too for now),
+  `relocated_initializer`, `shared_with_raw_memory`, `symbol_referenced`,
+  `address_in_scalar_initializer`, `dynamic_size`, `unserializable_initializer`
+  or `unsized_storage`.
+- Representation: an address of a placed object is `udonhl.inttoptr` of its
+  Byte heap base, advanced by the unchanged `udonhl.ptr_add`s, so an
+  address advanced in a loop or passed to a function stays exact. Its
+  accesses are `udonhl.byte_heap_load` and `udonhl.byte_heap_store`. A
+  relocation of a raw global that names a placed object becomes the
+  little-endian bytes of the heap address. The module attribute
+  `vrc.byte_heap` holds the heap length, the initial image and the placed
+  objects; every alloca is named `vrc.object_name = "<function>:alloca<n>"`
+  before placement, which the raw-heap report keeps.
+- Lowering: the heap is the `SystemByteArray` `__vrc_byte_heap`, created by
+  an export with the other arrays the program allocates itself. A load is
+  `SystemByteArray.Get` and `Convert.ToInt32(Byte)` (2 EXTERNs); a store is
+  `& 0xFF`, the checked `Convert.ToByte(Int32)` and `SystemByteArray.Set`
+  (3 EXTERNs). The interpreter of `tests/build/udon_uasm.py` implements
+  these externs and `Buffer.BlockCopy`, including the halt of
+  `Convert.ToByte` out of range.
+- Initial values: initialized objects are laid out first, so the initial
+  image is one prefix of the heap. It is staged in the raw heap image
+  (`raw-heap.bytes`, or the raw-heap start-up code without an external
+  initializer) after every raw object, as the raw object
+  `__vrc_byte_heap_image`, and copied into the Byte heap with one
+  `Buffer.BlockCopy` when an export first runs. Nothing in `unity/Packages`,
+  the manifest or the raw-heap contracts changes. The cost is the staged
+  copy: an initialized byte table occupies its bytes in both heaps.
+- Report: `storage-report.json` adds `typed_heaps` (heap, slot, element
+  type, length, `initialized_length`, `image_base`), `typed_heap_objects`
+  (name, kind, bytes and `parts`, one `{heap, base, length}` per heap), and
+  `typed_heap_reason` in each `raw_objects` entry the placement kept. The
+  existing fields are unchanged.
+- Pipeline: `vrccl` runs the placement on the physical module after the
+  second `vrc-promote-host-globals-to-udon-variables`, which holds the
+  scalar `int` and pointer globals in Udon variables, and before the Host
+  storage finalization. The async transform is done by then, so no
+  function is cloned after placement and every alloca stays one static
+  range; an
+  address spilled across a suspension is an unmodeled use and keeps its
+  object raw. `vrc-fold-immutable-host-memory` is not in the `vrccl`
+  pipeline, so it has no ordering interaction; run after placement it would
+  see a placed object's addresses as integers and fold nothing of it.
+- Not unified: `RaiseLLVMMemory`'s typed banks (`__vrc_global_bank_{i32,f32}`
+  and the memref allocas) stay a separate mechanism; they become the Int32
+  and Single typed heaps in stages 4 and later.
+- Tests: `tests/lit/Analysis/host-points-to.mlir`,
+  `tests/lit/VRCToUdonHL/place-host-objects.mlir`,
+  `tests/lit/UdonHLToUdonAsm/byte-heap.mlir` and the `host-byte-heap` build
+  test, which runs a byte table, a byte buffer and a local byte buffer
+  through the interpreter and checks the report, and a buffer whose
+  address is observed as an integer that stays raw.
+
 ## Non-goals
 
 Run-time pointer translation or address-range tables, a typed allocator,
@@ -279,12 +369,21 @@ checks only).
 - Contracts that could later accept typed heaps: `udonSortFloat` sorting a
   Single heap range directly, `udonhl.string_from_utf16` reading a UInt16
   heap, and asynchronous transfers staged with `BlockCopy`.
-- What placement needs beyond `HostPointsTo`: the analysis records only
-  the offset and width of stores, not the type of every load and store
-  per object, and it does not say whether an object's address reached a
-  use other than a typed access (an exposed object is one sign, but a
-  pointer comparison or a tracked `ptrtoint` round trip is not exposure).
-  The element types of objects (alloca and global aggregate types, GEP
-  source element types, TBAA) are gone after `vrc-raise-llvm-raw-memory`.
+- A comparison or difference of two addresses inside one placed object
+  would stay exact with heap addresses (Byte heap elements keep the byte
+  order and distance); a null test would too if the Byte heap reserved
+  element 0, as the raw heap reserves its first word. The agreed rule
+  keeps such objects raw (`pointer_compare`, `pointer_to_integer`);
+  relaxing it needs a decision. Picolibc's `strlen` returns `s - str`, for
+  example.
+- Context sensitivity of placement: a function that receives both a raw
+  and a Byte heap address (a libc string function called on many buffers)
+  makes every object it reaches `shared_with_raw_memory`; cloning such
+  functions per heap would place more.
+- `_Bool` (i1) parts in the Byte heap, and constant-size `memset` and
+  `memcpy` of Byte heap objects (stage 3) are not placed yet.
+- The staged initial image doubles the memory of initialized byte tables;
+  a heap image of its own needs a manifest field and a binding finalizer
+  change in `unity/Packages`.
 - Context sensitivity: the string sinks of every export flow into one
   `vfprintf`, which merges their objects in a context-insensitive analysis.
