@@ -1208,6 +1208,15 @@ add_test(NAME host-byte-heap
     --output "${PROJECT_BINARY_DIR}/tests/host-byte-heap"
 )
 set_tests_properties(host-byte-heap PROPERTIES TIMEOUT 120)
+add_test(NAME host-bulk-memory
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_bulk_memory.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-bulk-memory"
+)
+set_tests_properties(host-bulk-memory PROPERTIES TIMEOUT 120)
 add_test(NAME host-variadics
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_variadics.py"
