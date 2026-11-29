@@ -2277,7 +2277,8 @@ private:
     // planned.
     bool readsRawHeap = false;
     module.walk([&](Operation *operation) {
-      if (isa<host::StringFromUtf16Op, host::RawMemoryArrayOp>(operation))
+      if (isa<host::StringFromUtf16Op, host::RawMemoryArrayOp, host::MemcpyOp,
+              host::MemmoveOp, host::MemsetOp>(operation))
         readsRawHeap = true;
     });
     if (readsRawHeap && cursor == 4)
@@ -4343,13 +4344,17 @@ private:
             return store.emitError("unsupported raw Udon store");
           continue;
         }
-        if (auto memcpy = dyn_cast<host::MemcpyOp>(operation)) {
-          std::string destination = valueSlots.lookup(memcpy.getDestination());
-          std::string source = valueSlots.lookup(memcpy.getSource());
-          std::string byteSize = valueSlots.lookup(memcpy.getByteSize());
+        if (isa<host::MemcpyOp, host::MemmoveOp>(operation)) {
+          std::string destination = valueSlots.lookup(operation.getOperand(0));
+          std::string source = valueSlots.lookup(operation.getOperand(1));
+          std::string byteSize = valueSlots.lookup(operation.getOperand(2));
           if (destination.empty() || source.empty() || byteSize.empty())
-            return memcpy.emitError("memcpy pointer has no Udon heap slot");
-          emitRawMemcpy(memcpy.getLoc(), destination, source, byteSize);
+            return operation.emitError(
+                "memory copy operand has no Udon heap slot");
+          // Raw pointers are byte offsets of the raw heap, and BlockCopy
+          // copies with memmove semantics within one array.
+          emitBlockCopy(operation.getLoc(), rawHeapSlot, source, rawHeapSlot,
+                        destination, byteSize);
           continue;
         }
         if (auto memset = dyn_cast<host::MemsetOp>(operation)) {
@@ -6773,58 +6778,21 @@ private:
     return success();
   }
 
-  void emitRawMemcpy(Location location, StringRef destination, StringRef source,
-                     StringRef byteCount) {
-    constexpr StringLiteral counter = "__vrc_raw_memcpy_counter";
-    constexpr StringLiteral zero = "__vrc_raw_memcpy_zero";
-    constexpr StringLiteral one = "__vrc_raw_memcpy_one";
-    constexpr StringLiteral condition = "__vrc_raw_memcpy_condition";
-    constexpr StringLiteral sourceIndex = "__vrc_raw_memcpy_source_index";
-    constexpr StringLiteral destinationIndex =
-        "__vrc_raw_memcpy_destination_index";
-    constexpr StringLiteral byte = "__vrc_raw_memcpy_byte";
-    constexpr StringLiteral next = "__vrc_raw_memcpy_next";
-    addSlot(counter, "SystemInt32", "0", false);
-    addSlot(zero, "SystemInt32", "0", false);
-    addSlot(one, "SystemInt32", "1", false);
-    addSlot(condition, "SystemBoolean", "null", false);
-    addSlot(sourceIndex, "SystemInt32", "0", false);
-    addSlot(destinationIndex, "SystemInt32", "0", false);
-    addSlot(byte, "SystemInt32", "0", false);
-    addSlot(next, "SystemInt32", "0", false);
-    emitCopy(location, zero, counter);
-    uint64_t loopAddress = address;
-    emitPush(location, counter);
-    emitPush(location, byteCount);
-    emitPush(location, condition);
-    emitExtern(location, "SystemInt32.__op_LessThan__SystemInt32_SystemInt32__"
-                         "SystemBoolean");
-    emitPush(location, condition);
-    Operation *done =
-        create(location, vm::JumpIfFalseOp::getOperationName(),
-               {builder.getNamedAttr("target", builder.getI64IntegerAttr(0))});
-    address += 8;
+  /// System.Buffer.BlockCopy of `count` bytes from the byte offset `source`
+  /// of `sourceArray` to the byte offset `destination` of
+  /// `destinationArray`. Verified on the editor VM: memmove semantics within
+  /// one array, any alignment, and copies between an int[] and a byte[]
+  /// little-endian; a zero count copies nothing.
+  void emitBlockCopy(Location location, StringRef sourceArray, StringRef source,
+                     StringRef destinationArray, StringRef destination,
+                     StringRef count) {
+    emitPush(location, sourceArray);
     emitPush(location, source);
-    emitPush(location, counter);
-    emitPush(location, sourceIndex);
-    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
-                         "SystemInt32");
+    emitPush(location, destinationArray);
     emitPush(location, destination);
-    emitPush(location, counter);
-    emitPush(location, destinationIndex);
-    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
-                         "SystemInt32");
-    emitPackedByteLoad(location, sourceIndex, byte);
-    emitPackedByteStore(location, destinationIndex, byte);
-    emitPush(location, counter);
-    emitPush(location, one);
-    emitPush(location, next);
-    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
-                         "SystemInt32");
-    emitCopy(location, next, counter);
-    emitJump(location, static_cast<int64_t>(loopAddress));
-    done->setAttr("target",
-                  builder.getI64IntegerAttr(static_cast<int64_t>(address)));
+    emitPush(location, count);
+    emitExtern(location, "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_"
+                         "SystemArray_SystemInt32_SystemInt32__SystemVoid");
   }
 
   /// Copies `count` UTF-16 code units from the raw heap at the byte address

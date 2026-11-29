@@ -1043,7 +1043,8 @@ for expected in [
     'SystemInt32.__op_Inequality__SystemInt32_SystemInt32__SystemBoolean',
     'name = "__vrc_raw_load_i64_low"',
     'name = "__vrc_raw_load_i64_high"',
-    'name = "__vrc_raw_memcpy_counter"',
+    'SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_'
+    'SystemInt32_SystemInt32__SystemVoid',
     'name = "__vrc_raw_memset_scratch_counter"',
 ]:
     assert expected in raw_memory_lowered.stdout, (
@@ -1226,7 +1227,11 @@ rejected = subprocess.run(
     text=True, capture_output=True)
 assert rejected.returncode == 0, rejected.stderr
 assert 'udonhl.memcpy' not in rejected.stdout
-assert 'name = "__vrc_raw_memcpy_counter"' in rejected.stdout
+# A dynamic size is the count of the same single Buffer.BlockCopy.
+assert '__vrc_raw_memcpy_counter' not in rejected.stdout
+assert rejected.stdout.count(
+    'SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_'
+    'SystemInt32_SystemInt32__SystemVoid') == 2, rejected.stdout
 
 raw_llvm_source = r'''module {
   llvm.mlir.global internal @counter(0 : i32) {addr_space = 0 : i32, alignment = 4 : i64} : i32
