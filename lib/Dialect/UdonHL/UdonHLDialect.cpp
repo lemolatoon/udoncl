@@ -408,6 +408,12 @@ mlir::LogicalResult vrc::udonhl::MemmoveOp::verify() {
                                      getSource().getType());
 }
 
+mlir::LogicalResult vrc::udonhl::ByteHeapCopyOp::verify() {
+  if (getRawDestination() && getRawSource())
+    return emitOpError("cannot have both ends in the raw heap");
+  return mlir::success();
+}
+
 mlir::LogicalResult vrc::udonhl::ArrayViewOp::verify() {
   if (getElementByteSize() <= 0)
     return emitOpError("element_byte_size must be positive");

@@ -288,6 +288,36 @@ def UdonHL_ByteHeapStoreOp : Op<UdonHL_Dialect, "byte_heap_store",
   let arguments = (ins I8:$value, UdonHL_PtrType:$address);
   let assemblyFormat = "$value `,` $address attr-dict `:` type($value) `,` qualified(type($address))";
 }
+def UdonHL_ByteHeapCopyOp : Op<UdonHL_Dialect, "byte_heap_copy",
+    [MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Copy bytes to, from or within the Host Byte heap";
+  let description = [{
+    Copies `byte_size` bytes from `source` to `destination` with memmove
+    semantics: the `udonhl.memcpy` or `udonhl.memmove` of an object
+    `vrc-place-host-objects` moved to the Byte heap. An end is a Byte heap
+    address (see `udonhl.byte_heap_load`) unless `raw_source` or
+    `raw_destination` makes it a raw-heap byte address; the placement
+    resolves the heap of each end at compile time, and at most one end is
+    raw. Its Udon lowering is one `Buffer.BlockCopy`.
+  }];
+  let arguments = (ins UdonHL_PtrType:$destination, UdonHL_PtrType:$source,
+    I32:$byte_size, UnitAttr:$raw_destination, UnitAttr:$raw_source);
+  let assemblyFormat = "$destination `,` $source `,` $byte_size attr-dict `:` qualified(type($destination)) `,` qualified(type($source))";
+  let hasVerifier = 1;
+}
+def UdonHL_ByteHeapFillOp : Op<UdonHL_Dialect, "byte_heap_fill",
+    [MemoryEffects<[MemWrite]>]> {
+  let summary = "Fill a byte range of the Host Byte heap";
+  let description = [{
+    Writes the low 8 bits of `byte_value` to the `byte_size` bytes from the
+    Byte heap address `destination` (see `udonhl.byte_heap_load`): the
+    `udonhl.memset` of an object `vrc-place-host-objects` moved to the Byte
+    heap. A zero fill lowers to one `Array.Clear`.
+  }];
+  let arguments = (ins UdonHL_PtrType:$destination, I8:$byte_value,
+    I32:$byte_size);
+  let assemblyFormat = "$destination `,` $byte_value `,` $byte_size attr-dict `:` qualified(type($destination))";
+}
 def UdonHL_FloatToDoubleBitsOp : Op<UdonHL_Dialect, "float_to_double_bits",
     [Pure]> {
   let summary = "The i64 bits of a float widened to double";

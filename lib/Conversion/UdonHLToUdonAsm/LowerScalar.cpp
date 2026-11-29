@@ -1020,7 +1020,8 @@ private:
   LogicalResult planByteHeap() {
     Operation *access = nullptr;
     module.walk([&](Operation *operation) {
-      if (isa<host::ByteHeapLoadOp, host::ByteHeapStoreOp>(operation)) {
+      if (isa<host::ByteHeapLoadOp, host::ByteHeapStoreOp, host::ByteHeapCopyOp,
+              host::ByteHeapFillOp>(operation)) {
         access = operation;
         return WalkResult::interrupt();
       }
@@ -1688,7 +1689,8 @@ private:
           pointerIntegerRoundTrip = true;
           continue;
         }
-        if (isa<host::MemcpyOp, host::MemmoveOp, host::MemsetOp>(owner)) {
+        if (isa<host::MemcpyOp, host::MemmoveOp, host::MemsetOp,
+                host::ByteHeapCopyOp>(owner)) {
           byteOrBulkMemory = true;
           continue;
         }
@@ -2280,6 +2282,8 @@ private:
       if (isa<host::StringFromUtf16Op, host::RawMemoryArrayOp, host::MemcpyOp,
               host::MemmoveOp, host::MemsetOp>(operation))
         readsRawHeap = true;
+      if (auto copy = dyn_cast<host::ByteHeapCopyOp>(operation))
+        readsRawHeap |= copy.getRawSource() || copy.getRawDestination();
     });
     if (readsRawHeap && cursor == 4)
       cursor = 8;
@@ -4261,6 +4265,30 @@ private:
                             valueSlots.lookup(store.getValue()));
           continue;
         }
+        if (auto copy = dyn_cast<host::ByteHeapCopyOp>(operation)) {
+          std::string destination = valueSlots.lookup(copy.getDestination());
+          std::string source = valueSlots.lookup(copy.getSource());
+          std::string byteSize = valueSlots.lookup(copy.getByteSize());
+          if (destination.empty() || source.empty() || byteSize.empty())
+            return copy.emitError("Byte heap copy operand has no Udon slot");
+          emitBlockCopy(
+              copy.getLoc(), copy.getRawSource() ? rawHeapSlot : byteHeapSlot,
+              source, copy.getRawDestination() ? rawHeapSlot : byteHeapSlot,
+              destination, byteSize);
+          continue;
+        }
+        if (auto fill = dyn_cast<host::ByteHeapFillOp>(operation)) {
+          std::string destination = valueSlots.lookup(fill.getDestination());
+          std::string byteValue = valueSlots.lookup(fill.getByteValue());
+          std::string byteSize = valueSlots.lookup(fill.getByteSize());
+          if (destination.empty() || byteValue.empty() || byteSize.empty())
+            return fill.emitError("Byte heap fill operand has no Udon slot");
+          emitMemset(fill.getLoc(), /*byteHeap=*/true, destination, byteValue,
+                     byteSize, isZeroByte(fill.getByteValue()),
+                     constantByteCount(fill.getByteSize()),
+                     staticByteHeapAddress(fill.getDestination()));
+          continue;
+        }
         if (auto set = dyn_cast<host::VaStackSetOp>(operation)) {
           emitPush(set.getLoc(), vaStackSlot);
           emitPush(set.getLoc(), valueSlots.lookup(set.getIndex()));
@@ -4363,21 +4391,13 @@ private:
           std::string byteSize = valueSlots.lookup(memset.getByteSize());
           if (destination.empty() || byteValue.empty() || byteSize.empty())
             return memset.emitError("memset operand has no Udon heap slot");
-          llvm::APInt value;
-          bool isZero =
-              matchPattern(memset.getByteValue(), m_ConstantInt(&value)) &&
-              value.isZero();
-          std::optional<uint64_t> constantCount;
-          if (llvm::APInt size;
-              matchPattern(memset.getByteSize(), m_ConstantInt(&size)) &&
-              !size.isNegative())
-            constantCount = size.getZExtValue();
           std::optional<uint64_t> staticDestination;
           if (auto found = staticRawAddresses.find(memset.getDestination());
               found != staticRawAddresses.end())
             staticDestination = found->second;
           emitMemset(memset.getLoc(), /*byteHeap=*/false, destination,
-                     byteValue, byteSize, isZero, constantCount,
+                     byteValue, byteSize, isZeroByte(memset.getByteValue()),
+                     constantByteCount(memset.getByteSize()),
                      staticDestination);
           continue;
         }
@@ -6872,6 +6892,41 @@ private:
     emitPush(location, result);
     emitExtern(location, "SystemString.__ctor__SystemCharArray_SystemInt32_"
                          "SystemInt32__SystemString");
+  }
+
+  static bool isZeroByte(Value value) {
+    llvm::APInt constant;
+    return matchPattern(value, m_ConstantInt(&constant)) && constant.isZero();
+  }
+
+  /// The size of a memory operation when it is a constant.
+  static std::optional<uint64_t> constantByteCount(Value size) {
+    llvm::APInt constant;
+    if (!matchPattern(size, m_ConstantInt(&constant)) || constant.isNegative())
+      return std::nullopt;
+    return constant.getZExtValue();
+  }
+
+  /// A Byte heap address known at compile time: the placed object's base,
+  /// `udonhl.inttoptr` of a constant, advanced by constant offsets.
+  static std::optional<uint64_t> staticByteHeapAddress(Value address) {
+    llvm::APInt constant;
+    if (auto integer = address.getDefiningOp<host::IntToPtrOp>()) {
+      if (matchPattern(integer.getAddress(), m_ConstantInt(&constant)) &&
+          !constant.isNegative())
+        return constant.getZExtValue();
+      return std::nullopt;
+    }
+    auto add = address.getDefiningOp<host::PtrAddOp>();
+    if (!add || !matchPattern(add.getByteOffset(), m_ConstantInt(&constant)))
+      return std::nullopt;
+    std::optional<uint64_t> base = staticByteHeapAddress(add.getPointer());
+    if (!base)
+      return std::nullopt;
+    int64_t sum = static_cast<int64_t>(*base) + constant.getSExtValue();
+    if (sum < 0 || sum > INT32_MAX)
+      return std::nullopt;
+    return static_cast<uint64_t>(sum);
   }
 
   /// A jump to a target patched later, taken when `condition` is false.

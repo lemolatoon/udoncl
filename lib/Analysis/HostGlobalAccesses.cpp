@@ -88,7 +88,8 @@ void collect(Value pointer, int64_t byteOffset,
     }
     if (isa<host::PtrToIntOp, host::IntToPtrOp>(owner))
       escape("pointer_integer_round_trip");
-    else if (isa<host::MemcpyOp, host::MemmoveOp, host::MemsetOp>(owner))
+    else if (isa<host::MemcpyOp, host::MemmoveOp, host::MemsetOp,
+                 host::ByteHeapCopyOp>(owner))
       escape("byte_or_bulk_memory");
     else
       escape("pointer_escape_or_alias");
