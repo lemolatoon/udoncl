@@ -261,6 +261,33 @@ def UdonHL_VaStackSetOp : Op<UdonHL_Dialect, "va_stack_set",
   let arguments = (ins I32:$value, I32:$index);
   let assemblyFormat = "$value `,` `[` $index `]` attr-dict `:` type($value)";
 }
+def UdonHL_ByteHeapLoadOp : Op<UdonHL_Dialect, "byte_heap_load",
+    [MemoryEffects<[MemRead]>]> {
+  let summary = "Read one byte of the Host Byte heap";
+  let description = [{
+    The Byte heap is one `SystemByteArray` of the program, separate from the
+    raw heap, that holds the Host objects `vrc-place-host-objects` moved out
+    of the raw heap; the module attribute `vrc.byte_heap` describes it. A
+    pointer that may address such an object holds a Byte heap address, the
+    element index of the byte it points to, instead of a raw-heap byte
+    address: the placement proves that the address is only ever offset,
+    forwarded and accessed, never compared or turned into an integer. The
+    result is the byte, zero-extended in its Udon slot like a raw i8 load.
+  }];
+  let arguments = (ins UdonHL_PtrType:$address);
+  let results = (outs I8:$result);
+  let assemblyFormat = "$address attr-dict `:` qualified(type($address)) `->` type($result)";
+}
+def UdonHL_ByteHeapStoreOp : Op<UdonHL_Dialect, "byte_heap_store",
+    [MemoryEffects<[MemWrite]>]> {
+  let summary = "Write one byte of the Host Byte heap";
+  let description = [{
+    Writes the low 8 bits of `value` at the Byte heap address `address` (see
+    `udonhl.byte_heap_load`).
+  }];
+  let arguments = (ins I8:$value, UdonHL_PtrType:$address);
+  let assemblyFormat = "$value `,` $address attr-dict `:` type($value) `,` qualified(type($address))";
+}
 def UdonHL_FloatToDoubleBitsOp : Op<UdonHL_Dialect, "float_to_double_bits",
     [Pure]> {
   let summary = "The i64 bits of a float widened to double";
