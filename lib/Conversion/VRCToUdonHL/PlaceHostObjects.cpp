@@ -48,16 +48,18 @@ namespace {
 namespace host = ::vrc::udonhl;
 
 /// The other address uses that keep an object raw, most specific first:
-/// the first one an object has is its reason.
+/// the first one an object has is its reason. An integer computed from an
+/// address is returned to Udon only after it was observed as an integer, so
+/// the observation comes first.
 constexpr HostAddressUseReason useReasonPriority[] = {
     HostAddressUseReason::EscapeToExtern,
-    HostAddressUseReason::ReturnedToUdon,
     HostAddressUseReason::RawHeapContract,
     HostAddressUseReason::VariadicArgument,
     HostAddressUseReason::PointerCompare,
     HostAddressUseReason::Masking,
-    HostAddressUseReason::IntegerToPointer,
     HostAddressUseReason::PointerToInteger,
+    HostAddressUseReason::IntegerToPointer,
+    HostAddressUseReason::ReturnedToUdon,
     HostAddressUseReason::IntegerUse,
     HostAddressUseReason::Unmodeled,
 };

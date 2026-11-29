@@ -2,14 +2,17 @@
 
 The Host end-to-end tests compile C through the real pipeline and evaluate
 the exported events of host.uasm with this interpreter. It runs the Udon
-instructions and the externs the Host lowering emits for integer, raw heap
-and float bit operations with the semantics of their C# implementations:
-SystemInt32 and SystemInt64 arithmetic wraps, division truncates toward
-zero and throws for a zero divisor or the minimum divided by -1, shift
-counts are masked, System.Convert throws out of range and rounds a double
-to the nearest float, and System.Single arithmetic rounds each result.
-SystemUInt32 values are non-negative; their division throws for a zero
-divisor.
+instructions and the externs the Host lowering emits for integer, raw heap,
+Byte heap and float bit operations with the semantics of their C#
+implementations: SystemInt32 and SystemInt64 arithmetic wraps, division
+truncates toward zero and throws for a zero divisor or the minimum divided
+by -1, shift counts are masked, System.Convert throws out of range (so
+Convert.ToByte(300) halts the VM, as it does on the editor VM) and rounds a
+double to the nearest float, and System.Single arithmetic rounds each
+result. SystemUInt32 values are non-negative; their division throws for a
+zero divisor. A SystemByteArray is a bytearray, and Buffer.BlockCopy copies
+bytes between it and a SystemInt32Array, little-endian, with memmove
+semantics.
 """
 
 import math
@@ -48,7 +51,7 @@ def parse_value(kind, text):
             return False
         if kind in ('SystemSingle', 'SystemDouble'):
             return 0.0
-        return 0 if kind.startswith('SystemInt') else None
+        return 0 if kind.startswith('SystemInt') or kind == 'SystemByte'             else None
     if kind == 'SystemBoolean':
         return text == 'true'
     if kind in ('SystemSingle', 'SystemDouble'):
@@ -172,6 +175,35 @@ def array_set(array, index, value):
     array[index] = value
 
 
+def array_bytes(array):
+    """The bytes of a SystemByteArray or SystemInt32Array."""
+    if isinstance(array, bytearray):
+        return bytes(array)
+    assert isinstance(array, list), f'unsupported Buffer array {array!r}'
+    return struct.pack(f'<{len(array)}i', *array)
+
+
+def block_copy(source, source_offset, destination, destination_offset,
+               count):
+    """System.Buffer.BlockCopy: `count` bytes, memmove semantics. It throws
+    for a negative argument or a range outside either array."""
+    source_bytes = array_bytes(source)
+    target = bytearray(array_bytes(destination))
+    if min(source_offset, destination_offset, count) < 0 or             source_offset + count > len(source_bytes) or             destination_offset + count > len(target):
+        raise IndexError('Buffer.BlockCopy range is outside the arrays')
+    target[destination_offset:destination_offset + count] =         source_bytes[source_offset:source_offset + count]
+    if isinstance(destination, bytearray):
+        destination[:] = target
+    else:
+        destination[:] = struct.unpack(f'<{len(destination)}i', target)
+
+
+def byte_array(length):
+    if length < 0:
+        raise OverflowError(f'array length {length}')
+    return bytearray(length)
+
+
 # The static externs by type and method name; each takes the argument values
 # and returns the result.
 STATIC_EXTERNS = {
@@ -196,6 +228,13 @@ STATIC_EXTERNS = {
     'SystemInt32Array': {
         'ctor': lambda length: [0] * length,
     },
+    # The Host Byte heap.
+    'SystemByteArray': {
+        'ctor': byte_array,
+    },
+    'SystemBuffer': {
+        'BlockCopy': block_copy,
+    },
     'SystemBitConverter': {
         'Int32BitsToSingle': bits_to_single,
         'SingleToInt32Bits': single_to_bits,
@@ -214,12 +253,16 @@ CONVERSIONS = {
     ('SystemUInt32', 'SystemSingle'): lambda a: single(float(a)),
     ('SystemSingle', 'SystemDouble'): float,
     ('SystemDouble', 'SystemSingle'): single,
+    ('SystemByte', 'SystemInt32'): lambda a: a,
+    ('SystemInt32', 'SystemByte'): lambda a: checked_unsigned(a, 8),
 }
 # Instance externs; the instance is their first argument.
 INSTANCE_EXTERNS = {
     ('SystemInt32Array', 'Get'): array_get,
     ('SystemInt32Array', 'Set'): array_set,
     ('SystemInt32Array', 'get_Length'): len,
+    ('SystemByteArray', 'Get'): array_get,
+    ('SystemByteArray', 'Set'): array_set,
 }
 
 
