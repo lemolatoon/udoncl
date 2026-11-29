@@ -1199,15 +1199,6 @@ add_test(NAME host-narrow-integers
     --output "${PROJECT_BINARY_DIR}/tests/host-narrow-integers"
 )
 set_tests_properties(host-narrow-integers PROPERTIES TIMEOUT 120)
-add_test(NAME host-byte-heap
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_byte_heap.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-byte-heap"
-)
-set_tests_properties(host-byte-heap PROPERTIES TIMEOUT 120)
 add_test(NAME host-bulk-memory
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_bulk_memory.py"
@@ -1315,6 +1306,17 @@ foreach(stubs IN LISTS UDONLIBC_EXTERN_STUBS)
   list(APPEND udonlibc_printf_arguments --link-library
        "${PROJECT_BINARY_DIR}/libraries/udonlibc/udonlibc-${stubs_name}.mlirbc")
 endforeach()
+# The Byte heap test also measures a placed buffer with UdonLibC's strlen.
+add_test(NAME host-byte-heap
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_byte_heap.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-byte-heap"
+    ${udonlibc_printf_arguments}
+)
+set_tests_properties(host-byte-heap PROPERTIES TIMEOUT 120)
 add_test(NAME udonlibc-printf
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_printf.py"

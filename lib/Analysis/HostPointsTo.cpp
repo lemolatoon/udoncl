@@ -155,6 +155,10 @@ StringRef stringifyHostAddressUseReason(HostAddressUseReason reason) {
     return "variadic_argument";
   case HostAddressUseReason::PointerCompare:
     return "pointer_compare";
+  case HostAddressUseReason::SameObjectCompare:
+    return "same_object_compare";
+  case HostAddressUseReason::SameObjectDifference:
+    return "same_object_difference";
   case HostAddressUseReason::PointerToInteger:
     return "pointer_to_integer";
   case HostAddressUseReason::IntegerToPointer:
@@ -272,10 +276,23 @@ void HostPointsTo::recordUse(func::FuncOp function, OpOperand &operand,
     return other(HostAddressUseReason::RawHeapContract);
   if (isa<host::VaStackSetOp>(operation))
     return other(HostAddressUseReason::VariadicArgument);
+  if (isSameObjectCompare(operation))
+    return other(HostAddressUseReason::SameObjectCompare);
   if (isa<arith::CmpIOp, host::RefCmpOp>(operation))
     return other(HostAddressUseReason::PointerCompare);
-  if (isa<host::PtrToIntOp>(operation))
+  if (isSameObjectDifference(operation))
+    return other(HostAddressUseReason::SameObjectDifference);
+  if (auto toInteger = dyn_cast<host::PtrToIntOp>(operation)) {
+    // The integer is followed like the address; when it is only compared
+    // or subtracted within one object, those uses say all it observes.
+    Value integer = toInteger.getResult();
+    if (!integer.use_empty() &&
+        llvm::all_of(integer.getUsers(), [&](Operation *user) {
+          return isSameObjectCompare(user) || isSameObjectDifference(user);
+        }))
+      return;
     return other(HostAddressUseReason::PointerToInteger);
+  }
   if (isa<host::IntToPtrOp>(operation))
     return other(HostAddressUseReason::IntegerToPointer);
   if (isa<arith::AndIOp, arith::TruncIOp>(operation))
@@ -289,6 +306,36 @@ void HostPointsTo::recordUse(func::FuncOp function, OpOperand &operand,
       isa<arith::ArithDialect>(operation->getDialect()))
     return other(HostAddressUseReason::IntegerUse);
   other(HostAddressUseReason::Unmodeled);
+}
+
+bool HostPointsTo::withinOneObject(Operation *operation, bool allowNull) const {
+  HostMemoryObject *object = nullptr;
+  for (Value operand : operation->getOperands()) {
+    const HostPointsToSet &info = pointsTo(operand);
+    if (info.unknown || info.targets.empty())
+      return false;
+    for (const auto &[target, offset] : info.targets) {
+      if (!target) {
+        if (!allowNull || !(offset == HostCongruence::exact(0)))
+          return false;
+        continue;
+      }
+      if (object && object != target)
+        return false;
+      object = target;
+    }
+  }
+  return object != nullptr;
+}
+
+bool HostPointsTo::isSameObjectCompare(Operation *operation) const {
+  return isa<arith::CmpIOp>(operation) &&
+         withinOneObject(operation, /*allowNull=*/true);
+}
+
+bool HostPointsTo::isSameObjectDifference(Operation *operation) const {
+  return isa<arith::SubIOp>(operation) &&
+         withinOneObject(operation, /*allowNull=*/false);
 }
 
 std::optional<std::pair<HostMemoryObject *, int64_t>>

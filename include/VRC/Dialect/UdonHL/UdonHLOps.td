@@ -269,10 +269,12 @@ def UdonHL_ByteHeapLoadOp : Op<UdonHL_Dialect, "byte_heap_load",
     raw heap, that holds the Host objects `vrc-place-host-objects` moved out
     of the raw heap; the module attribute `vrc.byte_heap` describes it. A
     pointer that may address such an object holds a Byte heap address, the
-    element index of the byte it points to, instead of a raw-heap byte
-    address: the placement proves that the address is only ever offset,
-    forwarded and accessed, never compared or turned into an integer. The
-    result is the byte, zero-extended in its Udon slot like a raw i8 load.
+    element index of the byte it points to (never 0), instead of a raw-heap
+    byte address: the placement proves that the address is only ever
+    offset, forwarded and accessed, or compared or subtracted with an
+    address inside the same object (or compared with null), where the
+    element index gives the C result. The result is the byte, zero-extended
+    in its Udon slot like a raw i8 load.
   }];
   let arguments = (ins UdonHL_PtrType:$address);
   let results = (outs I8:$result);

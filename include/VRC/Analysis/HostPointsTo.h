@@ -27,7 +27,10 @@
 // Once propagation is done, every object lists the accesses that may reach
 // it (loads and stores with their types, memory operations with their
 // sizes) and every other use of its addresses with the reason it is not an
-// access, such as a comparison or an escape to an extern.
+// access, such as a comparison or an escape to an extern. A comparison or a
+// difference of two addresses that can only be inside one and the same
+// object (a comparison also with null) is told apart from one that may
+// relate two objects: only the latter observes where objects lie.
 //
 // vrc-fold-immutable-host-memory folds loads with it; vrc-place-host-objects
 // places objects in typed heaps with it
@@ -163,7 +166,14 @@ enum class HostAddressUseReason {
   VariadicArgument,
   /// A comparison of the address as an integer.
   PointerCompare,
-  /// `udonhl.ptrtoint`.
+  /// A comparison of two addresses that can only be inside one and the same
+  /// object, either of which may also be null (the integer 0).
+  SameObjectCompare,
+  /// The difference of two addresses that can only be inside one and the
+  /// same object.
+  SameObjectDifference,
+  /// `udonhl.ptrtoint`, unless its result is only compared or subtracted
+  /// within one object (`SameObjectCompare`, `SameObjectDifference`).
   PointerToInteger,
   /// `udonhl.inttoptr` of an address.
   IntegerToPointer,
@@ -261,6 +271,13 @@ private:
   void recordUses();
   void recordUse(mlir::func::FuncOp function, mlir::OpOperand &operand,
                  const HostPointsToSet &info);
+  /// Whether every operand of `operation` can only be an address inside one
+  /// and the same object, or, where `allowNull` is set, null.
+  bool withinOneObject(mlir::Operation *operation, bool allowNull) const;
+  /// Whether `operation` is a comparison or a subtraction of addresses
+  /// within one object.
+  bool isSameObjectCompare(mlir::Operation *operation) const;
+  bool isSameObjectDifference(mlir::Operation *operation) const;
 
   mlir::ModuleOp module;
   std::vector<std::unique_ptr<HostMemoryObject>> storage;

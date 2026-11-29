@@ -182,7 +182,7 @@ func.func private @sink(!udonhl.ptr<0>)
 // CHECK-LABEL: host-points-to function @uses
 // CHECK: host-points-to objects
 // CHECK-NEXT: @bytes bytes=16 stores=[(0 + 1*i, 1), (4, 8)] accesses=[(load i8, 0 + 1*i, 1), (store i8, 0 + 1*i, 1), (memcpy-from, 0, ?), (memset, 4, 8)] uses=[]
-// CHECK-NEXT: @compared bytes=8 stores=[(0 + 1*i, 1)] accesses=[(memcpy-to, 0, ?), (load i32, 4, 4)] uses=[pointer_to_integer, pointer_compare]
+// CHECK-NEXT: @compared bytes=8 stores=[(0 + 1*i, 1)] accesses=[(memcpy-to, 0, ?), (load i32, 4, 4)] uses=[same_object_compare]
 // CHECK-NEXT: @copied bytes=8 stores=[] accesses=[] uses=[]
 // CHECK-NEXT: @masked bytes=8 stores=[] accesses=[] uses=[pointer_to_integer, masking]
 // CHECK-NEXT: @escaped bytes=4 exposed clobbered stores=[] accesses=[] uses=[escape_to_extern]
@@ -216,4 +216,73 @@ func.func @uses(%index: i32, %size: i32) -> i1 {
   %escaped = udonhl.address_of @escaped : !udonhl.ptr<0>
   call @sink(%escaped) : (!udonhl.ptr<0>) -> ()
   return %null : i1
+}
+
+// -----
+
+// Comparisons and differences of addresses. A comparison of two addresses
+// that can only be inside one and the same object, either of which may also
+// be null, is a same_object_compare, and the difference of two addresses
+// that can only be inside one and the same object a same_object_difference;
+// the ptrtoint that feeds only such uses is not a use of its own. A
+// comparison or difference of addresses of two objects, or with an address
+// the analysis lost, is a pointer_compare or an integer_use after a
+// pointer_to_integer, as is a ptrtoint with any other use.
+"udonhl.global"() <{sym_name = "walked", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "nulled", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "left", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "right", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "outside", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+
+// CHECK-LABEL: host-points-to function @compares
+// CHECK: host-points-to objects
+// CHECK-NEXT: @walked bytes=8 stores=[] accesses=[] uses=[same_object_compare, same_object_compare, same_object_difference, same_object_difference]
+// CHECK-NEXT: @nulled bytes=8 stores=[] accesses=[] uses=[same_object_compare]
+// CHECK-NEXT: @left bytes=8 stores=[] accesses=[] uses=[pointer_to_integer, pointer_compare, pointer_to_integer, integer_use]
+// CHECK-NEXT: @right bytes=8 stores=[] accesses=[] uses=[pointer_to_integer, pointer_compare, pointer_to_integer, integer_use]
+// CHECK-NEXT: @outside bytes=8 stores=[] accesses=[] uses=[pointer_to_integer, pointer_to_integer, pointer_compare, pointer_compare]
+func.func @compares(%index: i32, %choose: i1, %other: !udonhl.ptr<0>) -> i32 {
+  %zero = arith.constant 0 : i32
+  %eight = arith.constant 8 : i32
+  // Within one object: an address against the end, and the distance.
+  %walked = udonhl.address_of @walked : !udonhl.ptr<0>
+  %cursor = "udonhl.ptr_add"(%walked, %index) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %end = "udonhl.ptr_add"(%walked, %eight) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %cursor_bits = "udonhl.ptrtoint"(%cursor) : (!udonhl.ptr<0>) -> i32
+  %end_bits = "udonhl.ptrtoint"(%end) : (!udonhl.ptr<0>) -> i32
+  %before = arith.cmpi ult, %cursor_bits, %end_bits : i32
+  %walked_bits = "udonhl.ptrtoint"(%walked) : (!udonhl.ptr<0>) -> i32
+  %distance = arith.subi %cursor_bits, %walked_bits : i32
+  // With null: an address that may be null against null.
+  %nulled = udonhl.address_of @nulled : !udonhl.ptr<0>
+  %null = "udonhl.inttoptr"(%zero) : (i32) -> !udonhl.ptr<0>
+  %maybe = arith.select %choose, %nulled, %null : !udonhl.ptr<0>
+  %maybe_bits = "udonhl.ptrtoint"(%maybe) : (!udonhl.ptr<0>) -> i32
+  %null_bits = "udonhl.ptrtoint"(%null) : (!udonhl.ptr<0>) -> i32
+  %is_null = arith.cmpi eq, %maybe_bits, %null_bits : i32
+  // Two objects.
+  %left = udonhl.address_of @left : !udonhl.ptr<0>
+  %right = udonhl.address_of @right : !udonhl.ptr<0>
+  %left_bits = "udonhl.ptrtoint"(%left) : (!udonhl.ptr<0>) -> i32
+  %right_bits = "udonhl.ptrtoint"(%right) : (!udonhl.ptr<0>) -> i32
+  %same = arith.cmpi eq, %left_bits, %right_bits : i32
+  %left_again = "udonhl.ptrtoint"(%left) : (!udonhl.ptr<0>) -> i32
+  %right_again = "udonhl.ptrtoint"(%right) : (!udonhl.ptr<0>) -> i32
+  %apart = arith.subi %left_again, %right_again : i32
+  // An address the analysis lost.
+  %outside = udonhl.address_of @outside : !udonhl.ptr<0>
+  %either = arith.select %choose, %outside, %other : !udonhl.ptr<0>
+  %either_bits = "udonhl.ptrtoint"(%either) : (!udonhl.ptr<0>) -> i32
+  %outside_bits = "udonhl.ptrtoint"(%outside) : (!udonhl.ptr<0>) -> i32
+  %outside_same = arith.cmpi eq, %either_bits, %outside_bits : i32
+  %a = arith.extui %before : i1 to i32
+  %b = arith.extui %is_null : i1 to i32
+  %c = arith.extui %same : i1 to i32
+  %d = arith.extui %outside_same : i1 to i32
+  %s0 = arith.addi %a, %b : i32
+  %s1 = arith.addi %s0, %c : i32
+  %s2 = arith.addi %s1, %d : i32
+  %s3 = arith.addi %s2, %distance : i32
+  %s4 = arith.addi %s3, %apart : i32
+  return %s4 : i32
 }

@@ -936,7 +936,8 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     typed access, and every access that may reach it goes through an
     address that may only reach placed objects. Anything else (an escape to
     an extern or to Udon, a raw-heap contract, a va stack word, a pointer
-    comparison, `ptrtoint`, `inttoptr`, masking, an exposed or clobbered
+    comparison or difference that may relate two objects or raw memory,
+    any other use of `ptrtoint`, `inttoptr`, masking, an exposed or clobbered
     object, accesses of different types over the same bytes, an address
     shared with raw memory, a memory operation whose end may be a placed or
     a raw object) keeps it in the raw heap, and the reason is recorded as
@@ -947,7 +948,9 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     `udonhl.memmove` or `udonhl.memset` of any size, moves to the Byte heap:
     a placed object has no raw-heap address, and an address of it is its
     Byte heap address, the object's base plus the byte offset. Element 0 is
-    reserved, so no object is at the null address. Accesses
+    reserved, so no object is at the null address, and a comparison of two
+    addresses inside one placed object, or with null, and their difference
+    keep their C result with Byte heap addresses. Accesses
     become `udonhl.byte_heap_load`, `udonhl.byte_heap_store`,
     `udonhl.byte_heap_fill` and `udonhl.byte_heap_copy` (with `raw_source`
     or `raw_destination` for an end that reaches only raw memory),

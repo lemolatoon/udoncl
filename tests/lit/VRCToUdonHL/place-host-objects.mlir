@@ -107,11 +107,12 @@ module {
     %escaped = udonhl.address_of @escaped : !udonhl.ptr<0>
     %escaped_byte = "udonhl.load"(%escaped) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
     call @sink(%escaped) : (!udonhl.ptr<0>) -> ()
-    // Compared with null.
+    // Compared with an address from outside.
     %compared = udonhl.address_of @compared : !udonhl.ptr<0>
     %compared_byte = "udonhl.load"(%compared) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
     %compared_bits = "udonhl.ptrtoint"(%compared) : (!udonhl.ptr<0>) -> i32
-    %null = arith.cmpi eq, %compared_bits, %zero : i32
+    %other_bits = "udonhl.ptrtoint"(%other) : (!udonhl.ptr<0>) -> i32
+    %null = arith.cmpi eq, %compared_bits, %other_bits : i32
     // Its address observed as an integer.
     %counted = udonhl.address_of @counted : !udonhl.ptr<0>
     %counted_byte = "udonhl.load"(%counted) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
@@ -250,5 +251,119 @@ module {
     %dynamic_or_words = arith.select %choose, %either_dynamic, %words : !udonhl.ptr<0>
     "udonhl.memcpy"(%dynamic_or_words, %source, %size) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
     return %word : i32
+  }
+}
+
+// -----
+
+// Comparisons and differences of addresses of one placed object. The Byte
+// heap keeps the order and the distance of the bytes of an object, and no
+// object is at index 0, so a comparison of two addresses inside one and the
+// same object, or with null, and the difference of two addresses inside one
+// and the same object give the C result with Byte heap addresses: the
+// object is placed, and the ptrtoint, the comparison and the subtraction
+// stay as they are. A comparison or difference of addresses of two objects,
+// or with an address that may be raw memory, keeps the objects raw.
+
+// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 25 : i64, initial_value = array<i8>, objects = [{base = 1 : i64, bytes = 16 : i64, kind = "global", name = "walked"}, {base = 17 : i64, bytes = 8 : i64, kind = "global", name = "nulled"}]}}
+// CHECK-DAG: sym_name = "left"{{.*}}vrc.raw_heap_reason = "pointer_compare"
+// CHECK-DAG: sym_name = "right"{{.*}}vrc.raw_heap_reason = "pointer_compare"
+// CHECK-DAG: sym_name = "apart"{{.*}}vrc.raw_heap_reason = "pointer_to_integer"
+// CHECK-DAG: sym_name = "away"{{.*}}vrc.raw_heap_reason = "pointer_to_integer"
+// CHECK-DAG: sym_name = "outside"{{.*}}vrc.raw_heap_reason = "pointer_compare"
+// CHECK-LABEL: func.func @walk
+// CHECK: %[[WALKED:.+]] = "udonhl.inttoptr"(%c1_i32{{.*}}) : (i32) -> !udonhl.ptr<0>
+// CHECK: %[[END:.+]] = "udonhl.ptr_add"(%[[WALKED]], %{{.+}})
+// CHECK: ^bb1(%[[CURSOR:.+]]: !udonhl.ptr<0>):
+// CHECK: udonhl.byte_heap_store %{{.+}}, %[[CURSOR]] : i8, !udonhl.ptr<0>
+// CHECK: %[[NEXT:.+]] = "udonhl.ptr_add"(%[[CURSOR]], %{{.+}})
+// CHECK: %[[NEXT_BITS:.+]] = "udonhl.ptrtoint"(%[[NEXT]])
+// CHECK: %[[END_BITS:.+]] = "udonhl.ptrtoint"(%[[END]])
+// CHECK: arith.cmpi ult, %[[NEXT_BITS]], %[[END_BITS]] : i32
+// CHECK: %[[STOP_BITS:.+]] = "udonhl.ptrtoint"(%[[NEXT]])
+// CHECK: %[[BASE_BITS:.+]] = "udonhl.ptrtoint"(%[[WALKED]])
+// CHECK: arith.subi %[[STOP_BITS]], %[[BASE_BITS]] : i32
+// CHECK-LABEL: func.func @find
+// CHECK: %[[NULLED_BASE:.+]] = arith.constant 17 : i32
+// CHECK: %[[NULLED:.+]] = "udonhl.inttoptr"(%[[NULLED_BASE]])
+// CHECK: %[[ELEMENT:.+]] = "udonhl.ptr_add"(%[[NULLED]], %arg0)
+// CHECK: udonhl.byte_heap_load %[[ELEMENT]] : !udonhl.ptr<0> -> i8
+// CHECK: %[[MAYBE:.+]] = arith.select %{{.+}}, %[[ELEMENT]], %{{.+}} : !udonhl.ptr<0>
+// CHECK: %[[MAYBE_BITS:.+]] = "udonhl.ptrtoint"(%[[MAYBE]])
+// CHECK: arith.cmpi ne, %[[MAYBE_BITS]], %{{.+}} : i32
+// CHECK-LABEL: func.func @mixed
+module {
+  "udonhl.global"() <{sym_name = "walked", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "nulled", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "left", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "right", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "apart", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "away", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "outside", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+
+  // Writes the bytes from the start while the cursor is below the end, and
+  // returns how far it went.
+  func.func @walk(%count: i32, %value: i8) -> i32 attributes {vrc.export_id = 1 : i32} {
+    %one = arith.constant 1 : i32
+    %walked = udonhl.address_of @walked : !udonhl.ptr<0>
+    %end = "udonhl.ptr_add"(%walked, %count) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    cf.br ^bb1(%walked : !udonhl.ptr<0>)
+  ^bb1(%cursor: !udonhl.ptr<0>):
+    "udonhl.store"(%value, %cursor) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+    %next = "udonhl.ptr_add"(%cursor, %one) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    %next_bits = "udonhl.ptrtoint"(%next) : (!udonhl.ptr<0>) -> i32
+    %end_bits = "udonhl.ptrtoint"(%end) : (!udonhl.ptr<0>) -> i32
+    %below = arith.cmpi ult, %next_bits, %end_bits : i32
+    cf.cond_br %below, ^bb1(%next : !udonhl.ptr<0>), ^bb2
+  ^bb2:
+    %stop_bits = "udonhl.ptrtoint"(%next) : (!udonhl.ptr<0>) -> i32
+    %base_bits = "udonhl.ptrtoint"(%walked) : (!udonhl.ptr<0>) -> i32
+    %length = arith.subi %stop_bits, %base_bits : i32
+    return %length : i32
+  }
+
+  // An address that may be null, tested against null.
+  func.func @find(%index: i32, %value: i8) -> i1 attributes {vrc.export_id = 2 : i32} {
+    %zero = arith.constant 0 : i32
+    %nulled = udonhl.address_of @nulled : !udonhl.ptr<0>
+    %element = "udonhl.ptr_add"(%nulled, %index) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    %byte = "udonhl.load"(%element) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
+    %hit = arith.cmpi eq, %byte, %value : i8
+    %null = "udonhl.inttoptr"(%zero) : (i32) -> !udonhl.ptr<0>
+    %maybe = arith.select %hit, %element, %null : !udonhl.ptr<0>
+    %maybe_bits = "udonhl.ptrtoint"(%maybe) : (!udonhl.ptr<0>) -> i32
+    %null_bits = "udonhl.ptrtoint"(%null) : (!udonhl.ptr<0>) -> i32
+    %found = arith.cmpi ne, %maybe_bits, %null_bits : i32
+    return %found : i1
+  }
+
+  // Two objects compared and subtracted, and an object compared with an
+  // address from outside.
+  func.func @mixed(%other: !udonhl.ptr<0>, %choose: i1, %value: i8) -> i32 attributes {vrc.export_id = 3 : i32} {
+    %left = udonhl.address_of @left : !udonhl.ptr<0>
+    %right = udonhl.address_of @right : !udonhl.ptr<0>
+    "udonhl.store"(%value, %left) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+    "udonhl.store"(%value, %right) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+    %left_bits = "udonhl.ptrtoint"(%left) : (!udonhl.ptr<0>) -> i32
+    %right_bits = "udonhl.ptrtoint"(%right) : (!udonhl.ptr<0>) -> i32
+    %same = arith.cmpi eq, %left_bits, %right_bits : i32
+    %apart = udonhl.address_of @apart : !udonhl.ptr<0>
+    %away = udonhl.address_of @away : !udonhl.ptr<0>
+    "udonhl.store"(%value, %apart) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+    "udonhl.store"(%value, %away) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+    %apart_bits = "udonhl.ptrtoint"(%apart) : (!udonhl.ptr<0>) -> i32
+    %away_bits = "udonhl.ptrtoint"(%away) : (!udonhl.ptr<0>) -> i32
+    %distance = arith.subi %apart_bits, %away_bits : i32
+    %outside = udonhl.address_of @outside : !udonhl.ptr<0>
+    "udonhl.store"(%value, %outside) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+    %either = arith.select %choose, %outside, %other : !udonhl.ptr<0>
+    %either_bits = "udonhl.ptrtoint"(%either) : (!udonhl.ptr<0>) -> i32
+    %outside_bits = "udonhl.ptrtoint"(%outside) : (!udonhl.ptr<0>) -> i32
+    %outside_below = arith.cmpi ult, %either_bits, %outside_bits : i32
+    %a = arith.extui %same : i1 to i32
+    %b = arith.extui %outside_below : i1 to i32
+    %sum = arith.addi %a, %b : i32
+    %result = arith.addi %sum, %distance : i32
+    return %result : i32
   }
 }

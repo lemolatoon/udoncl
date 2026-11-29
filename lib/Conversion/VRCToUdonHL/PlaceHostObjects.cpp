@@ -11,10 +11,15 @@
 // addresses. An object moves only when every use of every address of it is
 // traced and is a typed access, and every access that may reach it goes
 // through an address that can only reach placed objects. Its address is then
-// never observed as a number (comparisons and ptrtoint keep an object raw),
-// so it needs no raw-heap address at all: an address of a placed object is
-// its address in its typed heap, and every access is resolved to that heap
-// at compile time, with no run-time translation.
+// never observed as a number beyond its own bytes, so it needs no raw-heap
+// address at all: an address of a placed object is its address in its typed
+// heap, and every access is resolved to that heap at compile time, with no
+// run-time translation. A comparison or difference of two addresses inside
+// the one object, and a comparison with null, is the only way a number is
+// observed: Byte heap addresses keep the order and distance of the bytes of
+// an object, and element 0 is reserved, so these give the C result. A
+// comparison or difference that may relate two objects, a ptrtoint with any
+// other use, and every other integer use keep an object raw.
 //
 // The layout is derived from the access types: for an eligible object every
 // offset class is accessed with one type and width, which is its partial
@@ -271,9 +276,10 @@ struct PlaceHostObjectsPass
       }
     } while (changed);
 
-    // Element 0 is reserved: no object is at the null address. Initialized
-    // objects come next: the initial image, which starts with the reserved
-    // zero byte, is one prefix.
+    // Element 0 is reserved: no object is at the null address, so a placed
+    // object's address compares with null as in C. Initialized objects come
+    // next: the initial image, which starts with the reserved zero byte, is
+    // one prefix.
     SmallVector<Candidate *> placed;
     for (Candidate &candidate : candidates)
       if (candidate.reason.empty() && !candidate.image.empty())
