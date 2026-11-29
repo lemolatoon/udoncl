@@ -6,7 +6,8 @@ test compiles a byte table, a byte buffer and a local byte buffer that are
 indexed at run time, and a byte buffer whose address the program observes as
 an integer, evaluates the exports with the interpreter of udon_uasm.py, and
 compares the results with the C semantics. The first three are in the Byte
-heap of storage-report.json, with the table's bytes in the initial image;
+heap of storage-report.json, whose element 0 is reserved (no object is at
+the null address), with the table's bytes in the initial image after it;
 the last stays in the raw heap with its reason, and the address it returns
 is its raw-heap address.
 """
@@ -127,8 +128,9 @@ def main():
     program = Program(assembly, manifest['program'].get('raw_heap_slot'),
                       raw_heap)
 
-    # The placement: the table and the buffers in the Byte heap, the table
-    # first because only it has an initial image.
+    # The placement: the table and the buffers in the Byte heap after the
+    # reserved element 0, the table first because only it has an initial
+    # image.
     heaps = report['typed_heaps']
     assert [heap['heap'] for heap in heaps] == ['Byte'], heaps
     byte_heap = heaps[0]
@@ -140,17 +142,20 @@ def main():
         assert placed[name]['bytes'] == size, placed[name]
         assert [part['heap'] for part in parts] == ['Byte'], parts
         assert parts[0]['length'] == size, parts
-    assert placed['digits']['parts'][0]['base'] == 0, placed
-    assert byte_heap['initialized_length'] == 16, byte_heap
-    assert byte_heap['length'] == 16 + 32 + 8, byte_heap
+        assert parts[0]['base'] >= 1, parts
+    assert placed['digits']['parts'][0]['base'] == 1, placed
+    assert byte_heap['initialized_length'] == 1 + 16, byte_heap
+    assert byte_heap['length'] == 1 + 16 + 32 + 8, byte_heap
     raw = {entry['name']: entry for entry in report['raw_objects']}
     assert 'digits' not in raw and 'buffer' not in raw, raw
     assert raw['kept']['typed_heap_reason'] == 'pointer_to_integer', raw
-    # The initial image is staged in the raw heap.
+    # The initial image, the reserved zero byte and then the table, is
+    # staged in the raw heap.
     image = raw['__vrc_byte_heap_image']
-    assert image['bytes'] == 16, image
+    assert image['bytes'] == 1 + 16, image
     assert byte_heap['image_base'] == image['base'], (byte_heap, image)
-    assert list(raw_heap[image['base']:image['base'] + 16]) == DIGITS, raw_heap
+    assert list(raw_heap[image['base']:image['base'] + 17]) == [0] + DIGITS, \
+        raw_heap
     lines = [line.strip() for line in assembly.splitlines()]
     assert 'EXTERN, "SystemByteArray.__Get__SystemInt32__SystemByte"' \
         in lines, assembly

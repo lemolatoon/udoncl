@@ -67,6 +67,11 @@ constexpr HostAddressUseReason useReasonPriority[] = {
     HostAddressUseReason::Unmodeled,
 };
 
+/// The Byte heap elements before the first object. Element 0 is never an
+/// object address, so a null pointer is never the address of a placed
+/// object, as in the raw heap, which reserves its first word.
+constexpr uint64_t reservedBytes = 1;
+
 /// One object of the module, with what the placement decided.
 struct Candidate {
   HostMemoryObject *object = nullptr;
@@ -266,12 +271,14 @@ struct PlaceHostObjectsPass
       }
     } while (changed);
 
-    // Initialized objects first: the initial image is one prefix.
+    // Element 0 is reserved: no object is at the null address. Initialized
+    // objects come next: the initial image, which starts with the reserved
+    // zero byte, is one prefix.
     SmallVector<Candidate *> placed;
     for (Candidate &candidate : candidates)
       if (candidate.reason.empty() && !candidate.image.empty())
         placed.push_back(&candidate);
-    uint64_t imageBytes = 0;
+    uint64_t imageBytes = reservedBytes;
     for (Candidate *candidate : placed) {
       candidate->base = imageBytes;
       imageBytes += candidate->bytes;
@@ -415,7 +422,10 @@ struct PlaceHostObjectsPass
       if (candidate->object->global)
         candidate->object->global.erase();
 
+    // A heap without initialized objects has no image at all.
     SmallVector<int8_t> image;
+    if (imageBytes > reservedBytes)
+      image.assign(reservedBytes, 0);
     image.reserve(imageBytes);
     SmallVector<Attribute> objects;
     for (Candidate *candidate : placed) {

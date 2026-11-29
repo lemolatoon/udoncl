@@ -1,23 +1,24 @@
 // RUN: %vrc-opt --split-input-file --vrc-place-host-objects %s | %FileCheck %s
 
 // An object whose every access is an i8 load or store through an address the
-// points-to analysis traces moves to the Byte heap. Initialized globals come
-// first, so the initial image of the Byte heap is one prefix; the address of
-// a placed object is its Byte heap index, and its accesses are Byte heap
-// accesses.
+// points-to analysis traces moves to the Byte heap. Index 0 of the Byte heap
+// is reserved, so no object is at the null address; initialized globals come
+// next, so the initial image of the Byte heap is one prefix that starts with
+// the reserved zero byte. The address of a placed object is its Byte heap
+// index, and its accesses are Byte heap accesses.
 
-// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 13 : i64, initial_value = array<i8: 7, 8, 9, 10, 0, 1>, objects = [{base = 0 : i64, bytes = 4 : i64, kind = "global", name = "table"}, {base = 4 : i64, bytes = 2 : i64, kind = "global", name = "pair"}, {base = 6 : i64, bytes = 7 : i64, kind = "global", name = "buffer"}]}}
+// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 14 : i64, initial_value = array<i8: 0, 7, 8, 9, 10, 0, 1>, objects = [{base = 1 : i64, bytes = 4 : i64, kind = "global", name = "table"}, {base = 5 : i64, bytes = 2 : i64, kind = "global", name = "pair"}, {base = 7 : i64, bytes = 7 : i64, kind = "global", name = "buffer"}]}}
 // CHECK-NOT: udonhl.global
 // CHECK-LABEL: func.func @copy
-// CHECK: %[[TABLE_BASE:.+]] = arith.constant 0 : i32
+// CHECK: %[[TABLE_BASE:.+]] = arith.constant 1 : i32
 // CHECK: %[[TABLE:.+]] = "udonhl.inttoptr"(%[[TABLE_BASE]]) : (i32) -> !udonhl.ptr<0>
 // CHECK: %[[SOURCE:.+]] = "udonhl.ptr_add"(%[[TABLE]], %arg0)
 // CHECK: %[[BYTE:.+]] = udonhl.byte_heap_load %[[SOURCE]] : !udonhl.ptr<0> -> i8
-// CHECK: %[[BUFFER_BASE:.+]] = arith.constant 6 : i32
+// CHECK: %[[BUFFER_BASE:.+]] = arith.constant 7 : i32
 // CHECK: %[[BUFFER:.+]] = "udonhl.inttoptr"(%[[BUFFER_BASE]]) : (i32) -> !udonhl.ptr<0>
 // CHECK: %[[TARGET:.+]] = "udonhl.ptr_add"(%[[BUFFER]], %arg1)
 // CHECK: udonhl.byte_heap_store %[[BYTE]], %[[TARGET]] : i8, !udonhl.ptr<0>
-// CHECK: %[[PAIR_BASE:.+]] = arith.constant 4 : i32
+// CHECK: %[[PAIR_BASE:.+]] = arith.constant 5 : i32
 // CHECK: %[[PAIR:.+]] = "udonhl.inttoptr"(%[[PAIR_BASE]]) : (i32) -> !udonhl.ptr<0>
 // CHECK: %[[CHOSEN:.+]] = arith.select %{{.+}}, %[[PAIR]], %[[BUFFER]] : !udonhl.ptr<0>
 // CHECK: udonhl.byte_heap_load %[[CHOSEN]] : !udonhl.ptr<0> -> i8
@@ -49,11 +50,11 @@ module {
 // A local byte buffer: the alloca and its lifetime markers go, and the
 // buffer is a static range of the Byte heap with no initial image.
 
-// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 16 : i64, initial_value = array<i8>, objects = [{base = 0 : i64, bytes = 16 : i64, kind = "alloca", name = "local:alloca0"}]}}
+// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 17 : i64, initial_value = array<i8>, objects = [{base = 1 : i64, bytes = 16 : i64, kind = "alloca", name = "local:alloca0"}]}}
 // CHECK-LABEL: func.func @local
 // CHECK-NOT: udonhl.alloca
 // CHECK-NOT: udonhl.lifetime
-// CHECK: %[[BASE:.+]] = arith.constant 0 : i32
+// CHECK: %[[BASE:.+]] = arith.constant 1 : i32
 // CHECK: %[[LOCAL:.+]] = "udonhl.inttoptr"(%[[BASE]]) : (i32) -> !udonhl.ptr<0>
 // CHECK: %[[ELEMENT:.+]] = "udonhl.ptr_add"(%[[LOCAL]], %arg0)
 // CHECK: udonhl.byte_heap_store %arg1, %[[ELEMENT]] : i8, !udonhl.ptr<0>
@@ -153,9 +154,9 @@ module {
 // A relocation of another global's initializer that names a placed object
 // becomes the Byte heap address: plain little-endian bytes of the image.
 
-// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 4 : i64, initial_value = array<i8: 104, 105, 0, 0>, objects = [{base = 0 : i64, bytes = 4 : i64, kind = "global", name = "text"}]}}
+// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 5 : i64, initial_value = array<i8: 0, 104, 105, 0, 0>, objects = [{base = 1 : i64, bytes = 4 : i64, kind = "global", name = "text"}]}}
 // CHECK-NOT: relocations
-// CHECK: initial_value = array<i8: 9, 0, 0, 0, 1, 0, 0, 0>{{.*}}sym_name = "names"{{.*}}vrc.raw_heap_reason = "non_byte_access"
+// CHECK: initial_value = array<i8: 9, 0, 0, 0, 2, 0, 0, 0>{{.*}}sym_name = "names"{{.*}}vrc.raw_heap_reason = "non_byte_access"
 // CHECK-NOT: relocations
 // CHECK-LABEL: func.func @second
 // CHECK: udonhl.byte_heap_load
@@ -186,19 +187,19 @@ module {
 // variable_size_memory_operation otherwise. Once both of those are raw, the
 // dynamic copy into either of them is a raw end of a Byte heap copy.
 
-// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 24 : i64, initial_value = array<i8: 1, 2, 3, 4, 5, 6, 7, 8>, objects = [{base = 0 : i64, bytes = 8 : i64, kind = "global", name = "source"}, {base = 8 : i64, bytes = 8 : i64, kind = "global", name = "target"}, {base = 16 : i64, bytes = 8 : i64, kind = "global", name = "cleared"}]}}
+// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 25 : i64, initial_value = array<i8: 0, 1, 2, 3, 4, 5, 6, 7, 8>, objects = [{base = 1 : i64, bytes = 8 : i64, kind = "global", name = "source"}, {base = 9 : i64, bytes = 8 : i64, kind = "global", name = "target"}, {base = 17 : i64, bytes = 8 : i64, kind = "global", name = "cleared"}]}}
 // CHECK-DAG: sym_name = "words"{{.*}}vrc.raw_heap_reason = "non_byte_access"
 // CHECK-DAG: sym_name = "either"{{.*}}vrc.raw_heap_reason = "bulk_memory_operation"
 // CHECK-DAG: sym_name = "either_dynamic"{{.*}}vrc.raw_heap_reason = "variable_size_memory_operation"
 // CHECK-LABEL: func.func @bulk
-// CHECK: %[[SOURCE_BASE:.+]] = arith.constant 0 : i32
+// CHECK: %[[SOURCE_BASE:.+]] = arith.constant 1 : i32
 // CHECK: %[[SOURCE:.+]] = "udonhl.inttoptr"(%[[SOURCE_BASE]])
-// CHECK: %[[TARGET_BASE:.+]] = arith.constant 8 : i32
+// CHECK: %[[TARGET_BASE:.+]] = arith.constant 9 : i32
 // CHECK: %[[TARGET:.+]] = "udonhl.inttoptr"(%[[TARGET_BASE]])
 // CHECK: udonhl.byte_heap_copy %[[TARGET]], %[[SOURCE]], %arg0 : !udonhl.ptr<0>, !udonhl.ptr<0>
 // CHECK: %[[SHIFTED:.+]] = "udonhl.ptr_add"(%[[TARGET]],
 // CHECK: udonhl.byte_heap_copy %[[SHIFTED]], %[[TARGET]], %{{.+}} : !udonhl.ptr<0>, !udonhl.ptr<0>
-// CHECK: %[[CLEARED_BASE:.+]] = arith.constant 16 : i32
+// CHECK: %[[CLEARED_BASE:.+]] = arith.constant 17 : i32
 // CHECK: %[[CLEARED:.+]] = "udonhl.inttoptr"(%[[CLEARED_BASE]])
 // CHECK: udonhl.byte_heap_fill %[[CLEARED]], %{{.+}}, %{{.+}} : !udonhl.ptr<0>
 // CHECK: %[[INSIDE:.+]] = "udonhl.ptr_add"(%[[CLEARED]], %arg0)

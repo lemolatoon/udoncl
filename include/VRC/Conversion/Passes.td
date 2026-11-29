@@ -946,7 +946,8 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     access is an i8 load or store, or an end of a `udonhl.memcpy`,
     `udonhl.memmove` or `udonhl.memset` of any size, moves to the Byte heap:
     a placed object has no raw-heap address, and an address of it is its
-    Byte heap address, the object's base plus the byte offset. Accesses
+    Byte heap address, the object's base plus the byte offset. Element 0 is
+    reserved, so no object is at the null address. Accesses
     become `udonhl.byte_heap_load`, `udonhl.byte_heap_store`,
     `udonhl.byte_heap_fill` and `udonhl.byte_heap_copy` (with `raw_source`
     or `raw_destination` for an end that reaches only raw memory),
@@ -954,8 +955,9 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     bytes. The other typed heaps are not placed yet.
 
     The module attribute `vrc.byte_heap` describes the heap: `bytes` its
-    length, `initial_value` the image of its first bytes (the initialized
-    globals, laid out first) and `objects` every placed object with its
+    length, `initial_value` the image of its first bytes (the reserved
+    zero byte, then the initialized globals, laid out first; empty without
+    initialized globals) and `objects` every placed object with its
     `name`, `kind`, `base` and `bytes`. Every alloca is named
     `vrc.object_name = "<function>:alloca<n>"` by its position in its
     function before placement.
