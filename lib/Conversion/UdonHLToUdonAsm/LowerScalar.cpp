@@ -4363,13 +4363,22 @@ private:
           std::string byteSize = valueSlots.lookup(memset.getByteSize());
           if (destination.empty() || byteValue.empty() || byteSize.empty())
             return memset.emitError("memset operand has no Udon heap slot");
-          bool isZero = false;
-          if (auto constant =
-                  memset.getByteValue().getDefiningOp<arith::ConstantOp>())
-            if (auto integer = dyn_cast<IntegerAttr>(constant.getValue()))
-              isZero = integer.getValue().isZero();
-          emitRawMemset(memset.getLoc(), destination, byteValue, byteSize,
-                        isZero);
+          llvm::APInt value;
+          bool isZero =
+              matchPattern(memset.getByteValue(), m_ConstantInt(&value)) &&
+              value.isZero();
+          std::optional<uint64_t> constantCount;
+          if (llvm::APInt size;
+              matchPattern(memset.getByteSize(), m_ConstantInt(&size)) &&
+              !size.isNegative())
+            constantCount = size.getZExtValue();
+          std::optional<uint64_t> staticDestination;
+          if (auto found = staticRawAddresses.find(memset.getDestination());
+              found != staticRawAddresses.end())
+            staticDestination = found->second;
+          emitMemset(memset.getLoc(), /*byteHeap=*/false, destination,
+                     byteValue, byteSize, isZero, constantCount,
+                     staticDestination);
           continue;
         }
         if (isa<host::AsyncResumePointOp>(operation))
@@ -6865,48 +6874,239 @@ private:
                          "SystemInt32__SystemString");
   }
 
-  void emitRawMemset(Location location, StringRef destination,
-                     StringRef byteValue, StringRef byteCount, bool isZero) {
-    (void)isZero;
-    constexpr StringLiteral counter = "__vrc_raw_memset_scratch_counter";
-    constexpr StringLiteral zero = "__vrc_raw_memset_scratch_zero";
-    constexpr StringLiteral one = "__vrc_raw_memset_scratch_one";
-    constexpr StringLiteral condition = "__vrc_raw_memset_scratch_condition";
-    constexpr StringLiteral index = "__vrc_raw_memset_scratch_index";
-    constexpr StringLiteral next = "__vrc_raw_memset_scratch_next";
-    addSlot(counter, "SystemInt32", "0", false);
-    addSlot(zero, "SystemInt32", "0", false);
-    addSlot(one, "SystemInt32", "1", false);
-    addSlot(condition, "SystemBoolean", "null", false);
-    addSlot(index, "SystemInt32", "0", false);
-    addSlot(next, "SystemInt32", "0", false);
-    emitCopy(location, zero, counter);
-    uint64_t loopAddress = address;
-    emitPush(location, counter);
-    emitPush(location, byteCount);
+  /// A jump to a target patched later, taken when `condition` is false.
+  Operation *emitJumpIfFalse(Location location, StringRef condition) {
     emitPush(location, condition);
-    emitExtern(location, "SystemInt32.__op_LessThan__SystemInt32_SystemInt32__"
-                         "SystemBoolean");
-    emitPush(location, condition);
-    Operation *done =
+    Operation *jump =
         create(location, vm::JumpIfFalseOp::getOperationName(),
                {builder.getNamedAttr("target", builder.getI64IntegerAttr(0))});
     address += 8;
-    emitPush(location, destination);
-    emitPush(location, counter);
-    emitPush(location, index);
-    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
-                         "SystemInt32");
-    emitPackedByteStore(location, index, byteValue);
-    emitPush(location, counter);
-    emitPush(location, one);
-    emitPush(location, next);
-    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
-                         "SystemInt32");
-    emitCopy(location, next, counter);
-    emitJump(location, static_cast<int64_t>(loopAddress));
-    done->setAttr("target",
+    return jump;
+  }
+
+  /// Points `jump` at the next instruction.
+  void patchJump(Operation *jump) {
+    jump->setAttr("target",
                   builder.getI64IntegerAttr(static_cast<int64_t>(address)));
+  }
+
+  /// System.Array.Clear of `length` elements from `index`: words of the raw
+  /// heap, bytes of the Byte heap.
+  void emitArrayClear(Location location, StringRef array, StringRef index,
+                      StringRef length) {
+    emitPush(location, array);
+    emitPush(location, index);
+    emitPush(location, length);
+    emitExtern(location,
+               "SystemArray.__Clear__SystemArray_SystemInt32_SystemInt32__"
+               "SystemVoid");
+  }
+
+  /// memset of `byteCount` bytes from the byte address `destination` of the
+  /// raw heap, or from the element `destination` of the Byte heap.
+  /// `constantCount` and `staticDestination` are what is known at compile
+  /// time.
+  ///
+  /// A zero fill of the Byte heap is one Array.Clear. Array.Clear of the raw
+  /// heap clears whole words, so a zero fill there is one Array.Clear of
+  /// literal words when the address and the size are known word multiples,
+  /// and otherwise Array.Clear of the words when a run-time test finds both
+  /// word aligned. Every other fill stores its first byte and doubles the
+  /// filled prefix with Buffer.BlockCopy (emitDoublingFill).
+  void emitMemset(Location location, bool byteHeap, StringRef destination,
+                  StringRef byteValue, StringRef byteCount, bool isZero,
+                  std::optional<uint64_t> constantCount,
+                  std::optional<uint64_t> staticDestination) {
+    if (constantCount && *constantCount == 0)
+      return;
+    auto literal = [&](uint64_t value) {
+      return immutableSlot("SystemInt32", std::to_string(value));
+    };
+    std::string start =
+        staticDestination ? literal(*staticDestination) : destination.str();
+    std::string count =
+        constantCount ? literal(*constantCount) : byteCount.str();
+    StringRef array = byteHeap ? byteHeapSlot : rawHeapSlot;
+    if (isZero && byteHeap) {
+      emitArrayClear(location, array, start, count);
+      return;
+    }
+    Operation *clearedDone = nullptr;
+    if (isZero) {
+      if (staticDestination && constantCount && *staticDestination % 4 == 0 &&
+          *constantCount % 4 == 0) {
+        emitArrayClear(location, array, literal(*staticDestination / 4),
+                       literal(*constantCount / 4));
+        return;
+      }
+      bool mayBeAligned = !(staticDestination && *staticDestination % 4) &&
+                          !(constantCount && *constantCount % 4);
+      if (mayBeAligned) {
+        constexpr StringLiteral alignment = "__vrc_memset_alignment";
+        constexpr StringLiteral aligned = "__vrc_memset_aligned";
+        constexpr StringLiteral wordIndex = "__vrc_memset_word_index";
+        constexpr StringLiteral wordCount = "__vrc_memset_word_count";
+        addSlot(alignment, "SystemInt32", "0", false);
+        addSlot(aligned, "SystemBoolean", "null", false);
+        addSlot(wordIndex, "SystemInt32", "0", false);
+        addSlot(wordCount, "SystemInt32", "0", false);
+        emitPush(location, start);
+        emitPush(location, count);
+        emitPush(location, alignment);
+        emitExtern(location,
+                   "SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__"
+                   "SystemInt32");
+        emitPush(location, alignment);
+        emitPush(location, literal(3));
+        emitPush(location, alignment);
+        emitExtern(location,
+                   "SystemInt32.__op_LogicalAnd__SystemInt32_SystemInt32__"
+                   "SystemInt32");
+        emitPush(location, alignment);
+        emitPush(location, literal(0));
+        emitPush(location, aligned);
+        emitExtern(location,
+                   "SystemInt32.__op_Equality__SystemInt32_SystemInt32__"
+                   "SystemBoolean");
+        Operation *unaligned = emitJumpIfFalse(location, aligned);
+        emitPush(location, start);
+        emitPush(location, literal(2));
+        emitPush(location, wordIndex);
+        emitExtern(location,
+                   "SystemInt32.__op_RightShift__SystemInt32_SystemInt32__"
+                   "SystemInt32");
+        emitPush(location, count);
+        emitPush(location, literal(2));
+        emitPush(location, wordCount);
+        emitExtern(location,
+                   "SystemInt32.__op_RightShift__SystemInt32_SystemInt32__"
+                   "SystemInt32");
+        emitArrayClear(location, array, wordIndex, wordCount);
+        clearedDone = emitJump(location, 0);
+        patchJump(unaligned);
+      }
+    }
+    emitDoublingFill(location, byteHeap, start, byteValue, count, constantCount,
+                     staticDestination);
+    if (clearedDone)
+      patchJump(clearedDone);
+  }
+
+  /// Fills `count` bytes from `start` (a raw byte address or a Byte heap
+  /// element) with the low 8 bits of `byteValue`. The first byte is stored
+  /// (Buffer.SetByte on the raw heap, the array Set on the Byte heap); then,
+  /// while fewer than `count` bytes are filled, the `filled` bytes filled so
+  /// far are copied right after themselves with one Buffer.BlockCopy of
+  /// min(filled, count - filled) bytes. The two ranges of each copy are
+  /// disjoint, and a fill is ceil(log2(count)) copies. A constant count
+  /// unrolls the copies with literal counts; a dynamic count loops and
+  /// stores nothing for a count that is not positive. Convert.ToByte is
+  /// checked and halts the VM out of range, so the value is masked first.
+  void emitDoublingFill(Location location, bool byteHeap, StringRef start,
+                        StringRef byteValue, StringRef count,
+                        std::optional<uint64_t> constantCount,
+                        std::optional<uint64_t> staticDestination) {
+    constexpr StringLiteral masked = "__vrc_memset_masked";
+    constexpr StringLiteral byte = "__vrc_memset_byte";
+    constexpr StringLiteral condition = "__vrc_memset_condition";
+    constexpr StringLiteral filled = "__vrc_memset_filled";
+    constexpr StringLiteral chunk = "__vrc_memset_chunk";
+    constexpr StringLiteral target = "__vrc_memset_target";
+    addSlot(masked, "SystemInt32", "0", false);
+    addSlot(byte, "SystemByte", "null", false);
+    StringRef array = byteHeap ? byteHeapSlot : rawHeapSlot;
+    auto literal = [&](uint64_t value) {
+      return immutableSlot("SystemInt32", std::to_string(value));
+    };
+    Operation *empty = nullptr;
+    if (!constantCount) {
+      addSlot(condition, "SystemBoolean", "null", false);
+      emitPush(location, literal(0));
+      emitPush(location, count);
+      emitPush(location, condition);
+      emitExtern(location,
+                 "SystemInt32.__op_LessThan__SystemInt32_SystemInt32__"
+                 "SystemBoolean");
+      empty = emitJumpIfFalse(location, condition);
+    }
+    emitPush(location, byteValue);
+    emitPush(location, literal(255));
+    emitPush(location, masked);
+    emitExtern(location,
+               "SystemInt32.__op_LogicalAnd__SystemInt32_SystemInt32__"
+               "SystemInt32");
+    emitPush(location, masked);
+    emitPush(location, byte);
+    emitExtern(location, "SystemConvert.__ToByte__SystemInt32__SystemByte");
+    emitPush(location, array);
+    emitPush(location, start);
+    emitPush(location, byte);
+    emitExtern(location,
+               byteHeap
+                   ? "SystemByteArray.__Set__SystemInt32_SystemByte__SystemVoid"
+                   : "SystemBuffer.__SetByte__SystemArray_SystemInt32_"
+                     "SystemByte__SystemVoid");
+    if (constantCount) {
+      for (uint64_t done = 1; done < *constantCount;) {
+        uint64_t copied = std::min(done, *constantCount - done);
+        std::string destination;
+        if (staticDestination) {
+          destination = literal(*staticDestination + done);
+        } else {
+          addSlot(target, "SystemInt32", "0", false);
+          emitPush(location, start);
+          emitPush(location, literal(done));
+          emitPush(location, target);
+          emitExtern(location,
+                     "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
+                     "SystemInt32");
+          destination = target.str();
+        }
+        emitBlockCopy(location, array, start, array, destination,
+                      literal(copied));
+        done += copied;
+      }
+      return;
+    }
+    addSlot(filled, "SystemInt32", "0", false);
+    addSlot(chunk, "SystemInt32", "0", false);
+    addSlot(target, "SystemInt32", "0", false);
+    emitCopy(location, literal(1), filled);
+    uint64_t loop = address;
+    emitPush(location, filled);
+    emitPush(location, count);
+    emitPush(location, condition);
+    emitExtern(location, "SystemInt32.__op_LessThan__SystemInt32_SystemInt32__"
+                         "SystemBoolean");
+    Operation *finished = emitJumpIfFalse(location, condition);
+    // chunk = min(filled, count - filled)
+    emitPush(location, count);
+    emitPush(location, filled);
+    emitPush(location, chunk);
+    emitExtern(location, "SystemInt32.__op_Subtraction__SystemInt32_"
+                         "SystemInt32__SystemInt32");
+    emitPush(location, filled);
+    emitPush(location, chunk);
+    emitPush(location, condition);
+    emitExtern(location, "SystemInt32.__op_LessThan__SystemInt32_SystemInt32__"
+                         "SystemBoolean");
+    Operation *rest = emitJumpIfFalse(location, condition);
+    emitCopy(location, filled, chunk);
+    patchJump(rest);
+    emitPush(location, start);
+    emitPush(location, filled);
+    emitPush(location, target);
+    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
+                         "SystemInt32");
+    emitBlockCopy(location, array, start, array, target, chunk);
+    emitPush(location, filled);
+    emitPush(location, chunk);
+    emitPush(location, filled);
+    emitExtern(location, "SystemInt32.__op_Addition__SystemInt32_SystemInt32__"
+                         "SystemInt32");
+    emitJump(location, static_cast<int64_t>(loop));
+    patchJump(finished);
+    patchJump(empty);
   }
 
   void emitGlobalInitialization(Location location) {

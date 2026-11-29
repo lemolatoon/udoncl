@@ -12,7 +12,8 @@ double to the nearest float, and System.Single arithmetic rounds each
 result. SystemUInt32 values are non-negative; their division throws for a
 zero divisor. A SystemByteArray is a bytearray, and Buffer.BlockCopy copies
 bytes between it and a SystemInt32Array, little-endian, with memmove
-semantics.
+semantics. Buffer.SetByte writes one byte of either, and Array.Clear zeroes
+elements: words of an int[], bytes of a byte[].
 """
 
 import math
@@ -198,6 +199,30 @@ def block_copy(source, source_offset, destination, destination_offset,
         destination[:] = struct.unpack(f'<{len(destination)}i', target)
 
 
+def set_byte(array, index, value):
+    """System.Buffer.SetByte: the byte `index` of the array, little-endian
+    in an int[]. It throws for an index outside the array's bytes."""
+    data = bytearray(array_bytes(array))
+    if not 0 <= index < len(data):
+        raise IndexError(f'Buffer.SetByte index {index} of {len(data)}')
+    data[index] = checked_unsigned(value, 8)
+    if isinstance(array, bytearray):
+        array[:] = data
+    else:
+        array[:] = struct.unpack(f'<{len(array)}i', data)
+
+
+def array_clear(array, index, length):
+    """System.Array.Clear: `length` elements from `index` become zero, words
+    of an int[] and bytes of a byte[]. It throws for a negative argument or
+    a range outside the array."""
+    if min(index, length) < 0 or index + length > len(array):
+        raise IndexError(f'Array.Clear({index}, {length}) of {len(array)}')
+    array[index:index + length] = (bytearray(length)
+                                   if isinstance(array, bytearray)
+                                   else [0] * length)
+
+
 def byte_array(length):
     if length < 0:
         raise OverflowError(f'array length {length}')
@@ -234,6 +259,10 @@ STATIC_EXTERNS = {
     },
     'SystemBuffer': {
         'BlockCopy': block_copy,
+        'SetByte': set_byte,
+    },
+    'SystemArray': {
+        'Clear': array_clear,
     },
     'SystemBitConverter': {
         'Int32BitsToSingle': bits_to_single,

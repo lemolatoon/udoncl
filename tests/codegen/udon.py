@@ -1045,7 +1045,10 @@ for expected in [
     'name = "__vrc_raw_load_i64_high"',
     'SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_'
     'SystemInt32_SystemInt32__SystemVoid',
-    'name = "__vrc_raw_memset_scratch_counter"',
+    # A zero memset of a word-aligned alloca clears its word; a nonzero one
+    # stores the first byte and doubles it with BlockCopy.
+    'SystemArray.__Clear__SystemArray_SystemInt32_SystemInt32__SystemVoid',
+    'SystemBuffer.__SetByte__SystemArray_SystemInt32_SystemByte__SystemVoid',
 ]:
     assert expected in raw_memory_lowered.stdout, (
         expected, raw_memory_lowered.stdout)
@@ -1228,10 +1231,11 @@ rejected = subprocess.run(
 assert rejected.returncode == 0, rejected.stderr
 assert 'udonhl.memcpy' not in rejected.stdout
 # A dynamic size is the count of the same single Buffer.BlockCopy.
+block_copy = ('SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_'
+              'SystemInt32_SystemInt32__SystemVoid')
 assert '__vrc_raw_memcpy_counter' not in rejected.stdout
-assert rejected.stdout.count(
-    'SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_'
-    'SystemInt32_SystemInt32__SystemVoid') == 2, rejected.stdout
+assert rejected.stdout.count(block_copy) == raw_memory_lowered.stdout.count(
+    block_copy), rejected.stdout
 
 raw_llvm_source = r'''module {
   llvm.mlir.global internal @counter(0 : i32) {addr_space = 0 : i32, alignment = 4 : i64} : i32
