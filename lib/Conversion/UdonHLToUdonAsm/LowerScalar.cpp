@@ -96,6 +96,9 @@ struct RawObjectPlan {
   uint64_t base;
   uint64_t bytes;
   uint64_t alignment;
+  /// Why vrc-place-host-objects kept it out of the typed heaps
+  /// (`vrc.raw_heap_reason`); empty when the placement did not run.
+  std::string typedHeapReason = {};
 };
 
 struct ResidentLiteralRequest {
@@ -565,8 +568,8 @@ public:
     llvm::SmallSet<std::string, 8> eventNames;
     llvm::SmallSet<std::string, 8> publicNames;
     bool hasCompilerAsyncABI = false;
-    if (failed(planUnityBufferPool()) || failed(planRawMemory()) ||
-        failed(planVaStack()))
+    if (failed(planUnityBufferPool()) || failed(planByteHeap()) ||
+        failed(planRawMemory()) || failed(planVaStack()))
       return failure();
     planDispatchMaterials();
     if (module->hasAttr("vrc.debug_compiler_phases")) {
@@ -685,6 +688,9 @@ public:
           return module.emitError("raw global initializer has no heap base");
         llvm::copy(entry.getValue().asArrayRef(), image.begin() + base->second);
       }
+      if (byteHeapImage)
+        llvm::copy(byteHeapImage.asArrayRef(),
+                   image.begin() + byteHeapImageBase);
       for (auto [index, value] : llvm::enumerate(constantPoolValues)) {
         uint64_t byteOffset =
             (constantPoolWordBase + static_cast<uint64_t>(index)) * 4;
@@ -998,10 +1004,51 @@ private:
 
   /// Whether an export first creates the arrays the program allocates
   /// itself: the typed global banks, the raw heap unless the binding
-  /// initializes it, and the va stack.
+  /// initializes it, the va stack and the Byte heap.
   bool needsGlobalInitialization() const {
     return !globalPlans.empty() ||
-           (rawHeapBytes && !externalRawHeapInitialization) || vaStackWords;
+           (rawHeapBytes && !externalRawHeapInitialization) || vaStackWords ||
+           byteHeapBytes;
+  }
+
+  /// The Byte heap is the SystemByteArray of the Host objects
+  /// vrc-place-host-objects moved out of the raw heap, described by the
+  /// module attribute `vrc.byte_heap`. An export creates it with the length
+  /// `bytes`; its initial image, the first bytes of the heap, is staged in
+  /// the raw heap image after every raw object and copied in with one
+  /// Buffer.BlockCopy, so neither the binding nor the manifest knows it.
+  LogicalResult planByteHeap() {
+    Operation *access = nullptr;
+    module.walk([&](Operation *operation) {
+      if (isa<host::ByteHeapLoadOp, host::ByteHeapStoreOp>(operation)) {
+        access = operation;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    auto heap = module->getAttrOfType<DictionaryAttr>("vrc.byte_heap");
+    if (!heap) {
+      if (access)
+        return access->emitError(
+            "a Byte heap access requires the vrc.byte_heap module attribute");
+      return success();
+    }
+    auto bytes = heap.getAs<IntegerAttr>("bytes");
+    auto image = heap.getAs<DenseI8ArrayAttr>("initial_value");
+    auto objects = heap.getAs<ArrayAttr>("objects");
+    if (!bytes || bytes.getInt() <= 0 || bytes.getInt() > INT32_MAX || !image ||
+        image.size() > bytes.getInt() || !objects)
+      return module.emitError(
+          "vrc.byte_heap requires a positive i32 `bytes`, an `initial_value` "
+          "no longer than the heap and `objects`");
+    byteHeapBytes = static_cast<uint64_t>(bytes.getInt());
+    if (!image.empty())
+      byteHeapImage = image;
+    byteHeapObjects = objects;
+    addSlot(byteHeapSlot, "SystemByteArray", "null", false);
+    addSlot(byteHeapLengthSlot, "SystemInt32", std::to_string(byteHeapBytes),
+            false);
+    return success();
   }
 
   /// The va stack is the SystemInt32Array that holds the variadic arguments
@@ -1079,6 +1126,8 @@ private:
       arrayCandidates.insert(rawHeapSlot);
     if (vaStackWords)
       arrayCandidates.insert(vaStackSlot);
+    if (byteHeapBytes)
+      arrayCandidates.insert(byteHeapSlot);
     for (const auto &slot : immutableSlots)
       constantCandidates.insert(slot.second);
     for (const auto &slot : sharedConstantSlots)
@@ -1608,6 +1657,11 @@ private:
     return success();
   }
 
+  static std::string typedHeapReason(Operation *object) {
+    auto reason = object->getAttrOfType<StringAttr>("vrc.raw_heap_reason");
+    return reason ? reason.str() : std::string();
+  }
+
   std::string rawFallbackReason(Value root, bool aggregateLayout) const {
     bool volatileAccess = false;
     bool pointerIntegerRoundTrip = false;
@@ -1731,13 +1785,52 @@ private:
       return std::tie(left.base, left.name) < std::tie(right.base, right.name);
     });
     SmallVector<Attribute> rawAttributes;
-    for (const RawObjectPlan &object : raw)
-      rawAttributes.push_back(entry(
-          {stringField("name", object.name), stringField("kind", object.kind),
-           stringField("reason", object.reason),
-           integerField("base", object.base),
-           integerField("bytes", object.bytes),
-           integerField("alignment", object.alignment)}));
+    for (const RawObjectPlan &object : raw) {
+      SmallVector<NamedAttribute> fields{
+          stringField("name", object.name),
+          stringField("kind", object.kind),
+          stringField("reason", object.reason),
+          integerField("base", object.base),
+          integerField("bytes", object.bytes),
+          integerField("alignment", object.alignment)};
+      if (!object.typedHeapReason.empty())
+        fields.push_back(
+            stringField("typed_heap_reason", object.typedHeapReason));
+      rawAttributes.push_back(entry(fields));
+    }
+
+    // The typed heaps and the objects vrc-place-host-objects placed in them,
+    // each as its parts: one range of elements per heap.
+    SmallVector<Attribute> typedHeaps;
+    SmallVector<Attribute> typedHeapObjects;
+    if (byteHeapBytes) {
+      typedHeaps.push_back(
+          entry({stringField("heap", "Byte"), stringField("slot", byteHeapSlot),
+                 stringField("element_type", "SystemByte"),
+                 integerField("length", byteHeapBytes),
+                 integerField("initialized_length",
+                              byteHeapImage ? byteHeapImage.size() : 0),
+                 integerField("image_base", byteHeapImageBase)}));
+      for (Attribute attribute : byteHeapObjects) {
+        auto object = dyn_cast<DictionaryAttr>(attribute);
+        auto name = object ? object.getAs<StringAttr>("name") : StringAttr();
+        auto kind = object ? object.getAs<StringAttr>("kind") : StringAttr();
+        auto base = object ? object.getAs<IntegerAttr>("base") : IntegerAttr();
+        auto bytes =
+            object ? object.getAs<IntegerAttr>("bytes") : IntegerAttr();
+        if (!name || !kind || !base || !bytes)
+          continue;
+        typedHeapObjects.push_back(entry(
+            {stringField("name", name.getValue()),
+             stringField("kind", kind.getValue()),
+             integerField("bytes", bytes.getInt()),
+             builder.getNamedAttr(
+                 "parts", builder.getArrayAttr({entry(
+                              {stringField("heap", "Byte"),
+                               integerField("base", base.getInt()),
+                               integerField("length", bytes.getInt())})}))}));
+      }
+    }
 
     auto classifiedSlots = [&](const llvm::StringSet<> &names) {
       SmallVector<std::pair<std::string, std::string>> ordered;
@@ -1843,6 +1936,9 @@ private:
                               typeCounts(storage.otherTypes)),
          builder.getNamedAttr("raw_objects",
                               builder.getArrayAttr(rawAttributes)),
+         builder.getNamedAttr("typed_heaps", builder.getArrayAttr(typedHeaps)),
+         builder.getNamedAttr("typed_heap_objects",
+                              builder.getArrayAttr(typedHeapObjects)),
          integerField("raw_heap_bytes", rawHeapBytes),
          integerField("raw_heap_words", rawHeapWordCount())});
   }
@@ -2056,7 +2152,7 @@ private:
                ? rawFallbackReason(representative.getResult(), !scalar)
                : (!scalar ? "aggregate_byte_layout"
                           : "address_observable_after_promotion"),
-           cursor, objectBytes, alignment});
+           cursor, objectBytes, alignment, typedHeapReason(global)});
       cursor += objectBytes;
       Attribute initial = global.getInitialValueAttr();
       SmallVector<int8_t> serialized(objectBytes, 0);
@@ -2150,16 +2246,31 @@ private:
         uint64_t alignment = static_cast<uint64_t>(allocation.getAlignment());
         cursor = llvm::alignTo(cursor, alignment);
         rawAllocaBases.try_emplace(allocation.getOperation(), cursor);
-        rawObjects.push_back(
-            {(function.getSymName() + ":alloca" + std::to_string(allocaIndex++))
-                 .str(),
-             "alloca", rawFallbackReason(allocation.getResult(), false), cursor,
-             static_cast<uint64_t>(bytes.getInt()), alignment});
+        // The placement names every alloca before it moves some of them.
+        std::string name =
+            (function.getSymName() + ":alloca" + std::to_string(allocaIndex++))
+                .str();
+        if (auto placed =
+                allocation->getAttrOfType<StringAttr>("vrc.object_name"))
+          name = placed.str();
+        rawObjects.push_back({std::move(name), "alloca",
+                              rawFallbackReason(allocation.getResult(), false),
+                              cursor, static_cast<uint64_t>(bytes.getInt()),
+                              alignment, typedHeapReason(allocation)});
         cursor += static_cast<uint64_t>(bytes.getInt());
         return WalkResult::advance();
       });
       if (result.wasInterrupted())
         return failure();
+    }
+    // The initial image of the Byte heap, after every raw object.
+    if (byteHeapImage) {
+      cursor = llvm::alignTo(cursor, 4);
+      byteHeapImageBase = cursor;
+      uint64_t imageBytes = static_cast<uint64_t>(byteHeapImage.size());
+      rawObjects.push_back({"__vrc_byte_heap_image", "byte_heap_image",
+                            "byte_heap_initial_image", cursor, imageBytes, 4});
+      cursor += imageBytes;
     }
     // An operation that reads C memory through a pointer it was given, or
     // hands the raw heap out, needs the heap although no global or alloca is
@@ -4136,6 +4247,17 @@ private:
           emitPush(get.getLoc(), valueSlots.lookup(get.getResult()));
           emitExtern(get.getLoc(),
                      "SystemInt32Array.__Get__SystemInt32__SystemInt32");
+          continue;
+        }
+        if (auto load = dyn_cast<host::ByteHeapLoadOp>(operation)) {
+          emitByteHeapLoad(load.getLoc(), valueSlots.lookup(load.getAddress()),
+                           valueSlots.lookup(load.getResult()));
+          continue;
+        }
+        if (auto store = dyn_cast<host::ByteHeapStoreOp>(operation)) {
+          emitByteHeapStore(store.getLoc(),
+                            valueSlots.lookup(store.getAddress()),
+                            valueSlots.lookup(store.getValue()));
           continue;
         }
         if (auto set = dyn_cast<host::VaStackSetOp>(operation)) {
@@ -6143,6 +6265,42 @@ private:
     return scratch.str();
   }
 
+  /// A byte of the Byte heap, zero-extended in its SystemInt32 slot like a
+  /// raw i8 load.
+  void emitByteHeapLoad(Location location, StringRef address,
+                        StringRef result) {
+    addSlot(byteHeapByteSlot, "SystemByte", "null", false);
+    emitPush(location, byteHeapSlot);
+    emitPush(location, address);
+    emitPush(location, byteHeapByteSlot);
+    emitExtern(location, "SystemByteArray.__Get__SystemInt32__SystemByte");
+    emitPush(location, byteHeapByteSlot);
+    emitPush(location, result);
+    emitExtern(location, "SystemConvert.__ToInt32__SystemByte__SystemInt32");
+  }
+
+  /// The low 8 bits of `value` into the Byte heap. Convert.ToByte is checked
+  /// and halts the VM out of range, so the value is masked first.
+  void emitByteHeapStore(Location location, StringRef address,
+                         StringRef value) {
+    addSlot(byteHeapByteSlot, "SystemByte", "null", false);
+    addSlot(byteHeapMaskedSlot, "SystemInt32", "0", false);
+    emitPush(location, value);
+    emitPush(location, immutableSlot("SystemInt32", "255"));
+    emitPush(location, byteHeapMaskedSlot);
+    emitExtern(location,
+               "SystemInt32.__op_LogicalAnd__SystemInt32_SystemInt32__"
+               "SystemInt32");
+    emitPush(location, byteHeapMaskedSlot);
+    emitPush(location, byteHeapByteSlot);
+    emitExtern(location, "SystemConvert.__ToByte__SystemInt32__SystemByte");
+    emitPush(location, byteHeapSlot);
+    emitPush(location, address);
+    emitPush(location, byteHeapByteSlot);
+    emitExtern(location,
+               "SystemByteArray.__Set__SystemInt32_SystemByte__SystemVoid");
+  }
+
   void emitPackedByteLoad(Location location, StringRef byteAddress,
                           StringRef result) {
     constexpr StringLiteral wordIndex = "__vrc_raw_byte_load_word_index";
@@ -6817,14 +6975,9 @@ private:
       addSlot(rawValueSlot, "SystemInt32", "0", false);
       addSlot(rawNextSlot, "SystemInt32", "0", false);
       addSlot(rawOneSlot, "SystemInt32", "1", false);
-      for (host::GlobalOp global : module.getOps<host::GlobalOp>()) {
-        auto initial = rawGlobalInitializers.find(global.getSymName());
-        auto base = rawGlobalBases.find(global.getSymName());
-        if (initial == rawGlobalInitializers.end() ||
-            base == rawGlobalBases.end())
-          continue;
-        emitI32Literal(location, base->second, rawIndexSlot);
-        for (int8_t byte : initial->second.asArrayRef()) {
+      auto emitRawImage = [&](uint64_t base, ArrayRef<int8_t> image) {
+        emitI32Literal(location, base, rawIndexSlot);
+        for (int8_t byte : image) {
           if (byte) {
             emitByteLiteral(location, static_cast<uint8_t>(byte), rawValueSlot);
             emitPackedByteStore(location, rawIndexSlot, rawValueSlot);
@@ -6837,7 +6990,35 @@ private:
                      "SystemInt32");
           emitCopy(location, rawNextSlot, rawIndexSlot);
         }
+      };
+      for (host::GlobalOp global : module.getOps<host::GlobalOp>()) {
+        auto initial = rawGlobalInitializers.find(global.getSymName());
+        auto base = rawGlobalBases.find(global.getSymName());
+        if (initial == rawGlobalInitializers.end() ||
+            base == rawGlobalBases.end())
+          continue;
+        emitRawImage(base->second, initial->second.asArrayRef());
       }
+      if (byteHeapImage)
+        emitRawImage(byteHeapImageBase, byteHeapImage.asArrayRef());
+    }
+    // The raw heap holds the image of the Byte heap by now.
+    if (byteHeapBytes) {
+      emitPush(location, byteHeapLengthSlot);
+      emitPush(location, byteHeapSlot);
+      emitExtern(location,
+                 "SystemByteArray.__ctor__SystemInt32__SystemByteArray");
+    }
+    if (byteHeapImage) {
+      emitPush(location, rawHeapSlot);
+      emitPush(location,
+               immutableSlot("SystemInt32", std::to_string(byteHeapImageBase)));
+      emitPush(location, byteHeapSlot);
+      emitPush(location, immutableSlot("SystemInt32", "0"));
+      emitPush(location, immutableSlot("SystemInt32",
+                                       std::to_string(byteHeapImage.size())));
+      emitExtern(location, "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_"
+                           "SystemArray_SystemInt32_SystemInt32__SystemVoid");
     }
     constexpr StringLiteral globalLengthSlot = "__vrc_global_init_length";
     constexpr StringLiteral globalIndexSlot = "__vrc_global_init_index";
@@ -7290,6 +7471,12 @@ private:
   llvm::SmallSet<int64_t, 8> rematerializedUnityBufferIds;
   uint64_t rawHeapBytes = 0;
   uint64_t vaStackWords = 0;
+  uint64_t byteHeapBytes = 0;
+  /// The initial image of the Byte heap, staged in the raw heap at
+  /// byteHeapImageBase; null when the heap starts all zero.
+  DenseI8ArrayAttr byteHeapImage;
+  uint64_t byteHeapImageBase = 0;
+  ArrayAttr byteHeapObjects;
   unsigned materializationLimit = 0;
   unsigned rawAddressCacheLimit = 0;
   unsigned rawAddressCacheCandidateCount = 0;
@@ -7313,6 +7500,10 @@ private:
   static constexpr StringLiteral rawHeapLengthSlot = "__vrc_raw_heap_length";
   static constexpr StringLiteral vaStackSlot = "__vrc_va_stack";
   static constexpr StringLiteral vaStackLengthSlot = "__vrc_va_stack_length";
+  static constexpr StringLiteral byteHeapSlot = "__vrc_byte_heap";
+  static constexpr StringLiteral byteHeapLengthSlot = "__vrc_byte_heap_length";
+  static constexpr StringLiteral byteHeapByteSlot = "__vrc_byte_heap_byte";
+  static constexpr StringLiteral byteHeapMaskedSlot = "__vrc_byte_heap_masked";
   static constexpr StringLiteral doubleTransientSlot = "__vrc_double_transient";
   static constexpr StringLiteral asyncResumeStateSlot =
       "__udoncl_async_resume_state";
