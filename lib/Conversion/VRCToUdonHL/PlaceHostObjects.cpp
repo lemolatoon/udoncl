@@ -19,9 +19,12 @@
 // The layout is derived from the access types: for an eligible object every
 // offset class is accessed with one type and width, which is its partial
 // struct. This stage places the objects whose every access is an i8 load or
-// store in the Byte heap (a SystemByteArray), where the heap address of a
-// byte is the object's base plus the byte offset, so even an address that is
-// advanced at run time stays exact. The other heaps come later.
+// store, or a memcpy, memmove or memset of any size, in the Byte heap (a
+// SystemByteArray), where the heap address of a byte is the object's base
+// plus the byte offset, so even an address that is advanced at run time
+// stays exact. A memory operation copies bytes, so it may also have its
+// other end in the raw heap, as long as each end is known at compile time
+// to be in one heap. The other heaps come later.
 #include "VRC/Analysis/HostPointsTo.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
@@ -105,32 +108,37 @@ FailureOr<SmallVector<int8_t>> initialBytes(host::GlobalOp global,
   return image;
 }
 
-/// Why every access of `object` is not an i8 load or store of known bytes,
-/// or empty.
+/// A memset, or an end of a memcpy or memmove.
+bool isMemoryOperation(const HostAccessRecord &access) {
+  return access.kind != HostAccessKind::Load &&
+         access.kind != HostAccessKind::Store;
+}
+
+/// Why every access of `object` is not an i8 load or store or a memory
+/// operation of known bytes, or empty. A memory operation copies or fills
+/// bytes, which the Byte heap holds whatever their type.
 std::string accessReason(const HostMemoryObject &object, uint64_t bytes) {
   if (object.accesses.empty())
     return "unaccessed";
-  for (const HostAccessRecord &access : object.accesses)
-    if (access.kind != HostAccessKind::Load &&
-        access.kind != HostAccessKind::Store)
-      return access.width ? "bulk_memory_operation"
-                          : "variable_size_memory_operation";
+  // A dynamic size (width 0) has no bound to check.
   for (const HostAccessRecord &access : object.accesses)
     if (access.offset.isExact() &&
         (access.offset.base < 0 ||
          static_cast<uint64_t>(access.offset.base) + access.width > bytes))
       return "out_of_bounds_access";
-  // Accesses of different types or widths over the same bytes reinterpret
-  // them: the object has no partial struct.
+  // Loads and stores of different types or widths over the same bytes
+  // reinterpret them: the object has no partial struct.
   for (auto [index, access] : llvm::enumerate(object.accesses))
     for (const HostAccessRecord &other :
          llvm::drop_begin(object.accesses, index + 1))
-      if ((access.type != other.type || access.width != other.width) &&
+      if (!isMemoryOperation(access) && !isMemoryOperation(other) &&
+          (access.type != other.type || access.width != other.width) &&
           hostAccessesMayOverlap(access.offset, access.width, other.offset,
                                  other.width))
         return "reinterpreted_access";
   for (const HostAccessRecord &access : object.accesses)
-    if (!access.type || !access.type.isInteger(8))
+    if (!isMemoryOperation(access) &&
+        (!access.type || !access.type.isInteger(8)))
       return "non_byte_access";
   return "";
 }
@@ -222,8 +230,10 @@ struct PlaceHostObjectsPass
     }
 
     // An access that may reach a placed object must reach only placed
-    // objects: its address is a heap address. Dropping one object can make
-    // the accesses of another shared, so iterate.
+    // objects: its address is a heap address. Each end of a memory
+    // operation is such an access, so either end is in one heap known at
+    // compile time. Dropping one object can make the accesses of another
+    // shared, so iterate.
     auto placeable = [&](HostMemoryObject *object) {
       auto found = candidateOf.find(object);
       return found != candidateOf.end() &&
@@ -235,8 +245,8 @@ struct PlaceHostObjectsPass
       for (Candidate &candidate : candidates) {
         if (!candidate.reason.empty())
           continue;
-        bool shared =
-            llvm::any_of(candidate.object->accesses, [&](const auto &access) {
+        auto shared = llvm::find_if(
+            candidate.object->accesses, [&](const HostAccessRecord &access) {
               const HostPointsToSet &pointer =
                   analysis.pointsTo(access.pointer);
               return pointer.unknown ||
@@ -244,10 +254,15 @@ struct PlaceHostObjectsPass
                        return !target.first || !placeable(target.first);
                      });
             });
-        if (shared) {
-          candidate.reason = "shared_with_raw_memory";
-          changed = true;
-        }
+        if (shared == candidate.object->accesses.end())
+          continue;
+        // A memory operation whose end may be this object or raw memory
+        // would need a run-time heap choice.
+        candidate.reason = !isMemoryOperation(*shared)
+                               ? "shared_with_raw_memory"
+                           : shared->width ? "bulk_memory_operation"
+                                           : "variable_size_memory_operation";
+        changed = true;
       }
     } while (changed);
 
@@ -326,7 +341,14 @@ struct PlaceHostObjectsPass
         global.setRelocationsAttr(builder.getArrayAttr(kept));
     }
 
-    // Accesses become Byte heap accesses.
+    // Accesses become Byte heap accesses. An end of a copy that reaches no
+    // placed object reaches only raw memory.
+    auto inByteHeap = [&](Value pointer) {
+      return llvm::any_of(analysis.pointsTo(pointer).targets,
+                          [&](const auto &target) {
+                            return target.first && placeable(target.first);
+                          });
+    };
     llvm::SetVector<Operation *> accesses;
     for (Candidate *candidate : placed)
       for (const HostAccessRecord &access : candidate->object->accesses)
@@ -338,10 +360,24 @@ struct PlaceHostObjectsPass
                                                   load.getResult().getType(),
                                                   load.getPointer());
         load.getResult().replaceAllUsesWith(byte);
-      } else {
-        auto store = cast<host::StoreOp>(operation);
+      } else if (auto store = dyn_cast<host::StoreOp>(operation)) {
         host::ByteHeapStoreOp::create(rewriter, store.getLoc(),
                                       store.getValue(), store.getPointer());
+      } else if (auto fill = dyn_cast<host::MemsetOp>(operation)) {
+        host::ByteHeapFillOp::create(rewriter, fill.getLoc(),
+                                     fill.getDestination(), fill.getByteValue(),
+                                     fill.getByteSize());
+      } else {
+        assert((isa<host::MemcpyOp, host::MemmoveOp>(operation)) &&
+               "a placed object's access is a load, a store or a memory "
+               "operation");
+        Value destination = operation->getOperand(0);
+        Value source = operation->getOperand(1);
+        auto copy = host::ByteHeapCopyOp::create(rewriter, operation->getLoc(),
+                                                 destination, source,
+                                                 operation->getOperand(2));
+        copy.setRawDestination(!inByteHeap(destination));
+        copy.setRawSource(!inByteHeap(source));
       }
       operation->erase();
     }

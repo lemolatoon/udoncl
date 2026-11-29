@@ -937,17 +937,21 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     address that may only reach placed objects. Anything else (an escape to
     an extern or to Udon, a raw-heap contract, a va stack word, a pointer
     comparison, `ptrtoint`, `inttoptr`, masking, an exposed or clobbered
-    object, a memory operation, accesses of different types over the same
-    bytes, an address shared with raw memory) keeps it in the raw heap, and
-    the reason is recorded as `vrc.raw_heap_reason` on the object.
+    object, accesses of different types over the same bytes, an address
+    shared with raw memory, a memory operation whose end may be a placed or
+    a raw object) keeps it in the raw heap, and the reason is recorded as
+    `vrc.raw_heap_reason` on the object.
 
     The layout is derived from the access types. An object whose every
-    access is an i8 load or store moves to the Byte heap: a placed object
-    has no raw-heap address, and an address of it is its Byte heap address,
-    the object's base plus the byte offset. Accesses become
-    `udonhl.byte_heap_load` and `udonhl.byte_heap_store`, addresses
-    `udonhl.inttoptr` of the base, relocations naming it plain bytes. The
-    other typed heaps are not placed yet.
+    access is an i8 load or store, or an end of a `udonhl.memcpy`,
+    `udonhl.memmove` or `udonhl.memset` of any size, moves to the Byte heap:
+    a placed object has no raw-heap address, and an address of it is its
+    Byte heap address, the object's base plus the byte offset. Accesses
+    become `udonhl.byte_heap_load`, `udonhl.byte_heap_store`,
+    `udonhl.byte_heap_fill` and `udonhl.byte_heap_copy` (with `raw_source`
+    or `raw_destination` for an end that reaches only raw memory),
+    addresses `udonhl.inttoptr` of the base, relocations naming it plain
+    bytes. The other typed heaps are not placed yet.
 
     The module attribute `vrc.byte_heap` describes the heap: `bytes` its
     length, `initial_value` the image of its first bytes (the initialized

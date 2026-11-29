@@ -82,8 +82,6 @@ module {
 // CHECK-DAG: sym_name = "compared"{{.*}}vrc.raw_heap_reason = "pointer_compare"
 // CHECK-DAG: sym_name = "counted"{{.*}}vrc.raw_heap_reason = "pointer_to_integer"
 // CHECK-DAG: sym_name = "punned"{{.*}}vrc.raw_heap_reason = "reinterpreted_access"
-// CHECK-DAG: sym_name = "copied"{{.*}}vrc.raw_heap_reason = "variable_size_memory_operation"
-// CHECK-DAG: sym_name = "filled"{{.*}}vrc.raw_heap_reason = "bulk_memory_operation"
 // CHECK-DAG: sym_name = "shared"{{.*}}vrc.raw_heap_reason = "shared_with_raw_memory"
 // CHECK-DAG: sym_name = "published"{{.*}}vrc.raw_heap_reason = "address_exposed"
 // CHECK-DAG: sym_name = "words"{{.*}}vrc.raw_heap_reason = "non_byte_access"
@@ -95,8 +93,6 @@ module {
   "udonhl.global"() <{sym_name = "compared", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "counted", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "punned", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
-  "udonhl.global"() <{sym_name = "copied", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
-  "udonhl.global"() <{sym_name = "filled", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "shared", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "published", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 1, 2, 3, 4>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "words", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 1, 0, 0, 0, 2, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
@@ -125,17 +121,6 @@ module {
     %byte = arith.constant 5 : i8
     "udonhl.store"(%byte, %punned_element) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
     %punned_word = "udonhl.load"(%punned) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
-    // A memcpy of a size that is not a constant.
-    %copied = udonhl.address_of @copied : !udonhl.ptr<0>
-    %copied_byte = "udonhl.load"(%copied) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
-    "udonhl.memcpy"(%copied, %escaped, %size) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
-    // A constant-size memset: a bulk operation the Byte heap has no lowering
-    // of yet.
-    %filled = udonhl.address_of @filled : !udonhl.ptr<0>
-    %filled_byte = "udonhl.load"(%filled) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
-    %four = arith.constant 4 : i32
-    %fill = arith.constant 0 : i8
-    "udonhl.memset"(%filled, %fill, %four) : (!udonhl.ptr<0>, i8, i32) -> ()
     // A store through an address that is this object or one from outside.
     %shared = udonhl.address_of @shared : !udonhl.ptr<0>
     %either = arith.select %choose, %shared, %other : !udonhl.ptr<0>
@@ -187,5 +172,82 @@ module {
     %element = "udonhl.ptr_add"(%text, %index) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
     %read = "udonhl.load"(%element) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
     return %read : i8
+  }
+}
+
+// -----
+
+// memcpy, memmove and memset of constant or dynamic size are byte copies:
+// an object they reach is placed when each end can only reach Byte heap
+// objects or only raw memory, and becomes a Byte heap copy or fill. An end
+// in the raw heap (the raw object words) is marked raw. A memory operation
+// whose address may reach a Byte heap candidate or raw memory at run time
+// keeps the candidate raw: bulk_memory_operation for a constant size,
+// variable_size_memory_operation otherwise. Once both of those are raw, the
+// dynamic copy into either of them is a raw end of a Byte heap copy.
+
+// CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 24 : i64, initial_value = array<i8: 1, 2, 3, 4, 5, 6, 7, 8>, objects = [{base = 0 : i64, bytes = 8 : i64, kind = "global", name = "source"}, {base = 8 : i64, bytes = 8 : i64, kind = "global", name = "target"}, {base = 16 : i64, bytes = 8 : i64, kind = "global", name = "cleared"}]}}
+// CHECK-DAG: sym_name = "words"{{.*}}vrc.raw_heap_reason = "non_byte_access"
+// CHECK-DAG: sym_name = "either"{{.*}}vrc.raw_heap_reason = "bulk_memory_operation"
+// CHECK-DAG: sym_name = "either_dynamic"{{.*}}vrc.raw_heap_reason = "variable_size_memory_operation"
+// CHECK-LABEL: func.func @bulk
+// CHECK: %[[SOURCE_BASE:.+]] = arith.constant 0 : i32
+// CHECK: %[[SOURCE:.+]] = "udonhl.inttoptr"(%[[SOURCE_BASE]])
+// CHECK: %[[TARGET_BASE:.+]] = arith.constant 8 : i32
+// CHECK: %[[TARGET:.+]] = "udonhl.inttoptr"(%[[TARGET_BASE]])
+// CHECK: udonhl.byte_heap_copy %[[TARGET]], %[[SOURCE]], %arg0 : !udonhl.ptr<0>, !udonhl.ptr<0>
+// CHECK: %[[SHIFTED:.+]] = "udonhl.ptr_add"(%[[TARGET]],
+// CHECK: udonhl.byte_heap_copy %[[SHIFTED]], %[[TARGET]], %{{.+}} : !udonhl.ptr<0>, !udonhl.ptr<0>
+// CHECK: %[[CLEARED_BASE:.+]] = arith.constant 16 : i32
+// CHECK: %[[CLEARED:.+]] = "udonhl.inttoptr"(%[[CLEARED_BASE]])
+// CHECK: udonhl.byte_heap_fill %[[CLEARED]], %{{.+}}, %{{.+}} : !udonhl.ptr<0>
+// CHECK: %[[INSIDE:.+]] = "udonhl.ptr_add"(%[[CLEARED]], %arg0)
+// CHECK: udonhl.byte_heap_fill %[[INSIDE]], %arg2, %arg0 : !udonhl.ptr<0>
+// CHECK: %[[WORDS:.+]] = udonhl.address_of @words
+// CHECK: udonhl.byte_heap_copy %[[WORDS]], %[[SOURCE]], %{{.+}} {raw_destination} : !udonhl.ptr<0>, !udonhl.ptr<0>
+// CHECK: udonhl.byte_heap_copy %[[TARGET]], %[[WORDS]], %arg0 {raw_source} : !udonhl.ptr<0>, !udonhl.ptr<0>
+// CHECK: %[[EITHER:.+]] = arith.select
+// CHECK: "udonhl.memset"(%[[EITHER]], %arg2, %{{.+}})
+// CHECK: %[[DYNAMIC:.+]] = arith.select
+// CHECK: udonhl.byte_heap_copy %[[DYNAMIC]], %[[SOURCE]], %arg0 {raw_destination} : !udonhl.ptr<0>, !udonhl.ptr<0>
+// CHECK-NOT: "udonhl.memcpy"
+// CHECK-NOT: "udonhl.memmove"
+module {
+  "udonhl.global"() <{sym_name = "target", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "source", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 1, 2, 3, 4, 5, 6, 7, 8>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "cleared", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "words", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 1, 0, 0, 0, 2, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "either", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "either_dynamic", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
+
+  func.func @bulk(%size: i32, %choose: i1, %value: i8) -> i32 attributes {vrc.export_id = 1 : i32} {
+    %source = udonhl.address_of @source : !udonhl.ptr<0>
+    %target = udonhl.address_of @target : !udonhl.ptr<0>
+    // Within the Byte heap, of dynamic and constant size.
+    "udonhl.memcpy"(%target, %source, %size) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
+    %one = arith.constant 1 : i32
+    %shifted = "udonhl.ptr_add"(%target, %one) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    %five = arith.constant 5 : i32
+    "udonhl.memmove"(%shifted, %target, %five) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
+    %cleared = udonhl.address_of @cleared : !udonhl.ptr<0>
+    %zero = arith.constant 0 : i8
+    %eight = arith.constant 8 : i32
+    "udonhl.memset"(%cleared, %zero, %eight) : (!udonhl.ptr<0>, i8, i32) -> ()
+    %inside = "udonhl.ptr_add"(%cleared, %size) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    "udonhl.memset"(%inside, %value, %size) : (!udonhl.ptr<0>, i8, i32) -> ()
+    // Between the Byte heap and a raw object.
+    %words = udonhl.address_of @words : !udonhl.ptr<0>
+    %word = "udonhl.load"(%words) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+    %four = arith.constant 4 : i32
+    "udonhl.memcpy"(%words, %source, %four) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
+    "udonhl.memcpy"(%target, %words, %size) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
+    // A destination that is a candidate or a raw object.
+    %either = udonhl.address_of @either : !udonhl.ptr<0>
+    %either_or_words = arith.select %choose, %either, %words : !udonhl.ptr<0>
+    "udonhl.memset"(%either_or_words, %value, %four) : (!udonhl.ptr<0>, i8, i32) -> ()
+    %either_dynamic = udonhl.address_of @either_dynamic : !udonhl.ptr<0>
+    %dynamic_or_words = arith.select %choose, %either_dynamic, %words : !udonhl.ptr<0>
+    "udonhl.memcpy"(%dynamic_or_words, %source, %size) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
+    return %word : i32
   }
 }
