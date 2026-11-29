@@ -2,8 +2,9 @@
 
 Status: design agreed 2026-11-29; stage 0 (VM verification of the
 externs), stage 1 (the points-to analysis in `lib/Analysis`), stage 2 (the
-placement pass and the Byte heap) and stage 3 (`memcpy`, `memmove` and
-`memset` as `Buffer.BlockCopy` and `Array.Clear`) done 2026-11-29, the
+placement pass and the Byte heap), stage 3 (`memcpy`, `memmove` and
+`memset` as `Buffer.BlockCopy` and `Array.Clear`) and the comparisons and
+differences of addresses within one Byte heap object done 2026-11-29, the
 other stages not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
@@ -64,11 +65,13 @@ Int32 part is `v[0..3], inner.a, inner.c` (6 slots), the Byte part
 
 - A pointer value stays a logical, contiguous C byte address within its
   object: `sizeof`, `offsetof` and the offsets of pointer arithmetic keep
-  their C meaning. A pointer to a split object is never compared or
-  observed as an integer (the eligibility rule below), so a split object
-  needs no raw-heap address range at all: an address of it is its address
-  in its typed heap (stage 2: the Byte heap element index, the object's
-  base plus the byte offset).
+  their C meaning. A pointer to a split object is never observed as an
+  integer beyond its own object (the eligibility rule below), so a split
+  object needs no raw-heap address range at all: an address of it is its
+  address in its typed heap (stage 2: the Byte heap element index, the
+  object's base plus the byte offset). A comparison or difference of two
+  addresses inside one Byte heap object, and a comparison with null, keep
+  their C result ([below](#pointer-comparisons-and-differences)).
 - Every access to a split object is resolved at compile time to a (heap,
   element index) pair. `s[i].c` is the Int32 element `base + 2*i + 1`,
   `s[i].b` the Single element `base + i`, `s[i].tag` the Byte element
@@ -94,6 +97,10 @@ whole-struct copy. Anything else keeps the object in the raw heap:
   does not see (an extern, an untracked function pointer target);
 - a `char *` byte walk through a struct;
 - `inttoptr` (and a pointer to integer round trip);
+- a comparison or difference of addresses that may be of two objects or of
+  raw memory, and any other integer use of an address (a comparison or
+  difference within one Byte heap object, or a comparison with null, is
+  allowed);
 - a variable-size `memcpy`, `memmove` or `memset` of an object of several
   parts (an object of one Byte part takes any size, stage 3), or one whose
   end may be the object or raw memory at run time;
@@ -234,6 +241,13 @@ fine-grained commits. Checks are functional; no performance measurement.
 4. The Single heap.
 5. The UInt16 heap.
 6. One-shot constant-size `malloc` calls as static typed slots.
+7. Functions that receive both raw and Byte heap pointers (`strlen`,
+   `memcpy` and the other libc string functions called on many buffers)
+   cloned per heap combination of their pointer arguments, like the clones
+   of the function-pointer specialization, so the objects they reach no
+   longer stay raw as `shared_with_raw_memory`; the clone counts and the
+   code growth are recorded in `storage-report.json`. Decided 2026-11-29
+   (Q18) as a separate stage after stages 4 to 6; not implemented.
 
 ### VM verification
 
@@ -315,7 +329,8 @@ Done 2026-11-29.
   (3 EXTERNs). The interpreter of `tests/build/udon_uasm.py` implements
   these externs and `Buffer.BlockCopy`, including the halt of
   `Convert.ToByte` out of range.
-- Initial values: initialized objects are laid out first, so the initial
+- Initial values: initialized objects are laid out first (after the
+  reserved element 0 since the comparison decision below), so the initial
   image is one prefix of the heap. It is staged in the raw heap image
   (`raw-heap.bytes`, or the raw-heap start-up code without an external
   initializer) after every raw object, as the raw object
@@ -434,8 +449,8 @@ Remaining gaps:
 - The example Hosts and the packaged examples place nothing new: their byte
   buffers stay raw for other reasons (`pointer_compare`,
   `unmodeled_operation`, `shared_with_raw_memory` through the libc
-  functions), which context sensitivity or the pending pointer-compare
-  decision would address.
+  functions), which context sensitivity or the pointer-compare decision
+  (since made, see below) would address.
 - A zero `memset` that is not word aligned at run time takes the doubling
   fill instead of an `Array.Clear` of its aligned words plus up to three
   head and tail bytes.
@@ -453,6 +468,53 @@ Remaining gaps:
   time, at run time and not at all) of raw and Byte heap buffers through the
   interpreter, compares every byte with C, and checks the placements and
   reasons of `storage-report.json`.
+
+### Pointer comparisons and differences
+
+Decided (Q17) and done 2026-11-29. Byte heap addresses keep the order and
+the distance of the bytes of an object, so a comparison or difference of
+two addresses inside one placed object gives the C result:
+
+- Analysis: `HostPointsTo` records an `arith.cmpi` whose operands can only
+  be addresses inside one and the same object, either of which may also be
+  null (the integer 0, never a raw-heap or Byte heap object address), as
+  `same_object_compare`, and an `arith.subi` whose operands can only be
+  addresses inside one and the same object as `same_object_difference`. A
+  `udonhl.ptrtoint` whose every use is one of these is not a use of its
+  own. These are the forms the raising produces: a pointer `icmp` is
+  `udonhl.ptrtoint` of each side and `arith.cmpi` (eq, ne and the unsigned
+  orders), and a pointer difference `udonhl.ptrtoint` of each side and
+  `arith.subi`, as in Picolibc's `strlen` (`return str - start`, inlined at
+  its call site).
+- Placement: `vrc-place-host-objects` ignores both, so such an object is
+  placed; the `udonhl.ptrtoint`, the comparison and the subtraction stay as
+  they are and compute with the Byte heap addresses. A comparison or a
+  difference whose operands may be of two objects, or may be raw memory or
+  an address the analysis lost, is still a `pointer_compare` or a
+  `pointer_to_integer` with an `integer_use`, and keeps the objects raw; so
+  does every other integer use of an address. A difference with a possibly
+  null operand is not allowed (`NULL - p` has no C meaning, and its value
+  would differ between the heaps). The meaning of raw pointers is
+  unchanged.
+- Null: element 0 of the Byte heap is reserved, as the raw heap reserves
+  its first word, so no object is at the null address. The first object is
+  at element 1, and the initial image, when there is one, starts with the
+  reserved zero byte, so it stays one prefix of the heap and is staged and
+  copied as before (one more byte).
+- Effect: the motivating case, UdonLibC's `strlen` on a static char buffer,
+  places the buffer (the `host-byte-heap` build test, which also walks a
+  byte buffer with `p < end` and `p != end` loops, returns `p - begin` and
+  tests a search result against NULL, all through the interpreter). The
+  packaged saxpy example places one more string. The onnx-mnist and
+  water-md examples place nothing new: fewer of their objects are
+  `pointer_compare` (onnx-mnist 19 to 4, water-md 37 to 29), and those now
+  report the next reason, mostly `non_byte_access` (stages 4 and 5). A
+  function called on several buffers still makes its comparisons and
+  differences relate two objects in the context-insensitive analysis, so
+  they stay `pointer_compare`; stage 7 addresses that.
+- Tests: the comparison section of `tests/lit/Analysis/host-points-to.mlir`,
+  the comparison section and the reserved element in
+  `tests/lit/VRCToUdonHL/place-host-objects.mlir`, and `host-byte-heap`.
 
 ## Non-goals
 
@@ -481,20 +543,15 @@ checks only).
 - Contracts that could later accept typed heaps: `udonSortFloat` sorting a
   Single heap range directly, `udonhl.string_from_utf16` reading a UInt16
   heap, and asynchronous transfers staged with `BlockCopy`.
-- A comparison or difference of two addresses inside one placed object
-  would stay exact with heap addresses (Byte heap elements keep the byte
-  order and distance); a null test would too if the Byte heap reserved
-  element 0, as the raw heap reserves its first word. The agreed rule
-  keeps such objects raw (`pointer_compare`, `pointer_to_integer`);
-  relaxing it needs a decision. Picolibc's `strlen` returns `s - str`, for
-  example.
 - Context sensitivity of placement: a function that receives both a raw
   and a Byte heap address (a libc string function called on many buffers)
   makes every object it reaches `shared_with_raw_memory`; cloning such
-  functions per heap would place more.
+  functions per heap combination is stage 7 (Q18).
 - `_Bool` (i1) parts in the Byte heap are not placed yet.
-- The staged initial image doubles the memory of initialized byte tables;
-  a heap image of its own needs a manifest field and a binding finalizer
-  change in `unity/Packages`.
+- The staged initial image doubles the memory of initialized byte tables.
+  Decided 2026-11-29 (Q19): it stays as it is. A heap image of its own
+  (a manifest field, the `unity/Packages` manifest validation and a binding
+  finalizer change) is separate work, revisited only if the doubled bytes
+  become a problem.
 - Context sensitivity: the string sinks of every export flow into one
   `vfprintf`, which merges their objects in a context-insensitive analysis.
