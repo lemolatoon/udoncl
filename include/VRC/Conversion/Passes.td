@@ -877,6 +877,20 @@ def FoldImmutableHostMemoryPass : Pass<"vrc-fold-immutable-host-memory", "mlir::
   ];
   let dependentDialects = ["::vrc::udonhl::UdonHLDialect", "::vrc::vrc::VRCDialect", "mlir::arith::ArithDialect"];
 }
+def TestHostPointsToPass : Pass<"vrc-test-host-points-to", "mlir::ModuleOp"> {
+  let summary = "Print the Host points-to analysis (test only)";
+  let description = [{
+    Runs the points-to analysis of Host memory (VRC/Analysis/HostPointsTo.h)
+    on a UdonHL module and prints it to stdout without changing the module:
+    for every function, in module order, the `(object, base + stride*i)`
+    targets of the pointer of every `udonhl.load`, `udonhl.store`,
+    `udonhl.memset`, `udonhl.memcpy` and `udonhl.memmove`, or `unknown`;
+    then every object with its byte size, flags and store records
+    `(offset, width)`; then whether some store goes through an unknown
+    address, and the exposed and clobbered objects. A global is named by its
+    symbol, an alloca as `@function.alloca#n`.
+  }];
+}
 def PromoteHostGlobalsToUdonVariablesPass : Pass<"vrc-promote-host-globals-to-udon-variables", "mlir::ModuleOp"> {
   let summary = "Hold scalar Host globals whose address is unobservable in named Udon variables";
   let description = [{
