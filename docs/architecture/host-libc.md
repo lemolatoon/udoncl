@@ -795,6 +795,8 @@ indexes that one variable. Element `i` holds bytes `4i` to `4i + 3`
 little-endian: an aligned `int32_t` is one element, a `float` is one
 element holding its bits (`BitConverter.Int32BitsToSingle` on load), and
 `int8_t`/`int16_t` values are packed bytes of an element.
+The planned typed heaps that take statically typed objects out of the raw
+heap are designed in [host-typed-heaps.md](host-typed-heaps.md).
 
 - `udon_int32_array_t udonRawMemoryArray(void)` becomes
   `udonhl.raw_memory_array`, whose value is the `__vrc_raw_heap` variable
