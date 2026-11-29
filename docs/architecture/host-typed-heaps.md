@@ -1,7 +1,8 @@
 # Typed heaps of Host storage
 
 Status: design agreed 2026-11-29; stage 0 (VM verification of the
-externs) done 2026-11-29, the other stages not implemented.
+externs) and stage 1 (the points-to analysis in `lib/Analysis`) done
+2026-11-29, the other stages not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -179,11 +180,16 @@ of two).
 
 ## Implementation
 
-- Analysis: extract the interprocedural, field-sensitive points-to
-  analysis of `FoldImmutableHostMemory.cpp` (`(object, base + stride*i)`
-  targets, `exposed` and `clobbered` objects; today in an anonymous
-  namespace) into `lib/Analysis`, and reuse `FunctionPointerFlow`'s root,
-  offset and struct-path TBAA field machinery where it fits.
+- Analysis: `HostPointsTo` (`include/VRC/Analysis/HostPointsTo.h`), the
+  interprocedural, field-sensitive points-to analysis extracted from
+  `FoldImmutableHostMemory.cpp`: `(object, base + stride*i)` targets per
+  SSA value, store records per object, and the `exposed` and `clobbered`
+  objects. It runs on UdonHL after `vrc-raise-llvm-raw-memory`;
+  `vrc-test-host-points-to` prints it for lit tests.
+  `FunctionPointerFlow`'s root, offset and struct-path TBAA machinery is
+  not shared: it runs on the LLVM dialect (`llvm.getelementptr`, TBAA tags)
+  and keeps only exact offsets, while `HostPointsTo` sees byte
+  `udonhl.ptr_add` arithmetic, where no TBAA is left.
 - Types: keep the element type information through
   `vrc-raise-llvm-raw-memory`. Today `AllocaPattern` keeps only a byte size
   and alignment, `GEPPattern` lowers to a byte-offset `udonhl.ptr_add`, and
@@ -205,7 +211,7 @@ fine-grained commits. Checks are functional; no performance measurement.
    `SetByte`, `ByteLength`), `BitConverter`, `Array.Clear`, `Array.Copy`
    and `Convert` externs and the `SystemByteArray`, `SystemUInt16Array` and
    `SystemSingleArray` `ctor`/`Get`/`Set` externs. Done; see below.
-1. Extract the points-to analysis into `lib/Analysis`.
+1. Extract the points-to analysis into `lib/Analysis`. Done.
 2. The Byte heap and the placement pass.
 3. `memcpy`/`memmove`/`memset` as `Buffer.BlockCopy` and `Array.Clear`.
 4. The Single heap.
@@ -273,5 +279,12 @@ checks only).
 - Contracts that could later accept typed heaps: `udonSortFloat` sorting a
   Single heap range directly, `udonhl.string_from_utf16` reading a UInt16
   heap, and asynchronous transfers staged with `BlockCopy`.
+- What placement needs beyond `HostPointsTo`: the analysis records only
+  the offset and width of stores, not the type of every load and store
+  per object, and it does not say whether an object's address reached a
+  use other than a typed access (an exposed object is one sign, but a
+  pointer comparison or a tracked `ptrtoint` round trip is not exposure).
+  The element types of objects (alloca and global aggregate types, GEP
+  source element types, TBAA) are gone after `vrc-raise-llvm-raw-memory`.
 - Context sensitivity: the string sinks of every export flow into one
   `vfprintf`, which merges their objects in a context-insensitive analysis.
