@@ -885,9 +885,11 @@ def TestHostPointsToPass : Pass<"vrc-test-host-points-to", "mlir::ModuleOp"> {
     for every function, in module order, the `(object, base + stride*i)`
     targets of the pointer of every `udonhl.load`, `udonhl.store`,
     `udonhl.memset`, `udonhl.memcpy` and `udonhl.memmove`, or `unknown`;
-    then every object with its byte size, flags and store records
-    `(offset, width)`; then whether some store goes through an unknown
-    address, and the exposed and clobbered objects. A global is named by its
+    then every object with its byte size, flags, store records
+    `(offset, width)`, accesses `(kind, offset, width)` (`?` for a size that
+    is not a constant) and the reasons of the other uses of its addresses;
+    then whether some store goes through an unknown address, and the
+    exposed and clobbered objects. A global is named by its
     symbol, an alloca as `@function.alloca#n`.
   }];
 }

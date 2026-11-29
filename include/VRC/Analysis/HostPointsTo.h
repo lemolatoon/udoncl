@@ -24,8 +24,14 @@
 // operation the analysis does not model is *clobbered*: that operation may
 // store anything into it.
 //
-// vrc-fold-immutable-host-memory folds loads with it; the placement of typed
-// heaps (docs/architecture/host-typed-heaps.md) is meant to build on it.
+// Once propagation is done, every object lists the accesses that may reach
+// it (loads and stores with their types, memory operations with their
+// sizes) and every other use of its addresses with the reason it is not an
+// access, such as a comparison or an escape to an extern.
+//
+// vrc-fold-immutable-host-memory folds loads with it; vrc-place-host-objects
+// places objects in typed heaps with it
+// (docs/architecture/host-typed-heaps.md).
 
 #ifndef VRC_ANALYSIS_HOSTPOINTSTO_H
 #define VRC_ANALYSIS_HOSTPOINTSTO_H
@@ -114,6 +120,68 @@ struct HostStoreRecord {
   HostPointsToSet content;
 };
 
+/// How an operation reaches the bytes of an object.
+enum class HostAccessKind {
+  Load,
+  Store,
+  /// `udonhl.memset`.
+  Fill,
+  /// The destination of a `udonhl.memcpy` or `udonhl.memmove`.
+  CopyTo,
+  /// The source of a `udonhl.memcpy` or `udonhl.memmove`.
+  CopyFrom,
+};
+
+/// One access the program may perform to an object through `pointer`.
+struct HostAccessRecord {
+  mlir::Operation *operation = nullptr;
+  HostAccessKind kind = HostAccessKind::Load;
+  /// The address operand of `operation`; it may also address other objects.
+  mlir::Value pointer;
+  /// The first byte accessed, within the object.
+  HostCongruence offset;
+  /// Bytes accessed; 0 for a memory operation whose size is not a constant.
+  uint64_t width = 0;
+  /// The type a load or store accesses; null for a memory operation.
+  mlir::Type type;
+};
+
+/// Why a use of an address is neither an access nor a flow the analysis
+/// follows (an offset, a branch, a call of a defined function, a return from
+/// an internal function, a select or a store of the address into memory).
+enum class HostAddressUseReason {
+  /// An operand of a call of a function without a definition or of an
+  /// extern.
+  EscapeToExtern,
+  /// Returned from an export to Udon.
+  ReturnedToUdon,
+  /// An operation whose lowering reads or writes the raw heap at the
+  /// address: a buffer upload, readback or fill, `udonhl.string_from_utf16`,
+  /// `udonhl.raw_word_index` or an assigned buffer resolve.
+  RawHeapContract,
+  /// A word of the va stack.
+  VariadicArgument,
+  /// A comparison of the address as an integer.
+  PointerCompare,
+  /// `udonhl.ptrtoint`.
+  PointerToInteger,
+  /// `udonhl.inttoptr` of an address.
+  IntegerToPointer,
+  /// An `and` or a truncation of the address.
+  Masking,
+  /// Another integer computation of the address.
+  IntegerUse,
+  /// An operation the analysis does not model.
+  Unmodeled,
+};
+
+llvm::StringRef stringifyHostAddressUseReason(HostAddressUseReason reason);
+
+struct HostAddressUse {
+  mlir::Operation *operation = nullptr;
+  HostAddressUseReason reason = HostAddressUseReason::Unmodeled;
+};
+
 /// A `udonhl.global` or `udonhl.alloca`.
 struct HostMemoryObject {
   mlir::Operation *definition = nullptr;
@@ -122,6 +190,10 @@ struct HostMemoryObject {
   /// Byte size of an internal, address space 0 global: closed-world state.
   std::optional<uint64_t> bytes;
   std::vector<HostStoreRecord> stores;
+  /// Every access that may reach it, in program order.
+  std::vector<HostAccessRecord> accesses;
+  /// The uses of its addresses that are not accesses, in program order.
+  std::vector<HostAddressUse> otherUses;
   /// Its address reached something the analysis does not follow.
   bool exposed = false;
   /// An untracked operation was handed its address.
@@ -132,7 +204,8 @@ class HostPointsTo {
 public:
   explicit HostPointsTo(mlir::ModuleOp module);
 
-  /// Propagates to a fixed point.
+  /// Propagates to a fixed point, then records the accesses and the other
+  /// address uses of every object.
   void run();
 
   /// What `value` may be. A value the analysis never reached has no
@@ -185,6 +258,9 @@ private:
   void visit(mlir::func::FuncOp function);
   void forward(mlir::Block *destination, mlir::OperandRange operands);
   void visit(mlir::func::FuncOp function, mlir::Operation *operation);
+  void recordUses();
+  void recordUse(mlir::func::FuncOp function, mlir::OpOperand &operand,
+                 const HostPointsToSet &info);
 
   mlir::ModuleOp module;
   std::vector<std::unique_ptr<HostMemoryObject>> storage;

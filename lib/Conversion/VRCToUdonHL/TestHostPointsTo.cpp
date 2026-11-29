@@ -116,6 +116,43 @@ struct TestHostPointsToPass
                               store.offset.print(os);
                               os << ", " << store.width << ")";
                             });
+      os << "] accesses=[";
+      llvm::interleaveComma(
+          object->accesses, os, [&](const HostAccessRecord &access) {
+            StringRef copy =
+                isa<host::MemmoveOp>(access.operation) ? "memmove" : "memcpy";
+            os << "(";
+            switch (access.kind) {
+            case HostAccessKind::Load:
+              os << "load " << access.type;
+              break;
+            case HostAccessKind::Store:
+              os << "store " << access.type;
+              break;
+            case HostAccessKind::Fill:
+              os << "memset";
+              break;
+            case HostAccessKind::CopyTo:
+              os << copy << "-to";
+              break;
+            case HostAccessKind::CopyFrom:
+              os << copy << "-from";
+              break;
+            }
+            os << ", ";
+            access.offset.print(os);
+            os << ", ";
+            if (access.width)
+              os << access.width;
+            else
+              os << "?";
+            os << ")";
+          });
+      os << "] uses=[";
+      llvm::interleaveComma(object->otherUses, os,
+                            [&](const HostAddressUse &use) {
+                              os << stringifyHostAddressUseReason(use.reason);
+                            });
       os << "]\n";
     }
 

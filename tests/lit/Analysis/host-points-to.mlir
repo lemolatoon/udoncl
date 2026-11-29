@@ -162,3 +162,58 @@ func.func @overwrite(%destination: !udonhl.ptr<0>) -> i32 {
   %value = "udonhl.load"(%unreached) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
   return %value : i32
 }
+
+// -----
+
+// Accesses and the other uses of addresses. Every load, store and memory
+// operation that may reach an object is recorded with the offset class, the
+// width and, for a load or store, the type; a variable-size memory operation
+// has no width. A use of an address that is neither an access nor a flow
+// the analysis follows (an offset, a branch, a call of a defined function, a
+// select or a store of the address) is recorded with its reason.
+"udonhl.global"() <{sym_name = "bytes", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "compared", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "copied", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "masked", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "escaped", storage_type = i32, initial_value = 0 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+
+func.func private @sink(!udonhl.ptr<0>)
+
+// CHECK-LABEL: host-points-to function @uses
+// CHECK: host-points-to objects
+// CHECK-NEXT: @bytes bytes=16 stores=[(0 + 1*i, 1), (4, 8)] accesses=[(load i8, 0 + 1*i, 1), (store i8, 0 + 1*i, 1), (memcpy-from, 0, ?), (memset, 4, 8)] uses=[]
+// CHECK-NEXT: @compared bytes=8 stores=[(0 + 1*i, 1)] accesses=[(memcpy-to, 0, ?), (load i32, 4, 4)] uses=[pointer_to_integer, pointer_compare]
+// CHECK-NEXT: @copied bytes=8 stores=[] accesses=[] uses=[]
+// CHECK-NEXT: @masked bytes=8 stores=[] accesses=[] uses=[pointer_to_integer, masking]
+// CHECK-NEXT: @escaped bytes=4 exposed clobbered stores=[] accesses=[] uses=[escape_to_extern]
+func.func @uses(%index: i32, %size: i32) -> i1 {
+  %bytes = udonhl.address_of @bytes : !udonhl.ptr<0>
+  %element = "udonhl.ptr_add"(%bytes, %index) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %byte = "udonhl.load"(%element) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
+  %one = arith.constant 1 : i32
+  %next = "udonhl.ptr_add"(%element, %one) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  "udonhl.store"(%byte, %next) <{alignment = 1 : i64}> : (i8, !udonhl.ptr<0>) -> ()
+
+  %compared = udonhl.address_of @compared : !udonhl.ptr<0>
+  "udonhl.memcpy"(%compared, %bytes, %size) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
+  %four = arith.constant 4 : i32
+  %second = "udonhl.ptr_add"(%compared, %four) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %word = "udonhl.load"(%second) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  %bits = "udonhl.ptrtoint"(%compared) : (!udonhl.ptr<0>) -> i32
+  %zero = arith.constant 0 : i32
+  %null = arith.cmpi eq, %bits, %zero : i32
+
+  %bytes_tail = "udonhl.ptr_add"(%bytes, %four) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %fill = arith.constant 0 : i8
+  %eight = arith.constant 8 : i32
+  "udonhl.memset"(%bytes_tail, %fill, %eight) : (!udonhl.ptr<0>, i8, i32) -> ()
+
+  %masked = udonhl.address_of @masked : !udonhl.ptr<0>
+  %masked_bits = "udonhl.ptrtoint"(%masked) : (!udonhl.ptr<0>) -> i32
+  %three = arith.constant 3 : i32
+  %alignment = arith.andi %masked_bits, %three : i32
+
+  %escaped = udonhl.address_of @escaped : !udonhl.ptr<0>
+  call @sink(%escaped) : (!udonhl.ptr<0>) -> ()
+  return %null : i1
+}

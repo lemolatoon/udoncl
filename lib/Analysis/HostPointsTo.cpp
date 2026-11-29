@@ -5,6 +5,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/STLExtras.h"
 
@@ -139,6 +140,155 @@ void HostPointsTo::run() {
         visit(function);
     propagateExposure();
   } while (changed);
+  recordUses();
+}
+
+StringRef stringifyHostAddressUseReason(HostAddressUseReason reason) {
+  switch (reason) {
+  case HostAddressUseReason::EscapeToExtern:
+    return "escape_to_extern";
+  case HostAddressUseReason::ReturnedToUdon:
+    return "returned_to_udon";
+  case HostAddressUseReason::RawHeapContract:
+    return "raw_heap_contract";
+  case HostAddressUseReason::VariadicArgument:
+    return "variadic_argument";
+  case HostAddressUseReason::PointerCompare:
+    return "pointer_compare";
+  case HostAddressUseReason::PointerToInteger:
+    return "pointer_to_integer";
+  case HostAddressUseReason::IntegerToPointer:
+    return "integer_to_pointer";
+  case HostAddressUseReason::Masking:
+    return "masking";
+  case HostAddressUseReason::IntegerUse:
+    return "integer_use";
+  case HostAddressUseReason::Unmodeled:
+    return "unmodeled_operation";
+  }
+  llvm_unreachable("unknown address use reason");
+}
+
+/// Every operand of a defined function that may hold an address is either
+/// an access, a flow the propagation followed, or another use.
+void HostPointsTo::recordUses() {
+  for (const std::unique_ptr<HostMemoryObject> &object : storage) {
+    object->accesses.clear();
+    object->otherUses.clear();
+  }
+  for (func::FuncOp function : module.getOps<func::FuncOp>()) {
+    if (function.isExternal())
+      continue;
+    function.walk([&](Operation *operation) {
+      for (OpOperand &operand : operation->getOpOperands()) {
+        const HostPointsToSet &info = pointsTo(operand.get());
+        if (info.addressesObjects())
+          recordUse(function, operand, info);
+      }
+    });
+  }
+}
+
+void HostPointsTo::recordUse(func::FuncOp function, OpOperand &operand,
+                             const HostPointsToSet &info) {
+  Operation *operation = operand.getOwner();
+  unsigned index = operand.getOperandNumber();
+  auto access = [&](HostAccessKind kind, uint64_t width, Type type) {
+    for (const auto &[object, offset] : info.targets)
+      if (object)
+        object->accesses.push_back(
+            {operation, kind, operand.get(), offset, width, type});
+  };
+  auto other = [&](HostAddressUseReason reason) {
+    for (const auto &[object, offset] : info.targets)
+      if (object)
+        object->otherUses.push_back({operation, reason});
+  };
+  auto constantBytes = [](Value bytes) -> uint64_t {
+    APInt constant;
+    if (matchPattern(bytes, m_ConstantInt(&constant)) &&
+        constant.isStrictlyPositive() && constant.getActiveBits() <= 63)
+      return constant.getZExtValue();
+    return 0;
+  };
+  auto addressType = [](Type type) {
+    return isa<host::PtrType>(type) &&
+           cast<host::PtrType>(type).getAddressSpace() == 0;
+  };
+
+  if (auto load = dyn_cast<host::LoadOp>(operation)) {
+    Type type = load.getResult().getType();
+    return access(HostAccessKind::Load, hostPointsToAccessBytes(type), type);
+  }
+  if (auto store = dyn_cast<host::StoreOp>(operation)) {
+    Type type = store.getValue().getType();
+    if (index == 1)
+      return access(HostAccessKind::Store, hostPointsToAccessBytes(type), type);
+    // A stored address is followed into the store records.
+    return;
+  }
+  if (auto fill = dyn_cast<host::MemsetOp>(operation)) {
+    if (index == 0)
+      return access(HostAccessKind::Fill, constantBytes(fill.getByteSize()),
+                    Type());
+    return other(HostAddressUseReason::IntegerUse);
+  }
+  if (isa<host::MemcpyOp, host::MemmoveOp>(operation)) {
+    if (index == 2)
+      return other(HostAddressUseReason::IntegerUse);
+    return access(index == 0 ? HostAccessKind::CopyTo
+                             : HostAccessKind::CopyFrom,
+                  constantBytes(operation->getOperand(2)), Type());
+  }
+  if (isa<host::PtrAddOp, host::LifetimeStartOp, host::LifetimeEndOp>(
+          operation))
+    return;
+  if (isa<arith::SelectOp>(operation)) {
+    if (index == 0)
+      other(HostAddressUseReason::IntegerUse);
+    return;
+  }
+  if (auto branch = dyn_cast<BranchOpInterface>(operation)) {
+    if (!branch.getSuccessorBlockArgument(index))
+      other(HostAddressUseReason::IntegerUse);
+    return;
+  }
+  if (auto call = dyn_cast<func::CallOp>(operation)) {
+    auto callee = module.lookupSymbol<func::FuncOp>(call.getCallee());
+    if (callee && !callee.isExternal())
+      return;
+    return other(HostAddressUseReason::EscapeToExtern);
+  }
+  if (isa<host::CallOp, host::ExternCallOp>(operation))
+    return other(HostAddressUseReason::EscapeToExtern);
+  if (isa<func::ReturnOp>(operation)) {
+    if (function.isPublic())
+      other(HostAddressUseReason::ReturnedToUdon);
+    return;
+  }
+  if (isa<runtime::BufferUploadOp, runtime::BufferReadbackOp,
+          runtime::BufferFillOp, host::StringFromUtf16Op, host::RawWordIndexOp,
+          host::CheckedAssignedBufferResolveOp>(operation))
+    return other(HostAddressUseReason::RawHeapContract);
+  if (isa<host::VaStackSetOp>(operation))
+    return other(HostAddressUseReason::VariadicArgument);
+  if (isa<arith::CmpIOp, host::RefCmpOp>(operation))
+    return other(HostAddressUseReason::PointerCompare);
+  if (isa<host::PtrToIntOp>(operation))
+    return other(HostAddressUseReason::PointerToInteger);
+  if (isa<host::IntToPtrOp>(operation))
+    return other(HostAddressUseReason::IntegerToPointer);
+  if (isa<arith::AndIOp, arith::TruncIOp>(operation))
+    return other(HostAddressUseReason::Masking);
+  if (isa<UnrealizedConversionCastOp>(operation) &&
+      operation->getNumResults() == 1 &&
+      addressType(operation->getResult(0).getType()) &&
+      addressType(operand.get().getType()))
+    return;
+  if (operation->getDialect() &&
+      isa<arith::ArithDialect>(operation->getDialect()))
+    return other(HostAddressUseReason::IntegerUse);
+  other(HostAddressUseReason::Unmodeled);
 }
 
 std::optional<std::pair<HostMemoryObject *, int64_t>>
