@@ -247,11 +247,11 @@ def RewriteIntrinsicsToLibcallsPass
   let summary = "Rewrite LLVM intrinsics without a native Udon lowering to C library calls";
   let description = [{
     Clang emits some C library functions as LLVM intrinsics: the C math
-    functions that cannot set errno (floorf, fmaxf, ...) and memmove. This
-    pass turns every scalar f32 math intrinsic of the LLVM dialect
-    (llvm.intr.floor to @floorf, maxnum to @fmaxf, ...) and every
-    non-volatile llvm.intr.memmove back into an `llvm.call` of its C library
-    function, and declares the function with the C calling convention when
+    functions that cannot set errno (floorf, fmaxf, ...). This pass turns
+    every scalar f32 math intrinsic of the LLVM dialect (llvm.intr.floor to
+    @floorf, maxnum to @fmaxf, ...) back into an `llvm.call` of its C
+    library function, and declares the function with the C calling
+    convention when
     the module has no symbol of that name, so that a Host link library
     resolves it like any other C call. roundeven, rint and nearbyint
     become @rintf: without a floating-point environment the rounding mode
@@ -259,10 +259,9 @@ def RewriteIntrinsicsToLibcallsPass
     exception that only rint raises. `llvm.modf.f32`, whose users extract
     the fraction and the integral part of its structure, becomes a call of
     @modff with a stack slot in the entry block for the integral part,
-    which is loaded after the call. Fast-math flags are dropped, and a
-    64-bit memmove length is truncated to the 32-bit size_t of the Udon ABI.
-    llvm.intr.fabs (expanded natively), memcpy and memset (raised natively)
-    and the f64 and vector forms are left alone. A name taken by a symbol
+    which is loaded after the call. Fast-math flags are dropped.
+    llvm.intr.fabs (expanded natively), memcpy, memmove and memset (raised
+    natively) and the f64 and vector forms are left alone. A name taken by a symbol
     of another type, or an intrinsic inside the function it would call, is
     an error.
   }];

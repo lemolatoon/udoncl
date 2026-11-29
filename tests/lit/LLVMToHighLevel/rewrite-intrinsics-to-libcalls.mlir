@@ -139,23 +139,19 @@ module {
 
 // -----
 
-// memmove has no native Udon lowering: it becomes a call of the C memmove,
-// whose result (the destination) is unused. An i64 length is truncated to
-// the 32-bit size_t of the Udon ABI. A volatile memmove stays.
+// memmove is raised natively, like memcpy and memset (one Buffer.BlockCopy
+// of the raw heap): it stays an intrinsic, and no C memmove is declared.
 
 // CHECK-LABEL: module {
-// CHECK: llvm.func @memmove(!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+// CHECK-NOT: llvm.func @memmove
 // CHECK-LABEL: llvm.func @move(
-// CHECK-SAME: %[[D:[^:]+]]: !llvm.ptr, %[[S:[^:]+]]: !llvm.ptr, %[[N:[^:]+]]: i32, %[[W:[^:]+]]: i64)
-// CHECK: llvm.call @memmove(%[[D]], %[[S]], %[[N]]) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
-// CHECK: %[[T:.+]] = llvm.trunc %[[W]] : i64 to i32
-// CHECK: llvm.call @memmove(%[[D]], %[[S]], %[[T]]) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
-// CHECK: "llvm.intr.memmove"(%[[D]], %[[S]], %[[N]]) <{isVolatile = true}>
+// CHECK: "llvm.intr.memmove"(%{{.+}}, %{{.+}}, %{{.+}}) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i32) -> ()
+// CHECK: "llvm.intr.memmove"(%{{.+}}, %{{.+}}, %{{.+}}) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
+// CHECK-NOT: llvm.call @memmove
 module {
   llvm.func @move(%d: !llvm.ptr, %s: !llvm.ptr, %n: i32, %w: i64) {
     "llvm.intr.memmove"(%d, %s, %n) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i32) -> ()
     "llvm.intr.memmove"(%d, %s, %w) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
-    "llvm.intr.memmove"(%d, %s, %n) <{isVolatile = true}> : (!llvm.ptr, !llvm.ptr, i32) -> ()
     llvm.return
   }
 }

@@ -34,14 +34,3 @@ module {
     llvm.return %r : f32
   }
 }
-
-// -----
-
-// A memmove implemented with the memmove intrinsic would call itself.
-module {
-  llvm.func @memmove(%d: !llvm.ptr, %s: !llvm.ptr, %n: i32) -> !llvm.ptr {
-    // expected-error @below {{cannot rewrite llvm.intr.memmove to a call of 'memmove' inside 'memmove' itself}}
-    "llvm.intr.memmove"(%d, %s, %n) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i32) -> ()
-    llvm.return %d : !llvm.ptr
-  }
-}

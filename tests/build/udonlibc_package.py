@@ -9,15 +9,13 @@ import shutil
 import subprocess
 
 # The library functions the Host calls and udonclc links from the UdonLibC
-# link library. memmove is a call of the library memmove after the libcall
-# intrinsic rewrite; memset and memcpy are LLVM intrinsics that udonclc
+# link library. memcpy, memmove and memset are LLVM intrinsics that udonclc
 # raises natively, so the library definitions are not linked. <ctype.h>
 # defines its functions as extern inline functions (_PICOLIBC_CTYPE_SMALL),
 # so host.c inlines them; library_calls.c calls the library definitions.
 LINKED = [
     'strlen', 'strnlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat',
     'strchr', 'strstr', 'strspn', 'strtok_r', '__strtok_r', 'memchr',
-    'memmove',
     'isalnum', 'isalpha', 'isblank', 'iscntrl', 'isdigit', 'isgraph',
     'islower', 'isprint', 'ispunct', 'isspace', 'isupper', 'isxdigit',
     'tolower', 'toupper',
@@ -47,7 +45,7 @@ MATH_EXTERNS = [
 # Clang emits the builtin abs, labs and llabs as llvm.abs, which udonclc
 # expands natively, so the library definitions are not linked either.
 UNUSED = [
-    'memcpy', 'memset', 'memcmp', 'strncat', 'strrchr', 'strcspn', 'strpbrk',
+    'memcpy', 'memmove', 'memset', 'memcmp', 'strncat', 'strrchr', 'strcspn', 'strpbrk',
     'abs', 'labs', 'llabs',
 ]
 EXPORTS = [

@@ -73,7 +73,8 @@ bool evidenceEscapesThroughGlobal(Operation *operation, int64_t operandIndex) {
   if ((name == "udonhl.store" || name == "llvm.store") && operandIndex == 0 &&
       operation->getNumOperands() >= 2)
     return isGlobalBacked(operation->getOperand(1));
-  if ((name == "udonhl.memcpy" || name == "llvm.intr.memcpy") &&
+  if ((name == "udonhl.memcpy" || name == "llvm.intr.memcpy" ||
+       name == "udonhl.memmove" || name == "llvm.intr.memmove") &&
       operandIndex == 1 && operation->getNumOperands() >= 2)
     return isGlobalBacked(operation->getOperand(0));
   return false;

@@ -1,9 +1,11 @@
 // Clang emits some C library functions as LLVM intrinsics: the f32 math
-// functions that cannot set errno (floorf, fmaxf, modff, ...) and memmove. Udon
-// has no native lowering for them: they are implemented by the C library
-// (UdonLibC extern stubs or Picolibc code) that is linked into the Host with
+// functions that cannot set errno (floorf, fmaxf, modff, ...). Udon has no
+// native lowering for them: they are implemented by the C library (UdonLibC
+// extern stubs or Picolibc code) that is linked into the Host with
 // LinkHostLibraries. This pass turns those intrinsics back into calls of
 // their C functions so that the linker resolves them like any other C call.
+// memcpy, memmove and memset stay intrinsics: vrc-raise-llvm-raw-memory
+// raises them natively.
 
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -86,7 +88,6 @@ struct RewriteIntrinsicsToLibcallsPass
   void runOnOperation() override {
     ModuleOp module = getOperation();
     SmallVector<std::pair<Operation *, StringRef>> math;
-    SmallVector<LLVM::MemmoveOp> moves;
     SmallVector<
         std::pair<LLVM::CallIntrinsicOp, SmallVector<LLVM::ExtractValueOp>>>
         splits;
@@ -99,17 +100,11 @@ struct RewriteIntrinsicsToLibcallsPass
           splits.push_back({intrinsic, std::move(*extracts)});
         return;
       }
-      if (auto move = dyn_cast<LLVM::MemmoveOp>(op)) {
-        // A volatile memmove keeps its intrinsic and is rejected later.
-        if (!move.getIsVolatile())
-          moves.push_back(move);
-        return;
-      }
       StringRef name = mathLibcallName(op);
       if (!name.empty() && isScalarF32(op))
         math.push_back({op, name});
     });
-    if (math.empty() && moves.empty() && splits.empty())
+    if (math.empty() && splits.empty())
       return;
 
     SymbolTable symbols(module);
@@ -128,27 +123,8 @@ struct RewriteIntrinsicsToLibcallsPass
       op->replaceAllUsesWith(call);
       op->erase();
     }
-    // void *memmove(void *, const void *, size_t), with the 32-bit size_t of
-    // the Udon ABI.
     auto pointer = LLVM::LLVMPointerType::get(module.getContext());
     Type i32 = builder.getI32Type();
-    auto memmoveType =
-        LLVM::LLVMFunctionType::get(pointer, {pointer, pointer, i32});
-    for (LLVM::MemmoveOp move : moves) {
-      FailureOr<LLVM::LLVMFuncOp> function =
-          getOrDeclare(move, "memmove", memmoveType, symbols, builder);
-      if (failed(function))
-        return signalPassFailure();
-      builder.setInsertionPoint(move);
-      Value length = move.getLen();
-      // The Udon raw address space is limited to signed i32, so every
-      // representable i64 length is exact as i32.
-      if (!length.getType().isInteger(32))
-        length = LLVM::TruncOp::create(builder, move.getLoc(), i32, length);
-      createCall(builder, move.getLoc(), *function,
-                 {move.getDst(), move.getSrc(), length});
-      move.erase();
-    }
     // float modff(float, float *): the integral part is stored through the
     // pointer, here a stack slot in the entry block that is loaded after the
     // call.

@@ -1728,7 +1728,7 @@ LogicalResult rejectUnlinkedOpenCLHostCalls(const llvm::Module &module) {
 }
 
 /// Turns the intrinsics Clang emits for C library functions without a
-/// native Udon lowering (f32 math such as floorf and fmaxf, memmove) of the
+/// native Udon lowering (f32 math such as floorf and fmaxf) of the
 /// imported C Host back into C calls, so that the Host link libraries
 /// resolve them like any other C call.
 LogicalResult rewriteUnityHostLibcallIntrinsics(ModuleOp host,

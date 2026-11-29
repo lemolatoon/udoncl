@@ -15,6 +15,7 @@
 #include "llvm/Support/MathExtras.h"
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 using namespace mlir;
 
@@ -1041,14 +1042,20 @@ struct PointerSwitchPattern : OpConversionPattern<LLVM::SwitchOp> {
   }
 };
 
-struct MemcpyPattern : OpConversionPattern<LLVM::MemcpyOp> {
-  using OpConversionPattern::OpConversionPattern;
+/// llvm.intr.memcpy to udonhl.memcpy and llvm.intr.memmove to
+/// udonhl.memmove, with the length as the i32 size_t of the Udon ABI.
+template <typename SourceOp, typename TargetOp>
+struct MemoryCopyPattern : OpConversionPattern<SourceOp> {
+  using OpConversionPattern<SourceOp>::OpConversionPattern;
+  using OpAdaptor = typename SourceOp::Adaptor;
 
   LogicalResult
-  matchAndRewrite(LLVM::MemcpyOp op, OpAdaptor adaptor,
+  matchAndRewrite(SourceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    StringRef name =
+        std::is_same_v<SourceOp, LLVM::MemmoveOp> ? "memmove" : "memcpy";
     if (op.getIsVolatile())
-      return reject(op, "volatile memcpy is not implemented");
+      return reject(op, ("volatile " + name + " is not implemented").str());
     Value length = adaptor.getLen();
     // SPIR C represents size_t as i64, while the Udon raw address space is
     // deliberately limited to signed i32. Any copy representable by that
@@ -1057,9 +1064,8 @@ struct MemcpyPattern : OpConversionPattern<LLVM::MemcpyOp> {
       length = arith::TruncIOp::create(rewriter, op.getLoc(),
                                        rewriter.getI32Type(), length);
     if (!length.getType().isInteger(32))
-      return reject(op, "memcpy length must use the 32-bit Udon ABI");
-    OperationState state(op.getLoc(),
-                         ::vrc::udonhl::MemcpyOp::getOperationName());
+      return reject(op, (name + " length must use the 32-bit Udon ABI").str());
+    OperationState state(op.getLoc(), TargetOp::getOperationName());
     state.addOperands({adaptor.getDst(), adaptor.getSrc(), length});
     rewriter.create(state);
     rewriter.eraseOp(op);
@@ -1139,7 +1145,7 @@ struct RaiseLLVMRawMemoryPass
     target.addIllegalOp<LLVM::AllocaOp, LLVM::GEPOp, LLVM::LoadOp,
                         LLVM::StoreOp, LLVM::PtrToIntOp, LLVM::IntToPtrOp,
                         LLVM::GlobalOp, LLVM::AddressOfOp>();
-    target.addIllegalOp<LLVM::MemcpyOp, LLVM::MemsetOp>();
+    target.addIllegalOp<LLVM::MemcpyOp, LLVM::MemmoveOp, LLVM::MemsetOp>();
     target.addDynamicallyLegalOp<LLVM::ZeroOp>([](LLVM::ZeroOp op) {
       return !isa<LLVM::LLVMPointerType>(op.getType());
     });
@@ -1174,7 +1180,9 @@ struct RaiseLLVMRawMemoryPass
                  NullAddressSpaceCastPattern, PointerSelectPattern,
                  PointerBranchPattern, PointerCondBranchPattern,
                  PointerSwitchPattern>(converter, &getContext());
-    patterns.add<MemcpyPattern>(converter, &getContext());
+    patterns.add<MemoryCopyPattern<LLVM::MemcpyOp, ::vrc::udonhl::MemcpyOp>,
+                 MemoryCopyPattern<LLVM::MemmoveOp, ::vrc::udonhl::MemmoveOp>>(
+        converter, &getContext());
     patterns.add<MemsetPattern>(converter, &getContext());
     patterns.add<EraseLifetimePattern<LLVM::LifetimeStartOp>,
                  EraseLifetimePattern<LLVM::LifetimeEndOp>>(converter,

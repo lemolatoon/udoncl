@@ -131,8 +131,8 @@ UDONCL_EXPORT int measure(int first) {
 
 UDONCL_EXPORT float scaled(float value) { return floor_scaled(value, 2.0f); }
 
-// Clang emits memmove as llvm.memmove, which becomes a call of the library
-// memmove.
+// Clang emits memmove as llvm.memmove, which udonclc raises natively: the
+// library memmove is not called.
 void *memmove(void *, const void *, size_t);
 
 UDONCL_EXPORT int shift(int count) {
@@ -364,6 +364,8 @@ def main():
     assert FLOOR_EXTERN in uasm, uasm
     library_host_ir = harness.llvm_text('library-host', LIBRARY_HOST)
     assert 'llvm.memmove' in library_host_ir, library_host_ir
+    assert ('SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_'
+            'SystemInt32_SystemInt32__SystemVoid') in uasm, uasm
     assert SQRT_EXTERN not in uasm, uasm
     # A link library has no program, exports or public buffers.
     exporting = harness.host('exporting', EXPORTING_LIBRARY_C, LIBRARY_FLAGS)
