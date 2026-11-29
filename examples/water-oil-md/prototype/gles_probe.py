@@ -5,6 +5,7 @@ Python PyOpenGL, EGL/GLES, glslangValidator and SPIRV-Cross on PATH.
 """
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -79,7 +80,7 @@ def texture(width, height, storage, pixels=None):
     return handle
 
 
-def draw(compiled, width, height, output, sources, eye=None):
+def draw(compiled, width, height, output, sources, uniforms=None):
     GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
                               GL.GL_TEXTURE_2D, output, 0)
     status = GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER)
@@ -100,8 +101,15 @@ def draw(compiled, width, height, output, sources, eye=None):
             GL.glBindTexture(GL.GL_TEXTURE_2D, matches[0])
             GL.glUniform1i(location, unit)
             unit += 1
-        elif eye is not None and "_EyeOffset" in name:
-            GL.glUniform1f(location, eye)
+        elif uniforms:
+            field = name.rsplit(".", 1)[-1]
+            if field in uniforms:
+                if kind == GL.GL_FLOAT:
+                    GL.glUniform1f(location, uniforms[field])
+                elif kind == GL.GL_INT:
+                    GL.glUniform1i(location, uniforms[field])
+                else:
+                    raise RuntimeError(f"Unexpected uniform type for {name}")
     GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
 
 
@@ -137,6 +145,31 @@ def reference(particles):
         yield x + scale * force[0], y + scale * force[1] - 0.0003, z + scale * force[2], species
 
 
+@contextmanager
+def gles_context():
+    display = EGL.eglGetDisplay(EGL.EGL_DEFAULT_DISPLAY)
+    EGL.eglInitialize(display, None, None)
+    EGL.eglBindAPI(EGL.EGL_OPENGL_ES_API)
+    attributes = (EGL.EGLint * 5)(EGL.EGL_RENDERABLE_TYPE, 0x0040,
+                                 EGL.EGL_SURFACE_TYPE, EGL.EGL_PBUFFER_BIT, EGL.EGL_NONE)
+    config_count = EGL.EGLint()
+    configs = (EGL.EGLConfig * 1)()
+    EGL.eglChooseConfig(display, attributes, configs, 1, config_count)
+    assert config_count.value
+    parameters = (EGL.EGLint * 3)(EGL.EGL_CONTEXT_CLIENT_VERSION, 3, EGL.EGL_NONE)
+    context = EGL.eglCreateContext(display, configs[0], EGL.EGL_NO_CONTEXT, parameters)
+    EGL.eglMakeCurrent(display, EGL.EGL_NO_SURFACE, EGL.EGL_NO_SURFACE, context)
+    try:
+        print(f"{GL.glGetString(GL.GL_RENDERER).decode()} / {GL.glGetString(GL.GL_VERSION).decode()}")
+        GL.glBindVertexArray(GL.glGenVertexArrays(1))
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, GL.glGenFramebuffers(1))
+        yield
+    finally:
+        EGL.eglMakeCurrent(display, EGL.EGL_NO_SURFACE, EGL.EGL_NO_SURFACE, EGL.EGL_NO_CONTEXT)
+        EGL.eglDestroyContext(display, context)
+        EGL.eglTerminate(display)
+
+
 def run(args):
     manifest = json.loads((args.artifact / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["ready_for_unity"] and manifest["program"]["texel_format"] == "rgba32_float"
@@ -162,23 +195,8 @@ float4 frag(float4 position : SV_POSITION) : SV_Target {
     args.output.mkdir(parents=True, exist_ok=True)
     translations = [fragment(source, name, args.output) for source, name in zip(sources, names)]
 
-    display = EGL.eglGetDisplay(EGL.EGL_DEFAULT_DISPLAY)
-    EGL.eglInitialize(display, None, None)
-    EGL.eglBindAPI(EGL.EGL_OPENGL_ES_API)
-    attributes = (EGL.EGLint * 5)(EGL.EGL_RENDERABLE_TYPE, 0x0040,
-                                 EGL.EGL_SURFACE_TYPE, EGL.EGL_PBUFFER_BIT, EGL.EGL_NONE)
-    config_count = EGL.EGLint()
-    configs = (EGL.EGLConfig * 1)()
-    EGL.eglChooseConfig(display, attributes, configs, 1, config_count)
-    assert config_count.value
-    parameters = (EGL.EGLint * 3)(EGL.EGL_CONTEXT_CLIENT_VERSION, 3, EGL.EGL_NONE)
-    context = EGL.eglCreateContext(display, configs[0], EGL.EGL_NO_CONTEXT, parameters)
-    EGL.eglMakeCurrent(display, EGL.EGL_NO_SURFACE, EGL.EGL_NO_SURFACE, context)
-    try:
-        print(f"{GL.glGetString(GL.GL_RENDERER).decode()} / {GL.glGetString(GL.GL_VERSION).decode()}")
+    with gles_context():
         simulate, upload, copy, readback, render = [program(source) for source in translations]
-        GL.glBindVertexArray(GL.glGenVertexArrays(1))
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, GL.glGenFramebuffers(1))
         original = state()
         packed = b"".join(struct.pack("<4f", *particle) for particle in original)
         upload_bytes = texture(64, 1, GL.GL_RGBA8, packed)
@@ -200,7 +218,7 @@ float4 frag(float4 position : SV_POSITION) : SV_Target {
         image = texture(40, 48, GL.GL_RGBA8)
         images = []
         for eye in (-0.25, 0.25):
-            draw(render, 40, 48, image, {"_Particles": advanced}, eye=eye)
+            draw(render, 40, 48, image, {"_Particles": advanced}, {"_EyeOffset": eye})
             data = pixels(40, 48)
             colors = list(struct.iter_unpack("4B", data))
             assert any(alpha > 100 and blue > red for red, _, blue, alpha in colors)
@@ -209,10 +227,6 @@ float4 frag(float4 position : SV_POSITION) : SV_Target {
             images.append(data)
         assert images[0] != images[1], "the two views should have parallax"
         print("Liquid rendered water, oil, and transparent headspace from both view positions.")
-    finally:
-        EGL.eglMakeCurrent(display, EGL.EGL_NO_SURFACE, EGL.EGL_NO_SURFACE, EGL.EGL_NO_CONTEXT)
-        EGL.eglDestroyContext(display, context)
-        EGL.eglTerminate(display)
 
 
 if __name__ == "__main__":
