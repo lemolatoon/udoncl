@@ -7,8 +7,9 @@ placement pass and the Byte heap), stage 3 (`memcpy`, `memmove` and
 differences of addresses within one Byte heap object done 2026-11-29;
 stage 4 (the Single heap and partial structs over the Int32, Single and
 Byte heaps), stage 5 (the UInt16 heap, and i1 bytes in the Byte heap) and
-stage 6 (once-allocations of a constant size as static objects) done
-2026-11-30; stage 7 not implemented.
+stage 6 (once-allocations of a constant size as static objects) and stage 7
+(clones of out-of-line functions per combination of objects) done
+2026-11-30.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -260,7 +261,7 @@ fine-grained commits. Checks are functional; no performance measurement.
    of the function-pointer specialization, so the objects they reach no
    longer stay raw as `shared_with_raw_memory`; the clone counts and the
    code growth are recorded in `storage-report.json`. Decided 2026-11-29
-   (Q18) as a separate stage after stages 4 to 6; not implemented.
+   (Q18) as a separate stage after stages 4 to 6. Done; see below.
 
 ### VM verification
 
@@ -1000,6 +1001,183 @@ Remaining gaps:
   `tests/lit/UdonHLToUdonAsm/host-allocations-report.mlir`, and the
   `host-once-allocations` build test.
 
+### Stage 7: clones per combination of objects
+
+Done 2026-11-30 (Q18).
+
+- What is context-insensitive. The whole-program inliner of udonclc
+  (`optimizeUnityHostStorage`) inlines every function but the ones kept out
+  of line: `UDONCL_NOINLINE` functions (UdonLibC's printf sinks and engines,
+  `qsort` and `bsearch`, user helpers), may-suspend functions and recursive
+  ones. UdonLibC's `strlen`, `memcpy`, `strcmp` and `memset` are inlined at
+  each call site, so calling them on two buffers already makes two copies;
+  the case of Q18 arises when they are called from a function kept out of
+  line, and for the out-of-line functions themselves.
+- Calls at the placement (the first step). The placement runs after
+  `vrc-lower-host-to-udonhl`, where every call of a defined function is a
+  `udonhl.call`, which `HostPointsTo` treated as an escape: every object
+  passed to an out-of-line function was `escape_to_extern`. A `udonhl.call`
+  with the normal policy is now followed like `func.call`; one that may
+  suspend (the suspended callee keeps the address in its frame) or recurse
+  still escapes, and its callee's parameters are addresses the analysis
+  lost. This alone places objects of the printf tests (the UdonLibC printf
+  Hosts place up to 10 more objects each, the `qsort` Hosts their sorted
+  locals); in the packaged examples only raw reasons change
+  (`escape_to_extern` or `address_exposed` becomes `pointer_compare`,
+  `pointer_to_integer`, `int64_field`, ...), and their `.uasm` is
+  unchanged.
+- The combination of a call site (`vrc-specialize-host-object-arguments`):
+  for each pointer argument, the objects it may reach, and `raw` when it may
+  also reach raw memory (an address the analysis lost, an object the
+  placement does not consider, or one whose storage keeps it raw whatever
+  reaches it: `unsized_storage`, `unserializable_initializer`,
+  `symbol_referenced`, `address_in_scalar_initializer`,
+  `relocated_initializer`, `dynamic_size`). A combination is *wanted* when
+  one of its objects is raw without clones or was born in a clone (an alloca
+  of a cloned caller). A callee whose call sites pass at least two
+  combinations, one of them wanted, gets one clone per wanted combination,
+  `<callee>__<tag>` (the objects of each argument joined by `_`, the
+  arguments by `__`, `raw` for raw memory, `clone<n>` for a tag longer than
+  48 characters). Call sites with equal combinations share the clone, the
+  other call sites keep the original, and an original left without call
+  sites is erased. The calls inside the clones are specialized in turn,
+  with a new analysis per round, up to a fixed point (at most 32 rounds).
+- Only where it places an object. All clones are first made on a copy of
+  the module, and the placement decisions of `vrc-place-host-objects`
+  (`decideHostObjectPlacement`, shared with the placement) are computed on
+  it. A clone is kept when an object of its combination is placed there,
+  together with the clones its call sites are in. The kept clones are made
+  again on a second copy, which replaces the module only when no object
+  placed without clones stays raw; if one does, every wanted combination of
+  the kept functions is tried, and otherwise the module keeps no clone
+  (`cloning_regressed_placement`). Clones whose call sites can share one
+  body are then dropped again: all clones of a function when the original,
+  called from all their call sites, places as much (no object loses its
+  placed copies or gains a raw one) with fewer operations, and one clone
+  when the original it rejoins keeps call sites of its own. The functions
+  cloned last are tried first, at most 16 tries.
+- Not cloned, with the reason in the report: an export (`exported_callee`:
+  Udon calls it with any address); a function called through a function
+  pointer (`indirect_call`: a `vrc.function_id` target, a dispatcher, or a
+  call site in a dispatcher, which merges every indirect call of its
+  signature); a recursive function (`recursive_callee`: on a cycle of calls
+  or called with the recursive policy, it has no single activation per
+  call site); a may-suspend function (`may_suspend_callee`: its frame,
+  spill slots and resume points are per function); and a function with
+  another `vrc.*` attribute, a symbol use that is not a call, or a body
+  with Device (`vrc`, `vrcgpu`), async (`udonhl.frame_*`, `spill_*`,
+  `suspend`, `async_*`) or compiler-annotated operations (`vrc.*`
+  attributes such as the static device-resource provenance), whose
+  identity later passes keep per function (`unsupported_callee`). Their
+  objects keep the placement without clones.
+- Limits (pass options): `max-clones-per-function`, 8 clones of one
+  function of the program (the clones of its clones included;
+  `clone_limit`), and a growth budget, the larger of `max-growth-percent`,
+  25 percent of the operations of the function bodies, and `growth-floor`,
+  256 operations (`clone_growth_limit`). Call sites beyond a limit keep the
+  original. The floor was 4096 first, which let the 1799 operations of
+  UdonLibC's `__udonlibc_string_vfprintf` be cloned twice in a
+  2383-operation Host and tripled its `.uasm` (the udonlibc-printf test
+  guards against an inlined engine); with 256 no printf engine is cloned in
+  the test Hosts. A combination whose clone places nothing is
+  `no_placement_unlocked`.
+- Growth measure: the operations of the function bodies (every operation
+  nested in a `func.func`, right before placement). Unlike a count of
+  `.uasm` instructions it does not depend on the later lowering.
+- Pipeline: udonclc runs the pass right before `vrc-place-host-objects`, in
+  the same pass manager. After the whole-program inliner, the only
+  functions with call sites are the ones kept out of line, and every call
+  site is final; cloning before it would clone functions the inliner copies
+  anyway, and judge combinations on call sites in helpers it later inlines
+  into several callers. After the once-allocation replacement (stage 6),
+  whose static objects are then ordinary globals and whose at-most-once
+  rule counted the calls of the program as written. After the async
+  transform, so no may-suspend function, whose frame and resume points are
+  per function, is cloned. And right before the placement, so the
+  decisions it predicts are those the placement makes on the same IR. The
+  allocas of a clone are objects of their own (`<clone>:alloca<n>`), with
+  static ranges of their own.
+- Report: `storage-report.json` gets `host_function_clones` (the module
+  attribute `vrc.host_function_clones`) when some function is called with
+  two combinations, one of them wanted: `clones` (each with `function`, the
+  function of the program before cloning, `cloned_from`, `clone`,
+  `combination`, a list of `{argument, objects, raw}` with `raw` present
+  only when true, `call_sites` as `<caller>:call<n>`, the n-th call of its
+  caller, and the clone's `operations`), `fallbacks` (`function`, `reason`,
+  `call_sites`), the limits, `growth_budget`, and `operations_before` and
+  `operations_after`.
+
+The `host-object-clones` build test, through the interpreter, calls
+UdonLibC's `strlen`, `memcpy`, `strcmp` and `memset` from `UDONCL_NOINLINE`
+functions on four buffers and on `kept`, whose address the program returns
+as an integer:
+
+| Function | Combinations | Clones | Without clones | With clones |
+| --- | --- | --- | --- | --- |
+| `measure` (`strlen`) | `greeting`, `name`, `copy`, `scratch`, `kept` | 4 (`kept` keeps the original) | all five `pointer_to_integer` (`s - str` over several objects) | the four in the Byte heap, `kept` raw |
+| `duplicate` (`memcpy`) | (`copy`, `greeting`), (`scratch`, `name`), (`kept`, `greeting`) | 3 | shared with the raw `kept` | placed; the copy into `kept` is a Byte heap copy with a raw destination |
+| `same` (`strcmp`) | (`greeting`, `name`), (`copy`, `scratch`), (`kept`, `greeting`) | 3 | shared with the raw `kept` | placed |
+| `clear` (`memset`) | `copy`, `scratch` | 0 (both dropped again: one body places both) | | placed |
+
+The function bodies grow from 121 to 223 operations (10 clones of 5 to 24
+operations).
+
+Example Hosts, with the stage 6 compiler and with stage 7 (placed objects
+of the Byte heap, split objects with their parts, raw objects):
+
+| Host | Stage 6 | Stage 7 | Clones | Most frequent raw reasons, stage 7 |
+| --- | --- | --- | --- | --- |
+| saxpy (packaged) | 2, 5 (Int32 5), 17 | the same | none (no candidate) | `unaccessed` 5, `reinterpreted_access` 5, `pointer_compare` 5, `unmodeled_operation` 2 |
+| onnx-mnist (packaged) | 0, 22 (Int32 22), 50 | the same | none (no candidate) | `unaccessed` 37, `pointer_compare` 5, `int64_field` 4, `relocated_initializer` 3 |
+| water-md (packaged) | 0, 5 (Int32 5), 88 | the same | none; `__vrc_static_clEnqueueWriteBuffer_1_7` on two grids is `unsupported_callee` | `unmodeled_operation` 44, `pointer_compare` 29, `int64_field` 8, `pointer_to_integer` 3 |
+| lfm2-chat (`lfm2-chat-unity-library`) | 24, 96 (Int32 96), 304 | the same | none (no candidate) | `address_exposed` 141, `unaccessed` 74, `pointer_compare` 63, `unmodeled_operation` 21 |
+| TinyLlama tokenizer (`cmake-package-consumer`) | 3, 19 (Int32 18, UInt16 1), 9 | the same | none (no candidate) | `unaccessed` 8, `partial_record_memory_operation` 1 |
+
+Only the raw reasons changed, with the first step (calls followed): in the
+packaged examples 1 to 9 objects move from `escape_to_extern` or
+`address_exposed` to the next reason, in lfm2-chat the 3
+`escape_to_extern` objects (to `pointer_compare`, `pointer_to_integer`
+and `unmodeled_operation`).
+Their `pointer_compare` objects are compared with addresses of other
+objects in inlined code (the handle tables of the OpenCL runtime, the ONNX
+session), which no clone separates. The clones place objects in the
+UdonLibC printf Hosts whose constant formats are expanded into the output
+primitives: `__udonlibc_string_print_text`, `store` and `emit` are cloned
+per text and destination (4 to 11 clones per Host, 92 to 495 operations of
+growth, 4 to 7 more objects placed that were `shared_with_raw_memory`).
+The generic printf Hosts keep their one engine (`clone_growth_limit`).
+
+Remaining gaps:
+
+- The example Hosts place nothing new: their raw objects are raw for
+  comparisons across objects in inlined code, exposure, missing accesses
+  or 64-bit fields, not for out-of-line functions.
+- `UDONCL_NOINLINE` asks for one Udon body; a clone gives it more, bounded
+  only by the growth limits. An engine such as `vfprintf` called on many
+  buffers stays shared and keeps them raw.
+- May-suspend functions are never cloned, and an address passed to one
+  escapes (a call that may suspend is not followed): in the async Hosts
+  every object passed to an async function stays raw.
+- Function pointer targets and recursive functions are not cloned.
+- An address carried in an integer argument is no part of a combination.
+- The pruning drops all clones of a function or single clones; it does not
+  merge two compatible combinations into one clone while keeping a third
+  apart (`duplicate` keeps three clones where two bodies would do).
+- Compile time: the analysis and the placement decisions run once more for
+  every Host, and for a Host with candidates on two or more copies of the
+  module, once more per pruning try.
+- How large initialized tables are placed is unchanged (Q19).
+- Tests: the `udonhl.call` case of `tests/lit/Analysis/host-points-to.mlir`
+  (the normal and the may-suspend policy),
+  `tests/lit/VRCToUdonHL/specialize-host-object-arguments.mlir` (two
+  placeable buffers and two clones, a raw and a placeable buffer and one
+  clone, one clone for two call sites, nested clones to a fixed point,
+  recursion and a function pointer target, a `raw` argument),
+  `tests/lit/VRCToUdonHL/specialize-host-object-arguments-limits.mlir`
+  (`clone_limit` and `clone_growth_limit`),
+  `tests/lit/UdonHLToUdonAsm/host-function-clones-report.mlir`, and the
+  `host-object-clones` build test.
+
 ## Non-goals
 
 Run-time pointer translation or address-range tables, a typed allocator,
@@ -1029,14 +1207,13 @@ checks only).
 - Contracts that could later accept typed heaps: `udonSortFloat` sorting a
   Single heap range directly, `udonhl.string_from_utf16` reading a UInt16
   heap, and asynchronous transfers staged with `BlockCopy`.
-- Context sensitivity of placement: a function that receives both a raw
-  and a Byte heap address (a libc string function called on many buffers)
-  makes every object it reaches `shared_with_raw_memory`; cloning such
-  functions per heap combination is stage 7 (Q18).
+- Context sensitivity of placement: done in stage 7 for the functions kept
+  out of line, by cloning them; see its remaining gaps.
 - The staged initial image doubles the memory of initialized byte tables.
   Decided 2026-11-29 (Q19): it stays as it is. A heap image of its own
   (a manifest field, the `unity/Packages` manifest validation and a binding
   finalizer change) is separate work, revisited only if the doubled bytes
   become a problem.
 - Context sensitivity: the string sinks of every export flow into one
-  `vfprintf`, which merges their objects in a context-insensitive analysis.
+  `vfprintf`, which merges their objects in a context-insensitive analysis;
+  stage 7 does not clone it beyond its growth limit.
