@@ -414,6 +414,46 @@ mlir::LogicalResult vrc::udonhl::ByteHeapCopyOp::verify() {
   return mlir::success();
 }
 
+namespace {
+/// A typed heap is the Int32 or the Single heap; `element`, when given, is
+/// the type of an element it holds: i32 or a pointer of address space 0 in
+/// the Int32 heap, f32 in the Single heap.
+mlir::LogicalResult verifyTypedHeap(mlir::Operation *operation,
+                                    llvm::StringRef heap,
+                                    mlir::Type element = {}) {
+  if (heap != "Int32" && heap != "Single")
+    return operation->emitOpError("heap must be \"Int32\" or \"Single\"");
+  if (!element)
+    return mlir::success();
+  if (heap == "Single") {
+    if (!element.isF32())
+      return operation->emitOpError("the Single heap holds f32 elements");
+    return mlir::success();
+  }
+  auto pointer = mlir::dyn_cast<vrc::udonhl::PtrType>(element);
+  if (!element.isInteger(32) && !(pointer && pointer.getAddressSpace() == 0))
+    return operation->emitOpError(
+        "the Int32 heap holds i32 and address space 0 pointer elements");
+  return mlir::success();
+}
+} // namespace
+
+mlir::LogicalResult vrc::udonhl::TypedHeapLoadOp::verify() {
+  return verifyTypedHeap(*this, getHeap(), getResult().getType());
+}
+
+mlir::LogicalResult vrc::udonhl::TypedHeapStoreOp::verify() {
+  return verifyTypedHeap(*this, getHeap(), getValue().getType());
+}
+
+mlir::LogicalResult vrc::udonhl::TypedHeapCopyOp::verify() {
+  return verifyTypedHeap(*this, getHeap());
+}
+
+mlir::LogicalResult vrc::udonhl::TypedHeapClearOp::verify() {
+  return verifyTypedHeap(*this, getHeap());
+}
+
 mlir::LogicalResult vrc::udonhl::ArrayViewOp::verify() {
   if (getElementByteSize() <= 0)
     return emitOpError("element_byte_size must be positive");

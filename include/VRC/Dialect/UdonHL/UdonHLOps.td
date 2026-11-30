@@ -320,6 +320,63 @@ def UdonHL_ByteHeapFillOp : Op<UdonHL_Dialect, "byte_heap_fill",
     I32:$byte_size);
   let assemblyFormat = "$destination `,` $byte_value `,` $byte_size attr-dict `:` qualified(type($destination))";
 }
+def UdonHL_TypedHeapLoadOp : Op<UdonHL_Dialect, "typed_heap_load",
+    [MemoryEffects<[MemRead]>]> {
+  let summary = "Read one element of the Host Int32 or Single heap";
+  let description = [{
+    The Int32 and Single heaps are a `SystemInt32Array` and a
+    `SystemSingleArray` of the program, separate from the raw heap, that hold
+    the `int32_t`, `uint32_t` and pointer parts and the `float` parts of the
+    Host objects `vrc-place-host-objects` split out of the raw heap; the
+    module attribute `vrc.typed_heaps` describes them. `index` is an element
+    index, which the placement computes at compile time from the record and
+    the field the access reaches; a pointer into such an object is never an
+    element index (`udonhl.typed_heap_store`). `heap` is `"Int32"` (an i32 or
+    pointer result) or `"Single"` (an f32 result, with no bit conversion).
+  }];
+  let arguments = (ins StrAttr:$heap, I32:$index);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$heap `[` $index `]` attr-dict `:` type($result)";
+  let hasVerifier = 1;
+}
+def UdonHL_TypedHeapStoreOp : Op<UdonHL_Dialect, "typed_heap_store",
+    [MemoryEffects<[MemWrite]>]> {
+  let summary = "Write one element of the Host Int32 or Single heap";
+  let description = [{
+    Writes `value` to the element `index` of the heap `heap` (see
+    `udonhl.typed_heap_load`).
+  }];
+  let arguments = (ins AnyType:$value, StrAttr:$heap, I32:$index);
+  let assemblyFormat = "$value `,` $heap `[` $index `]` attr-dict `:` type($value)";
+  let hasVerifier = 1;
+}
+def UdonHL_TypedHeapCopyOp : Op<UdonHL_Dialect, "typed_heap_copy",
+    [MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "Copy elements within the Host Int32 or Single heap";
+  let description = [{
+    Copies `count` elements from the element `source` to the element
+    `destination` of the heap `heap` (see `udonhl.typed_heap_load`), with
+    memmove semantics: one part of the `udonhl.memcpy` or `udonhl.memmove`
+    of whole records of split objects. Its Udon lowering is one
+    `Array.Copy`.
+  }];
+  let arguments = (ins StrAttr:$heap, I32:$destination, I32:$source,
+    I32:$count);
+  let assemblyFormat = "$heap `[` $destination `]` `,` `[` $source `]` `,` $count attr-dict";
+  let hasVerifier = 1;
+}
+def UdonHL_TypedHeapClearOp : Op<UdonHL_Dialect, "typed_heap_clear",
+    [MemoryEffects<[MemWrite]>]> {
+  let summary = "Zero elements of the Host Int32 or Single heap";
+  let description = [{
+    Zeroes `count` elements from the element `index` of the heap `heap` (see
+    `udonhl.typed_heap_load`): one part of the zero `udonhl.memset` of whole
+    records of split objects. Its Udon lowering is one `Array.Clear`.
+  }];
+  let arguments = (ins StrAttr:$heap, I32:$index, I32:$count);
+  let assemblyFormat = "$heap `[` $index `]` `,` $count attr-dict";
+  let hasVerifier = 1;
+}
 def UdonHL_FloatToDoubleBitsOp : Op<UdonHL_Dialect, "float_to_double_bits",
     [Pure]> {
   let summary = "The i64 bits of a float widened to double";

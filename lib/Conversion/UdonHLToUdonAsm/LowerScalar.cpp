@@ -71,11 +71,21 @@ struct GlobalPlan {
   uint64_t base;
 };
 
+/// A SystemInt32Array or SystemSingleArray of the program: the typed globals
+/// RaiseLLVMMemory keeps out of the raw heap, after the parts of the Int32 or
+/// Single heap that vrc-place-host-objects placed in it.
 struct GlobalBankPlan {
   std::string slot;
   Type elementType;
   uint64_t length = 0;
   SmallVector<std::pair<uint64_t, ElementsAttr>> initializers;
+  /// "Int32" or "Single" when the bank is that typed heap; empty otherwise.
+  std::string heap = {};
+  /// The words of the heap's initial image, its first elements (float bits
+  /// in the Single heap); null when the heap starts all zero.
+  DenseI32ArrayAttr image = {};
+  /// The raw-heap byte offset where the image is staged.
+  uint64_t imageBase = 0;
 };
 
 struct ConstantPoolLocation {
@@ -569,7 +579,8 @@ public:
     llvm::SmallSet<std::string, 8> publicNames;
     bool hasCompilerAsyncABI = false;
     if (failed(planUnityBufferPool()) || failed(planByteHeap()) ||
-        failed(planRawMemory()) || failed(planVaStack()))
+        failed(planTypedHeaps()) || failed(planRawMemory()) ||
+        failed(planVaStack()))
       return failure();
     planDispatchMaterials();
     if (module->hasAttr("vrc.debug_compiler_phases")) {
@@ -691,6 +702,9 @@ public:
       if (byteHeapImage)
         llvm::copy(byteHeapImage.asArrayRef(),
                    image.begin() + byteHeapImageBase);
+      for (const GlobalBankPlan &bank : globalBanks)
+        if (bank.image)
+          llvm::copy(typedHeapImageBytes(bank), image.begin() + bank.imageBase);
       for (auto [index, value] : llvm::enumerate(constantPoolValues)) {
         uint64_t byteOffset =
             (constantPoolWordBase + static_cast<uint64_t>(index)) * 4;
@@ -1006,9 +1020,82 @@ private:
   /// itself: the typed global banks, the raw heap unless the binding
   /// initializes it, the va stack and the Byte heap.
   bool needsGlobalInitialization() const {
-    return !globalPlans.empty() ||
+    return !globalBanks.empty() ||
            (rawHeapBytes && !externalRawHeapInitialization) || vaStackWords ||
            byteHeapBytes;
+  }
+
+  /// The little-endian bytes of the initial image of a typed heap.
+  static SmallVector<int8_t> typedHeapImageBytes(const GlobalBankPlan &bank) {
+    SmallVector<int8_t> bytes;
+    for (int32_t word : bank.image.asArrayRef())
+      for (unsigned byte = 0; byte < 4; ++byte)
+        bytes.push_back(static_cast<int8_t>(
+            (static_cast<uint32_t>(word) >> (byte * 8)) & 0xff));
+    return bytes;
+  }
+
+  /// The Int32 and Single heaps hold the parts vrc-place-host-objects split
+  /// out of the raw heap, described by the module attribute
+  /// `vrc.typed_heaps`: `int32` and `single`, each with its `length` and
+  /// `initial_value` (words, float bits in the Single heap), and `objects`
+  /// for the report. They are the typed global banks: the placed parts come
+  /// first and the typed globals of RaiseLLVMMemory follow, so the element
+  /// indices the placement computed need no offset. Like the Byte heap's,
+  /// each image is staged in the raw heap image and copied in with one
+  /// Buffer.BlockCopy.
+  LogicalResult planTypedHeaps() {
+    // The first access of each heap.
+    llvm::StringMap<Operation *> accesses;
+    module.walk([&](Operation *operation) {
+      if (isa<host::TypedHeapLoadOp, host::TypedHeapStoreOp,
+              host::TypedHeapCopyOp, host::TypedHeapClearOp>(operation))
+        accesses.try_emplace(
+            operation->getAttrOfType<StringAttr>("heap").getValue(), operation);
+    });
+    auto heaps = module->getAttrOfType<DictionaryAttr>("vrc.typed_heaps");
+    for (auto [heap, key] : {std::pair<StringRef, StringRef>{"Int32", "int32"},
+                             {"Single", "single"}}) {
+      auto entry = heaps ? heaps.getAs<DictionaryAttr>(key) : DictionaryAttr();
+      if (!entry) {
+        if (Operation *access = accesses.lookup(heap))
+          return access->emitError()
+                 << "a typed heap access requires the " << heap
+                 << " heap of the vrc.typed_heaps module attribute";
+        continue;
+      }
+      auto length = entry.getAs<IntegerAttr>("length");
+      auto image = entry.getAs<DenseI32ArrayAttr>("initial_value");
+      if (!length || length.getInt() <= 0 || length.getInt() > INT32_MAX ||
+          !image || image.size() > length.getInt())
+        return module.emitError()
+               << "the " << heap
+               << " heap of vrc.typed_heaps requires a positive i32 `length` "
+                  "and an `initial_value` no longer than the heap";
+      bool single = heap == "Single";
+      std::string storageKey = single ? "f32" : "i32";
+      std::string slot = "__vrc_global_bank_" + storageKey;
+      addSlot(slot, single ? "SystemSingleArray" : "SystemInt32Array", "null",
+              false);
+      GlobalBankPlan bank{std::move(slot), single ? Type(builder.getF32Type())
+                                                  : Type(builder.getI32Type())};
+      bank.length = static_cast<uint64_t>(length.getInt());
+      bank.heap = heap.str();
+      if (!image.empty())
+        bank.image = image;
+      globalBankIndices.try_emplace(storageKey, globalBanks.size());
+      globalBanks.push_back(std::move(bank));
+    }
+    if (heaps)
+      if (auto objects = heaps.getAs<ArrayAttr>("objects"))
+        splitObjects = objects;
+    return success();
+  }
+
+  /// The typed heap bank `heap` names.
+  StringRef typedHeapSlot(StringRef heap) const {
+    return heap == "Single" ? StringRef("__vrc_global_bank_f32")
+                            : StringRef("__vrc_global_bank_i32");
   }
 
   /// The Byte heap is the SystemByteArray of the Host objects
@@ -1833,6 +1920,20 @@ private:
                                integerField("length", bytes.getInt())})}))}));
       }
     }
+    for (const GlobalBankPlan &bank : globalBanks)
+      if (!bank.heap.empty())
+        typedHeaps.push_back(entry(
+            {stringField("heap", bank.heap), stringField("slot", bank.slot),
+             stringField("element_type", bank.elementType.isF32()
+                                             ? "SystemSingle"
+                                             : "SystemInt32"),
+             integerField("length", bank.length),
+             integerField("initialized_length",
+                          bank.image ? bank.image.size() : 0),
+             integerField("image_base", bank.imageBase)}));
+    // A split object lists its parts as the placement recorded them.
+    if (splitObjects)
+      llvm::append_range(typedHeapObjects, splitObjects);
 
     auto classifiedSlots = [&](const llvm::StringSet<> &names) {
       SmallVector<std::pair<std::string, std::string>> ordered;
@@ -2272,6 +2373,19 @@ private:
       uint64_t imageBytes = static_cast<uint64_t>(byteHeapImage.size());
       rawObjects.push_back({"__vrc_byte_heap_image", "byte_heap_image",
                             "byte_heap_initial_image", cursor, imageBytes, 4});
+      cursor += imageBytes;
+    }
+    // Then the initial images of the Int32 and Single heaps.
+    for (GlobalBankPlan &bank : globalBanks) {
+      if (!bank.image)
+        continue;
+      cursor = llvm::alignTo(cursor, 4);
+      bank.imageBase = cursor;
+      uint64_t imageBytes = 4 * static_cast<uint64_t>(bank.image.size());
+      rawObjects.push_back({bank.heap == "Single" ? "__vrc_single_heap_image"
+                                                  : "__vrc_int32_heap_image",
+                            "typed_heap_image", "typed_heap_initial_image",
+                            cursor, imageBytes, 4});
       cursor += imageBytes;
     }
     // An operation that reads C memory through a pointer it was given, or
@@ -4287,6 +4401,50 @@ private:
                      byteSize, isZeroByte(fill.getByteValue()),
                      constantByteCount(fill.getByteSize()),
                      staticByteHeapAddress(fill.getDestination()));
+          continue;
+        }
+        // An element of the Int32 or Single heap is one Get or Set: the
+        // placement computed its index.
+        if (auto load = dyn_cast<host::TypedHeapLoadOp>(operation)) {
+          bool single = load.getHeap() == "Single";
+          emitPush(load.getLoc(), typedHeapSlot(load.getHeap()));
+          emitPush(load.getLoc(), valueSlots.lookup(load.getIndex()));
+          emitPush(load.getLoc(), valueSlots.lookup(load.getResult()));
+          emitExtern(load.getLoc(),
+                     single ? "SystemSingleArray.__Get__SystemInt32__"
+                              "SystemSingle"
+                            : "SystemInt32Array.__Get__SystemInt32__"
+                              "SystemInt32");
+          continue;
+        }
+        if (auto store = dyn_cast<host::TypedHeapStoreOp>(operation)) {
+          bool single = store.getHeap() == "Single";
+          emitPush(store.getLoc(), typedHeapSlot(store.getHeap()));
+          emitPush(store.getLoc(), valueSlots.lookup(store.getIndex()));
+          emitPush(store.getLoc(), valueSlots.lookup(store.getValue()));
+          emitExtern(store.getLoc(),
+                     single ? "SystemSingleArray.__Set__SystemInt32_"
+                              "SystemSingle__SystemVoid"
+                            : "SystemInt32Array.__Set__SystemInt32_"
+                              "SystemInt32__SystemVoid");
+          continue;
+        }
+        if (auto copy = dyn_cast<host::TypedHeapCopyOp>(operation)) {
+          StringRef heap = typedHeapSlot(copy.getHeap());
+          emitPush(copy.getLoc(), heap);
+          emitPush(copy.getLoc(), valueSlots.lookup(copy.getSource()));
+          emitPush(copy.getLoc(), heap);
+          emitPush(copy.getLoc(), valueSlots.lookup(copy.getDestination()));
+          emitPush(copy.getLoc(), valueSlots.lookup(copy.getCount()));
+          emitExtern(copy.getLoc(),
+                     "SystemArray.__Copy__SystemArray_SystemInt32_SystemArray_"
+                     "SystemInt32_SystemInt32__SystemVoid");
+          continue;
+        }
+        if (auto clear = dyn_cast<host::TypedHeapClearOp>(operation)) {
+          emitArrayClear(clear.getLoc(), typedHeapSlot(clear.getHeap()),
+                         valueSlots.lookup(clear.getIndex()),
+                         valueSlots.lookup(clear.getCount()));
           continue;
         }
         if (auto set = dyn_cast<host::VaStackSetOp>(operation)) {
@@ -7224,6 +7382,9 @@ private:
       }
       if (byteHeapImage)
         emitRawImage(byteHeapImageBase, byteHeapImage.asArrayRef());
+      for (const GlobalBankPlan &bank : globalBanks)
+        if (bank.image)
+          emitRawImage(bank.imageBase, typedHeapImageBytes(bank));
     }
     // The raw heap holds the image of the Byte heap by now.
     if (byteHeapBytes) {
@@ -7264,6 +7425,15 @@ private:
           bank.elementType.isF32()
               ? "SystemSingleArray.__ctor__SystemInt32__SystemSingleArray"
               : "SystemInt32Array.__ctor__SystemInt32__SystemInt32Array");
+      // The raw heap holds the typed heap's image by now: its first
+      // elements, the bits of floats in the Single heap.
+      if (bank.image)
+        emitBlockCopy(
+            location, rawHeapSlot,
+            immutableSlot("SystemInt32", std::to_string(bank.imageBase)),
+            bank.slot, immutableSlot("SystemInt32", "0"),
+            immutableSlot("SystemInt32",
+                          std::to_string(4 * bank.image.size())));
       for (auto [base, initializer] : bank.initializers) {
         uint64_t index = base;
         for (Attribute value : initializer.getValues<Attribute>()) {
@@ -7700,6 +7870,8 @@ private:
   DenseI8ArrayAttr byteHeapImage;
   uint64_t byteHeapImageBase = 0;
   ArrayAttr byteHeapObjects;
+  /// The objects of `vrc.typed_heaps`: the split objects and their parts.
+  ArrayAttr splitObjects;
   unsigned materializationLimit = 0;
   unsigned rawAddressCacheLimit = 0;
   unsigned rawAddressCacheCandidateCount = 0;
