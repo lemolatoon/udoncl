@@ -2094,6 +2094,11 @@ private:
     if (auto allocations =
             module->getAttrOfType<ArrayAttr>("vrc.host_allocations"))
       fields.push_back(builder.getNamedAttr("host_allocations", allocations));
+    // The clones of the functions called on several combinations of objects
+    // (vrc-specialize-host-object-arguments).
+    if (auto clones =
+            module->getAttrOfType<DictionaryAttr>("vrc.host_function_clones"))
+      fields.push_back(builder.getNamedAttr("host_function_clones", clones));
     return entry(fields);
   }
 
