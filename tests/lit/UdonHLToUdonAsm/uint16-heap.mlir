@@ -14,12 +14,10 @@
 // CHECK-DAG: {initial = "null", name = "__vrc_uint16_heap_value", type = "SystemUInt16"}
 // CHECK-DAG: {initial = "65535", name = "[[MASK:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
 // CHECK-DAG: udonasm.typed_heap_initializers = [{element_type = "SystemUInt16", heap = "UInt16", image = array<i8: 1, 0, -2, -1, 3, 0, 0, 0, 0, 0, 0, 0>, initializer = "uint16-heap.bytes", length = 6 : i64, slot = "__vrc_uint16_heap"}]
-// The raw heap holds the raw global @word at bytes 4..7 and, still staged,
-// the UInt16 image (1, -2 as 0xFFFE, 3) at bytes 8..13.
-// CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, -2, -1, 3, 0>
-// CHECK-DAG: {alignment = 4 : i64, base = 8 : i64, bytes = 6 : i64, kind = "typed_heap_image", name = "__vrc_uint16_heap_image", reason = "typed_heap_initial_image"}
+// The raw heap holds only the raw global @word at bytes 4..7.
+// CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0>
 // CHECK-DAG: typed_heap_objects = [{bytes = 12 : i64, kind = "global", logical_base = 2 : i64, name = "halves", parts = [{base = 0 : i64, fields = [0], heap = "UInt16", length = 6 : i64}], stride = 2 : i64}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemUInt16", heap = "UInt16", image_base = 8 : i64, initialized_length = 3 : i64, initializer = "uint16-heap.bytes", length = 6 : i64, slot = "__vrc_uint16_heap"}]
+// CHECK-DAG: typed_heaps = [{element_type = "SystemUInt16", heap = "UInt16", initialized_length = 3 : i64, initializer = "uint16-heap.bytes", length = 6 : i64, slot = "__vrc_uint16_heap"}]
 // CHECK-NOT: SystemUInt16Array.__ctor__
 // CHECK-NOT: SystemBuffer.__BlockCopy
 // CHECK: udonasm.push "__vrc_uint16_heap"

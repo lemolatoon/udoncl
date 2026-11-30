@@ -241,13 +241,15 @@ def main():
     raw = {entry['name']: entry for entry in report['raw_objects']}
     assert not set(sizes) & set(raw), raw
     assert raw['kept']['typed_heap_reason'] == 'pointer_to_integer', raw
-    # The initial image, the reserved zero byte and then the table, is
-    # staged in the raw heap.
-    image = raw['__vrc_byte_heap_image']
-    assert image['bytes'] == 1 + 16, image
-    assert byte_heap['image_base'] == image['base'], (byte_heap, image)
-    assert list(raw_heap[image['base']:image['base'] + 17]) == [0] + DIGITS, \
-        raw_heap
+    # The initial image, the reserved zero byte and then the table, is the
+    # start of the Byte heap's own image, byte-heap.bytes, which holds the
+    # whole heap. Nothing of it is staged in the raw heap.
+    assert '__vrc_byte_heap_image' not in raw, raw
+    assert byte_heap['initializer'] == 'byte-heap.bytes', byte_heap
+    image = (artifact / byte_heap['initializer']).read_bytes()
+    assert len(image) == byte_heap['length'], (len(image), byte_heap)
+    assert list(image[:17]) == [0] + DIGITS, image
+    assert not any(image[17:]), image
     lines = [line.strip() for line in assembly.splitlines()]
     assert 'EXTERN, "SystemByteArray.__Get__SystemInt32__SystemByte"' \
         in lines, assembly

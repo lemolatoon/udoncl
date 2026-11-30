@@ -415,31 +415,37 @@ def main():
     assert not any(entry.get('typed_heap_reason') == 'int16_field'
                    for entry in report['raw_objects']), report['raw_objects']
 
-    # The initial images, staged in the raw heap: the Int32 part of s is
-    # a0, c0, a1, c1, ..., the Single part b0, b1, ..., the Byte part (after
-    # the reserved element 0) tag0, tag1, ...
-    def staged(heap, count, kind):
-        base = heaps[heap]['image_base']
+    # The initial images, one per heap of the whole heap, none staged in
+    # the raw heap: the Int32 part of s is a0, c0, a1, c1, ..., the Single
+    # part b0, b1, ..., the Byte part (after the reserved element 0) tag0,
+    # tag1, ...
+    assert not any(name.endswith('_heap_image') for name in raw), raw
+    sizes = {'Byte': 1, 'UInt16': 2, 'Int32': 4, 'Single': 4}
+    images = {}
+    for heap, entry in heaps.items():
+        images[heap] = (artifact / entry['initializer']).read_bytes()
+        assert len(images[heap]) == sizes[heap] * entry['length'], entry
+
+    def image(heap, count, kind):
         return list(struct.unpack(f'<{count}{kind}',
-                                  raw_heap[base:base + 4 * count]))
+                                  images[heap][:4 * count]))
 
     assert heaps['Int32']['initialized_length'] >= 16, heaps
-    int32 = staged('Int32', 16, 'i')
-    single_image = staged('Single', 8, 'f')
+    int32 = image('Int32', 16, 'i')
+    single_image = image('Single', 8, 'f')
     assert int32[parts('s')['Int32']['base']:][:4] == [1, 2, 3, 4], int32
     assert single_image[parts('s')['Single']['base']:][:2] == [1.5, -2.25], \
         single_image
-    byte_base = heaps['Byte']['image_base'] + parts('s')['Byte']['base']
-    assert list(raw_heap[byte_base:byte_base + 2]) == [ord('x'), ord('y')], \
-        raw_heap
+    byte_base = parts('s')['Byte']['base']
+    assert list(images['Byte'][byte_base:byte_base + 2]) == \
+        [ord('x'), ord('y')], images['Byte']
 
-    # The UInt16 image holds the 16 bits of each element, staged with 2
-    # bytes per element.
+    # The UInt16 image holds the 16 bits of each element, 2 bytes per
+    # element.
     def staged16(name, count):
-        base = heaps['UInt16']['image_base'] + \
-            2 * parts(name)['UInt16']['base']
+        base = 2 * parts(name)['UInt16']['base']
         return list(struct.unpack(f'<{count}H',
-                                  raw_heap[base:base + 2 * count]))
+                                  images['UInt16'][base:base + 2 * count]))
 
     assert staged16('sh', 4) == [1, 65534, 32767, 32768], staged16('sh', 4)
     assert staged16('uh', 3) == [65535, 32768, 7], staged16('uh', 3)

@@ -702,14 +702,6 @@ public:
           return module.emitError("raw global initializer has no heap base");
         llvm::copy(entry.getValue().asArrayRef(), image.begin() + base->second);
       }
-      if (byteHeapImage)
-        llvm::copy(byteHeapImage.asArrayRef(),
-                   image.begin() + byteHeapImageBase);
-      for (const GlobalBankPlan &bank : globalBanks)
-        if (bank.image)
-          llvm::copy(typedHeapImageBytes(bank), image.begin() + bank.imageBase);
-      if (uint16HeapImage)
-        llvm::copy(uint16HeapImageBytes(), image.begin() + uint16HeapImageBase);
       for (auto [index, value] : llvm::enumerate(constantPoolValues)) {
         uint64_t byteOffset =
             (constantPoolWordBase + static_cast<uint64_t>(index)) * 4;
@@ -2018,10 +2010,13 @@ private:
     SmallVector<Attribute> typedHeaps;
     SmallVector<Attribute> typedHeapObjects;
     // With an external initializer, each heap names the file of its image.
-    auto typedHeap = [&](SmallVector<NamedAttribute> fields, StringRef heap) {
+    auto typedHeap = [&](SmallVector<NamedAttribute> fields, StringRef heap,
+                         uint64_t imageBase) {
       if (externalRawHeapInitialization)
         fields.push_back(
             stringField("initializer", typedHeapInitializerPath(heap)));
+      else
+        fields.push_back(integerField("image_base", imageBase));
       return entry(fields);
     };
     if (byteHeapBytes) {
@@ -2030,9 +2025,8 @@ private:
            stringField("element_type", "SystemByte"),
            integerField("length", byteHeapBytes),
            integerField("initialized_length",
-                        byteHeapImage ? byteHeapImage.size() : 0),
-           integerField("image_base", byteHeapImageBase)},
-          "Byte"));
+                        byteHeapImage ? byteHeapImage.size() : 0)},
+          "Byte", byteHeapImageBase));
       for (Attribute attribute : byteHeapObjects) {
         auto object = dyn_cast<DictionaryAttr>(attribute);
         auto name = object ? object.getAs<StringAttr>("name") : StringAttr();
@@ -2061,18 +2055,16 @@ private:
                                            : "SystemInt32"),
            integerField("length", bank.length),
            integerField("initialized_length",
-                        bank.image ? bank.image.size() : 0),
-           integerField("image_base", bank.imageBase)},
-          bank.heap));
+                        bank.image ? bank.image.size() : 0)},
+          bank.heap, bank.imageBase));
     if (uint16HeapLength)
       typedHeaps.push_back(typedHeap(
           {stringField("heap", "UInt16"), stringField("slot", uint16HeapSlot),
            stringField("element_type", "SystemUInt16"),
            integerField("length", uint16HeapLength),
            integerField("initialized_length",
-                        uint16HeapImage ? uint16HeapImage.size() : 0),
-           integerField("image_base", uint16HeapImageBase)},
-          "UInt16"));
+                        uint16HeapImage ? uint16HeapImage.size() : 0)},
+          "UInt16", uint16HeapImageBase));
     // A split object lists its parts as the placement recorded them.
     if (splitObjects)
       llvm::append_range(typedHeapObjects, splitObjects);
@@ -2518,8 +2510,10 @@ private:
       if (result.wasInterrupted())
         return failure();
     }
-    // The initial image of the Byte heap, after every raw object.
-    if (byteHeapImage) {
+    // Without an external initializer, the initial image of the Byte heap
+    // is staged after every raw object; with one, each typed heap has an
+    // image of its own (typedHeapInitializers).
+    if (byteHeapImage && !externalRawHeapInitialization) {
       cursor = llvm::alignTo(cursor, 4);
       byteHeapImageBase = cursor;
       uint64_t imageBytes = static_cast<uint64_t>(byteHeapImage.size());
@@ -2529,7 +2523,7 @@ private:
     }
     // Then the initial images of the Int32 and Single heaps.
     for (GlobalBankPlan &bank : globalBanks) {
-      if (!bank.image)
+      if (!bank.image || externalRawHeapInitialization)
         continue;
       cursor = llvm::alignTo(cursor, 4);
       bank.imageBase = cursor;
@@ -2541,7 +2535,7 @@ private:
       cursor += imageBytes;
     }
     // Then the UInt16 heap's: the 16 bits of each element.
-    if (uint16HeapImage) {
+    if (uint16HeapImage && !externalRawHeapInitialization) {
       cursor = llvm::alignTo(cursor, 4);
       uint16HeapImageBase = cursor;
       uint64_t imageBytes = 2 * static_cast<uint64_t>(uint16HeapImage.size());

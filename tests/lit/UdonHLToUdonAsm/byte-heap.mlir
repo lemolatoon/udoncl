@@ -11,13 +11,12 @@
 // CHECK-DAG: {initial = "null", name = "__vrc_byte_heap_byte", type = "SystemByte"}
 // CHECK-DAG: {initial = "255", name = "[[MASK:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
 // CHECK-DAG: udonasm.typed_heap_initializers = [{element_type = "SystemByte", heap = "Byte", image = array<i8: 7, 8, 9, 0, 0, 0, 0, 0>, initializer = "byte-heap.bytes", length = 8 : i64, slot = "__vrc_byte_heap"}]
-// The raw heap holds the raw global @word at bytes 4..7 and, still staged,
-// the image at bytes 8..10.
-// CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0, 7, 8, 9>
-// CHECK-DAG: {alignment = 4 : i64, base = 8 : i64, bytes = 3 : i64, kind = "byte_heap_image", name = "__vrc_byte_heap_image", reason = "byte_heap_initial_image"}
+// The raw heap holds only the raw global @word at bytes 4..7: nothing of the
+// Byte heap is staged in it.
+// CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0>
 // CHECK-DAG: {alignment = 4 : i64, base = 4 : i64, bytes = 4 : i64, kind = "global", name = "word", reason = "{{[a-z_]+}}", typed_heap_reason = "non_byte_access"}
 // CHECK-DAG: typed_heap_objects = [{bytes = 3 : i64, kind = "global", name = "table", parts = [{base = 0 : i64, heap = "Byte", length = 3 : i64}]}, {bytes = 5 : i64, kind = "alloca", name = "copy:alloca0", parts = [{base = 3 : i64, heap = "Byte", length = 5 : i64}]}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemByte", heap = "Byte", image_base = 8 : i64, initialized_length = 3 : i64, initializer = "byte-heap.bytes", length = 8 : i64, slot = "__vrc_byte_heap"}]
+// CHECK-DAG: typed_heaps = [{element_type = "SystemByte", heap = "Byte", initialized_length = 3 : i64, initializer = "byte-heap.bytes", length = 8 : i64, slot = "__vrc_byte_heap"}]
 // CHECK-NOT: SystemByteArray.__ctor__
 // CHECK-NOT: SystemBuffer.__BlockCopy
 // CHECK: udonasm.push "__vrc_byte_heap"

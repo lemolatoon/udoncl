@@ -6,18 +6,22 @@
 // little-endian elements of the whole array, zeros included. Each heap's
 // slot is public, and the program neither creates it nor needs its length.
 // The Single bank holds the placed part (one zero element) and then the
-// typed global @table, whose -0.0 keeps its bits 0x80000000.
+// typed global @table, whose -0.0 keeps its bits 0x80000000. Nothing is
+// staged in the raw heap, which this program then does not need at all.
 
 // CHECK-DAG: {initial = "null", name = "__vrc_byte_heap", public, type = "SystemByteArray"}
 // CHECK-DAG: {initial = "null", name = "__vrc_global_bank_i32", public, type = "SystemInt32Array"}
 // CHECK-DAG: {initial = "null", name = "__vrc_global_bank_f32", public, type = "SystemSingleArray"}
 // CHECK-DAG: {initial = "null", name = "__vrc_uint16_heap", public, type = "SystemUInt16Array"}
 // CHECK-DAG: udonasm.typed_heap_initializers = [{element_type = "SystemByte", heap = "Byte", image = array<i8: 0, -7, 0, 0>, initializer = "byte-heap.bytes", length = 4 : i64, slot = "__vrc_byte_heap"}, {element_type = "SystemInt32", heap = "Int32", image = array<i8: -2, -1, -1, -1, 0, 0, 0, 0>, initializer = "int32-heap.bytes", length = 2 : i64, slot = "__vrc_global_bank_i32"}, {element_type = "SystemSingle", heap = "Single", image = array<i8: 0, 0, 0, 0, 0, 0, 0, -128, 0, 0, -64, 63>, initializer = "single-heap.bytes", length = 3 : i64, slot = "__vrc_global_bank_f32"}, {element_type = "SystemUInt16", heap = "UInt16", image = array<i8: 1, 0, -2, -1, 0, 0>, initializer = "uint16-heap.bytes", length = 3 : i64, slot = "__vrc_uint16_heap"}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemByte", heap = "Byte", image_base = {{[0-9]+}} : i64, initialized_length = 2 : i64, initializer = "byte-heap.bytes", length = 4 : i64, slot = "__vrc_byte_heap"}, {element_type = "SystemInt32", heap = "Int32", image_base = {{[0-9]+}} : i64, initialized_length = 1 : i64, initializer = "int32-heap.bytes", length = 2 : i64, slot = "__vrc_global_bank_i32"}, {element_type = "SystemSingle", heap = "Single", image_base = 0 : i64, initialized_length = 0 : i64, initializer = "single-heap.bytes", length = 3 : i64, slot = "__vrc_global_bank_f32"}, {element_type = "SystemUInt16", heap = "UInt16", image_base = {{[0-9]+}} : i64, initialized_length = 2 : i64, initializer = "uint16-heap.bytes", length = 3 : i64, slot = "__vrc_uint16_heap"}]
+// CHECK-DAG: raw_heap_bytes = 0 : i64
+// CHECK-DAG: typed_heaps = [{element_type = "SystemByte", heap = "Byte", initialized_length = 2 : i64, initializer = "byte-heap.bytes", length = 4 : i64, slot = "__vrc_byte_heap"}, {element_type = "SystemInt32", heap = "Int32", initialized_length = 1 : i64, initializer = "int32-heap.bytes", length = 2 : i64, slot = "__vrc_global_bank_i32"}, {element_type = "SystemSingle", heap = "Single", initialized_length = 0 : i64, initializer = "single-heap.bytes", length = 3 : i64, slot = "__vrc_global_bank_f32"}, {element_type = "SystemUInt16", heap = "UInt16", initialized_length = 2 : i64, initializer = "uint16-heap.bytes", length = 3 : i64, slot = "__vrc_uint16_heap"}]
 
 // CREATED-NOT: __vrc_byte_heap_length
 // CREATED-NOT: __vrc_uint16_heap_length
 // CREATED-NOT: Array.__ctor__
+// CREATED-NOT: heap_image
+// CREATED-NOT: __vrc_raw_heap
 module attributes {
   vrc.external_raw_heap_initialization,
   vrc.byte_heap = {bytes = 4 : i64, initial_value = array<i8: 0, -7>, objects = [{base = 1 : i64, bytes = 3 : i64, kind = "global", name = "bytes"}]},
