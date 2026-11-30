@@ -76,7 +76,9 @@ module {
 // -----
 
 // Objects that stay in the raw heap, each with the reason. Every one of them
-// is also accessed by an i8 load or store, which alone would place it.
+// is also accessed by an i8 load or store, which alone would place it. The
+// object of words alone is split into the Int32 heap
+// (place-host-objects-split.mlir).
 
 // CHECK-NOT: vrc.byte_heap
 // CHECK-DAG: sym_name = "escaped"{{.*}}vrc.raw_heap_reason = "escape_to_extern"
@@ -85,7 +87,7 @@ module {
 // CHECK-DAG: sym_name = "punned"{{.*}}vrc.raw_heap_reason = "reinterpreted_access"
 // CHECK-DAG: sym_name = "shared"{{.*}}vrc.raw_heap_reason = "shared_with_raw_memory"
 // CHECK-DAG: sym_name = "published"{{.*}}vrc.raw_heap_reason = "address_exposed"
-// CHECK-DAG: sym_name = "words"{{.*}}vrc.raw_heap_reason = "non_byte_access"
+// CHECK-DAG: udonhl.typed_heap_load "Int32"[%{{.+}}] : i32
 // CHECK-DAG: sym_name = "unused"{{.*}}vrc.raw_heap_reason = "unaccessed"
 // CHECK-DAG: "udonhl.alloca"(%{{.+}}) <{alignment = 1 : i64}> {vrc.object_name = "kept:alloca0", vrc.raw_heap_reason = "escape_to_extern"}
 // CHECK-NOT: udonhl.byte_heap
@@ -131,7 +133,7 @@ module {
     %published = udonhl.address_of @published : !udonhl.ptr<0>
     %published_byte = "udonhl.load"(%published) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i8
     "udonhl.store"(%published, %other) <{alignment = 4 : i64}> : (!udonhl.ptr<0>, !udonhl.ptr<0>) -> ()
-    // Only words.
+    // Only words: split.
     %words = udonhl.address_of @words : !udonhl.ptr<0>
     %word = "udonhl.load"(%words) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
     %sum = arith.addi %word, %punned_word : i32
@@ -153,11 +155,13 @@ module {
 // -----
 
 // A relocation of another global's initializer that names a placed object
-// becomes the Byte heap address: plain little-endian bytes of the image.
+// becomes the Byte heap address: plain little-endian bytes of the image. The
+// holder, accessed as a pointer, would be split if its initializer did not
+// hold a relocation.
 
 // CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 5 : i64, initial_value = array<i8: 0, 104, 105, 0, 0>, objects = [{base = 1 : i64, bytes = 4 : i64, kind = "global", name = "text"}]}}
 // CHECK-NOT: relocations
-// CHECK: initial_value = array<i8: 9, 0, 0, 0, 2, 0, 0, 0>{{.*}}sym_name = "names"{{.*}}vrc.raw_heap_reason = "non_byte_access"
+// CHECK: initial_value = array<i8: 9, 0, 0, 0, 2, 0, 0, 0>{{.*}}sym_name = "names"{{.*}}vrc.raw_heap_reason = "relocated_initializer"
 // CHECK-NOT: relocations
 // CHECK-LABEL: func.func @second
 // CHECK: udonhl.byte_heap_load
@@ -182,14 +186,15 @@ module {
 // memcpy, memmove and memset of constant or dynamic size are byte copies:
 // an object they reach is placed when each end can only reach Byte heap
 // objects or only raw memory, and becomes a Byte heap copy or fill. An end
-// in the raw heap (the raw object words) is marked raw. A memory operation
+// in the raw heap (the raw object words, whose copy of a dynamic size is not
+// of whole words) is marked raw. A memory operation
 // whose address may reach a Byte heap candidate or raw memory at run time
 // keeps the candidate raw: bulk_memory_operation for a constant size,
 // variable_size_memory_operation otherwise. Once both of those are raw, the
 // dynamic copy into either of them is a raw end of a Byte heap copy.
 
 // CHECK-LABEL: module attributes {vrc.byte_heap = {bytes = 25 : i64, initial_value = array<i8: 0, 1, 2, 3, 4, 5, 6, 7, 8>, objects = [{base = 1 : i64, bytes = 8 : i64, kind = "global", name = "source"}, {base = 9 : i64, bytes = 8 : i64, kind = "global", name = "target"}, {base = 17 : i64, bytes = 8 : i64, kind = "global", name = "cleared"}]}}
-// CHECK-DAG: sym_name = "words"{{.*}}vrc.raw_heap_reason = "non_byte_access"
+// CHECK-DAG: sym_name = "words"{{.*}}vrc.raw_heap_reason = "partial_record_memory_operation"
 // CHECK-DAG: sym_name = "either"{{.*}}vrc.raw_heap_reason = "bulk_memory_operation"
 // CHECK-DAG: sym_name = "either_dynamic"{{.*}}vrc.raw_heap_reason = "variable_size_memory_operation"
 // CHECK-LABEL: func.func @bulk

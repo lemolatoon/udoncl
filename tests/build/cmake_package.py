@@ -2347,11 +2347,14 @@ def main():
             encoding='utf-8'
         )
     )
+    # The fixed token buffer is a local array of static storage: a raw
+    # object, or an object of the typed heaps.
     assert any(
         item['kind'] == 'alloca'
         and item['bytes'] == 16
         and item['name'].startswith('tokenize_first:')
         for item in raw_tokenizer_storage['raw_objects']
+        + raw_tokenizer_storage['typed_heap_objects']
     )
 
     tinyllama_tokenizer_artifact = (

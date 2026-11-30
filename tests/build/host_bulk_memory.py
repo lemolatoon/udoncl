@@ -33,7 +33,8 @@ static unsigned char bytes[32];
 static unsigned char spare[32];
 /* Raw: the address is observed as an integer. */
 static unsigned char raw[32] __attribute__((aligned(4)));
-/* Raw: words. */
+/* Raw: words, which a copy of a dynamic size that need not be whole words
+   reaches. */
 static int words[8];
 /* Raw: a memory operation may reach it or the raw buffer. */
 static unsigned char either[16];
@@ -356,7 +357,7 @@ def main():
                for name in ('raw', 'words', 'either', 'either_dynamic')}
     assert reasons == {
         'raw': 'pointer_to_integer',
-        'words': 'non_byte_access',
+        'words': 'partial_record_memory_operation',
         'either': 'bulk_memory_operation',
         'either_dynamic': 'variable_size_memory_operation',
     }, reasons

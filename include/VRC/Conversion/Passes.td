@@ -955,19 +955,46 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     `udonhl.byte_heap_fill` and `udonhl.byte_heap_copy` (with `raw_source`
     or `raw_destination` for an end that reaches only raw memory),
     addresses `udonhl.inttoptr` of the base, relocations naming it plain
-    bytes. The other typed heaps are not placed yet.
+    bytes.
 
-    The module attribute `vrc.byte_heap` describes the heap: `bytes` its
-    length, `initial_value` the image of its first bytes (the reserved
-    zero byte, then the initialized globals, laid out first; empty without
-    initialized globals) and `objects` every placed object with its
-    `name`, `kind`, `base` and `bytes`. Every alloca is named
-    `vrc.object_name = "<function>:alloca<n>"` by its position in its
-    function before placement.
+    Any other object is split into partial structs: its record stride is
+    the smallest period of its loads and stores at which every offset class
+    is one field of one type and width, and the fields of each primitive
+    type are one part, an array of structures in the Int32 heap (i32 and
+    pointers), the Single heap (f32) or the Byte heap (i8). A field of
+    another type (i16, i64, i1, f64), an offset class with two types
+    (`inexact_element_index`), an address shared by objects of different
+    layouts or fields, a memory operation that is not of whole records or
+    is a nonzero memset, and a copy whose other end is raw memory or of
+    another layout keep the object raw. Objects of one layout have their
+    parts next to each other in each heap. An address of a split object is
+    a logical byte address in a range after the Byte heap's, and every load
+    or store becomes `udonhl.typed_heap_load` or `udonhl.typed_heap_store`
+    (or a Byte heap access) of the element it reaches, computed from the
+    multipliers of the address or, for an address the IR only gives as a
+    pointer, from its quotient by the stride. A memory operation becomes one
+    `udonhl.typed_heap_copy`, `udonhl.typed_heap_clear` or Byte heap copy or
+    fill per part.
+
+    The module attribute `vrc.byte_heap` describes the Byte heap: `bytes`
+    its length, `initial_value` the image of its first bytes (the reserved
+    zero byte, then the initialized globals and the Byte parts of
+    initialized split objects, laid out first; empty without initialized
+    globals) and `objects` every object placed as a whole with its `name`,
+    `kind`, `base` and `bytes`. `vrc.typed_heaps` describes the Int32 and
+    Single heaps (`int32` and `single`, each with its `length` and the
+    `initial_value` words of its first elements) and the split objects
+    (`objects`, each with its `name`, `kind`, `bytes`, `logical_base`,
+    `stride` and `parts`: the `heap`, `base`, `length` and `fields`, the
+    field offsets, of each). Every alloca is named `vrc.object_name =
+    "<function>:alloca<n>"` by its position in its function before
+    placement.
   }];
   let dependentDialects = ["::vrc::udonhl::UdonHLDialect", "mlir::arith::ArithDialect"];
   let statistics = [
     Statistic<"numPlaced", "num-placed", "Objects moved to the Byte heap">,
+    Statistic<"numSplit", "num-split", "Objects split into partial structs">,
+    Statistic<"numDividedAccesses", "num-divided-accesses", "Accesses whose element divides the address by the record stride">,
     Statistic<"numKeptInRawHeap", "num-kept-in-raw-heap", "Objects left in the raw heap">
   ];
 }
