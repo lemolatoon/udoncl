@@ -969,6 +969,63 @@ def ReplaceOnceHostAllocationsPass
                            "mlir::arith::ArithDialect",
                            "mlir::LLVM::LLVMDialect"];
 }
+def SpecializeHostObjectArgumentsPass : Pass<"vrc-specialize-host-object-arguments", "mlir::ModuleOp"> {
+  let summary = "Clone Host functions per combination of the objects their pointer arguments reach";
+  let description = [{
+    The points-to analysis of Host memory (VRC/Analysis/HostPointsTo.h) is
+    context-insensitive: a function that stays out of line (a
+    `UDONCL_NOINLINE` function, the printf sinks of UdonLibC) and is called
+    on several objects reaches all of them through one parameter, so they
+    relate (`shared_with_raw_memory`, `shared_with_other_layout`, or a
+    `pointer_compare` of two objects) and stay in the raw heap. This pass
+    runs right before vrc-place-host-objects and clones such a function per
+    combination of its call sites: the objects each pointer argument may
+    reach, or `raw` for memory the placement can never move. Each clone sees
+    only one combination, and the calls inside a clone are specialized in
+    turn, up to a fixed point (docs/architecture/host-typed-heaps.md, stage
+    7).
+
+    A clone is `<callee>__<tag>`, the tag naming the objects of each pointer
+    argument; call sites with equal combinations share one clone. Clones are
+    made only where they place an object: the clones are made on a copy of
+    the module, the placement decisions of vrc-place-host-objects are
+    computed on it, and a function keeps its clones only when an object of
+    the combination of one of them is placed there (or when a kept clone is
+    called from one of them). The kept clones are made again on a second
+    copy, which replaces the module only when no object placed without
+    clones stays raw with them. A function called through a function
+    pointer (`vrc.function_id`, a dispatcher), a recursive one, one that may
+    suspend, an export and one whose body holds Device, async or other
+    compiler-annotated operations is not cloned: its objects keep today's
+    placement. At most `max-clones-per-function` clones are made of one
+    function, and the clones may add at most `max-growth-percent` percent
+    of the operations of the function bodies (or `growth-floor` operations,
+    whichever is larger); call sites beyond either keep the original.
+
+    The module attribute `vrc.host_function_clones` records the clones (the
+    `function`, the `clone`, its `combination` of `argument` indices with
+    their `objects` and `raw`, its `call_sites` as `<caller>:call<n>`, and
+    its `operations`), the call sites that kept the original with a
+    `reason`, the limits, and the operations of the function bodies before
+    and after; vrc-lower-udonhl-to-udonasm copies it to
+    `storage-report.json`. A module with no function called on several
+    combinations gets no attribute.
+  }];
+  let dependentDialects = ["::vrc::udonhl::UdonHLDialect"];
+  let options = [
+    Option<"maxClonesPerFunction", "max-clones-per-function", "int64_t",
+           /*default=*/"8", "Largest number of clones of one function">,
+    Option<"maxGrowthPercent", "max-growth-percent", "int64_t",
+           /*default=*/"25",
+           "Largest growth of the operations of the function bodies, in percent">,
+    Option<"growthFloor", "growth-floor", "int64_t", /*default=*/"4096",
+           "Operations the clones may add whatever the percentage">
+  ];
+  let statistics = [
+    Statistic<"numClones", "num-clones", "Functions cloned for a combination of objects">,
+    Statistic<"numFallbacks", "num-fallbacks", "Call sites that kept the original function">
+  ];
+}
 def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
   let summary = "Move Host objects whose every access is typed out of the raw heap";
   let description = [{

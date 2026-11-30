@@ -605,6 +605,12 @@ struct IndexBuilder {
   }
 };
 
+/// Which objects of a module are placed, and why the others stay raw.
+struct Decision {
+  SmallVector<Candidate, 0> candidates;
+  llvm::DenseMap<HostMemoryObject *, unsigned> candidateOf;
+};
+
 struct PlaceHostObjectsPass
     : impl::PlaceHostObjectsPassBase<PlaceHostObjectsPass> {
   void runOnOperation() override {
@@ -615,137 +621,18 @@ struct PlaceHostObjectsPass
     MLIRContext *context = module.getContext();
     Builder builder(context);
 
-    // Name every alloca by its position in its function before any moves.
-    for (func::FuncOp function : module.getOps<func::FuncOp>()) {
-      unsigned index = 0;
-      function.walk([&](host::AllocaOp alloca) {
-        alloca->setAttr(
-            "vrc.object_name",
-            builder.getStringAttr(
-                (function.getSymName() + ":alloca" + Twine(index++)).str()));
-      });
-    }
-
+    nameAllocas(module);
     HostPointsTo analysis(module);
     analysis.run();
-
-    // The globals each global's relocations name.
-    llvm::DenseMap<Operation *, SmallVector<host::GlobalOp>> relocatedBy;
-    for (host::GlobalOp global : module.getOps<host::GlobalOp>())
-      if (auto relocations = global.getRelocations())
-        for (Attribute attribute : *relocations)
-          if (auto relocation = host::GlobalRelocation::parse(attribute);
-              relocation && relocation->symbol)
-            if (Operation *target = SymbolTable::lookupSymbolIn(
-                    module, relocation->symbol.getValue()))
-              relocatedBy[target].push_back(global);
-
-    SmallVector<Candidate, 0> candidates;
-    llvm::DenseMap<HostMemoryObject *, unsigned> candidateOf;
-    for (const std::unique_ptr<HostMemoryObject> &entry : analysis.objects()) {
-      HostMemoryObject *object = entry.get();
-      Candidate candidate;
-      candidate.object = object;
-      if (host::GlobalOp global = object->global) {
-        // A Udon variable and storage outside the raw heap are not raw
-        // objects.
-        if (global->hasAttr("vrc.udon_variable") ||
-            global.getAddressSpace() != 0 || global.getLinkage() != "internal")
-          continue;
-        candidate.name = global.getSymName().str();
-        candidate.kind = "global";
-        std::optional<uint64_t> bytes = global.getObjectByteSize();
-        if (!bytes || !object->bytes) {
-          candidate.reason = "unsized_storage";
-        } else {
-          candidate.bytes = *bytes;
-          FailureOr<SmallVector<int8_t>> image = initialBytes(global, *bytes);
-          if (failed(image))
-            candidate.reason = "unserializable_initializer";
-          else if (llvm::any_of(*image, [](int8_t byte) { return byte; }))
-            candidate.image = std::move(*image);
-        }
-        if (candidate.reason.empty())
-          candidate.reason = symbolReason(module, global, relocatedBy);
-      } else if (auto alloca = dyn_cast<host::AllocaOp>(object->definition)) {
-        candidate.name =
-            alloca->getAttrOfType<StringAttr>("vrc.object_name").str();
-        candidate.kind = "alloca";
-        APInt size;
-        if (!matchPattern(alloca.getByteSize(), m_ConstantInt(&size)) ||
-            !size.isStrictlyPositive() || size.getActiveBits() > 31)
-          candidate.reason = "dynamic_size";
-        else
-          candidate.bytes = size.getZExtValue();
-      } else {
-        continue;
-      }
-      if (candidate.reason.empty())
-        candidate.reason = useReason(*object);
-      if (candidate.reason.empty())
-        candidate.reason =
-            accessReason(analysis, *object, candidate.bytes, candidate.layout);
-      if (candidate.reason.empty() && object->global &&
-          object->global.getRelocations())
-        candidate.reason = "relocated_initializer";
-      if (!candidate.reason.empty())
-        candidate.layout.reset();
-      candidateOf[object] = candidates.size();
-      candidates.push_back(std::move(candidate));
-    }
-
-    // An access that may reach a placed object must reach only placed
-    // objects of its layout: its address is a heap address, and the element
-    // it reaches is known at compile time. Each end of a memory operation
-    // is such an access; a copy of split objects has both ends of one
-    // layout, while a copy of a Byte heap object may have its other end in
-    // the raw heap. Dropping one object can make the accesses of another
-    // shared, so iterate.
+    Decision decision = decide(module, analysis);
+    SmallVector<Candidate, 0> &candidates = decision.candidates;
     auto placeable = [&](HostMemoryObject *object) -> Candidate * {
-      auto found = candidateOf.find(object);
-      if (found == candidateOf.end() ||
+      auto found = decision.candidateOf.find(object);
+      if (found == decision.candidateOf.end() ||
           !candidates[found->second].reason.empty())
         return nullptr;
       return &candidates[found->second];
     };
-    // Whether every target of `pointer` is placed with the layout `key`.
-    auto onlyLayout = [&](Value pointer, StringRef key) {
-      const HostPointsToSet &info = analysis.pointsTo(pointer);
-      return !info.unknown &&
-             llvm::all_of(info.targets, [&](const auto &target) {
-               Candidate *other =
-                   target.first ? placeable(target.first) : nullptr;
-               return other && other->layoutKey() == key;
-             });
-    };
-    // First the addresses shared by objects of different layouts, all at
-    // once: each of them is the reason of both, whichever comes first.
-    SmallVector<std::pair<Candidate *, std::string>> mixed;
-    for (Candidate &candidate : candidates)
-      if (candidate.reason.empty())
-        if (std::string reason = sharedReason(analysis, candidate, placeable,
-                                              onlyLayout, /*layoutsOnly=*/true);
-            !reason.empty())
-          mixed.emplace_back(&candidate, std::move(reason));
-    for (auto &[candidate, reason] : mixed) {
-      candidate->reason = std::move(reason);
-      candidate->layout.reset();
-    }
-    bool changed;
-    do {
-      changed = false;
-      for (Candidate &candidate : candidates) {
-        if (!candidate.reason.empty())
-          continue;
-        std::string reason = sharedReason(analysis, candidate, placeable,
-                                          onlyLayout, /*layoutsOnly=*/false);
-        if (reason.empty())
-          continue;
-        candidate.reason = std::move(reason);
-        candidate.layout.reset();
-        changed = true;
-      }
-    } while (changed);
 
     // The Byte heap. Element 0 is reserved: no object is at the null
     // address, so a placed object's address compares with null as in C.
@@ -1064,6 +951,146 @@ struct PlaceHostObjectsPass
                heapLength, imageLength);
   }
 
+  /// Names every alloca by its position in its function before any moves.
+  static void nameAllocas(ModuleOp module) {
+    Builder builder(module.getContext());
+    for (func::FuncOp function : module.getOps<func::FuncOp>()) {
+      unsigned index = 0;
+      function.walk([&](host::AllocaOp alloca) {
+        alloca->setAttr(
+            "vrc.object_name",
+            builder.getStringAttr(
+                (function.getSymName() + ":alloca" + Twine(index++)).str()));
+      });
+    }
+  }
+
+  /// Which objects of `module` are placed, and why the others stay raw,
+  /// from `analysis` of it.
+  static Decision decide(ModuleOp module, const HostPointsTo &analysis) {
+    // The globals each global's relocations name.
+    llvm::DenseMap<Operation *, SmallVector<host::GlobalOp>> relocatedBy;
+    for (host::GlobalOp global : module.getOps<host::GlobalOp>())
+      if (auto relocations = global.getRelocations())
+        for (Attribute attribute : *relocations)
+          if (auto relocation = host::GlobalRelocation::parse(attribute);
+              relocation && relocation->symbol)
+            if (Operation *target = SymbolTable::lookupSymbolIn(
+                    module, relocation->symbol.getValue()))
+              relocatedBy[target].push_back(global);
+
+    Decision decision;
+    SmallVector<Candidate, 0> &candidates = decision.candidates;
+    llvm::DenseMap<HostMemoryObject *, unsigned> &candidateOf =
+        decision.candidateOf;
+    for (const std::unique_ptr<HostMemoryObject> &entry : analysis.objects()) {
+      HostMemoryObject *object = entry.get();
+      Candidate candidate;
+      candidate.object = object;
+      if (host::GlobalOp global = object->global) {
+        // A Udon variable and storage outside the raw heap are not raw
+        // objects.
+        if (global->hasAttr("vrc.udon_variable") ||
+            global.getAddressSpace() != 0 || global.getLinkage() != "internal")
+          continue;
+        candidate.name = global.getSymName().str();
+        candidate.kind = "global";
+        std::optional<uint64_t> bytes = global.getObjectByteSize();
+        if (!bytes || !object->bytes) {
+          candidate.reason = "unsized_storage";
+        } else {
+          candidate.bytes = *bytes;
+          FailureOr<SmallVector<int8_t>> image = initialBytes(global, *bytes);
+          if (failed(image))
+            candidate.reason = "unserializable_initializer";
+          else if (llvm::any_of(*image, [](int8_t byte) { return byte; }))
+            candidate.image = std::move(*image);
+        }
+        if (candidate.reason.empty())
+          candidate.reason = symbolReason(module, global, relocatedBy);
+      } else if (auto alloca = dyn_cast<host::AllocaOp>(object->definition)) {
+        candidate.name =
+            alloca->getAttrOfType<StringAttr>("vrc.object_name").str();
+        candidate.kind = "alloca";
+        APInt size;
+        if (!matchPattern(alloca.getByteSize(), m_ConstantInt(&size)) ||
+            !size.isStrictlyPositive() || size.getActiveBits() > 31)
+          candidate.reason = "dynamic_size";
+        else
+          candidate.bytes = size.getZExtValue();
+      } else {
+        continue;
+      }
+      if (candidate.reason.empty())
+        candidate.reason = useReason(*object);
+      if (candidate.reason.empty())
+        candidate.reason =
+            accessReason(analysis, *object, candidate.bytes, candidate.layout);
+      if (candidate.reason.empty() && object->global &&
+          object->global.getRelocations())
+        candidate.reason = "relocated_initializer";
+      if (!candidate.reason.empty())
+        candidate.layout.reset();
+      candidateOf[object] = candidates.size();
+      candidates.push_back(std::move(candidate));
+    }
+
+    // An access that may reach a placed object must reach only placed
+    // objects of its layout: its address is a heap address, and the element
+    // it reaches is known at compile time. Each end of a memory operation
+    // is such an access; a copy of split objects has both ends of one
+    // layout, while a copy of a Byte heap object may have its other end in
+    // the raw heap. Dropping one object can make the accesses of another
+    // shared, so iterate.
+    auto placeable = [&](HostMemoryObject *object) -> Candidate * {
+      auto found = candidateOf.find(object);
+      if (found == candidateOf.end() ||
+          !candidates[found->second].reason.empty())
+        return nullptr;
+      return &candidates[found->second];
+    };
+    // Whether every target of `pointer` is placed with the layout `key`.
+    auto onlyLayout = [&](Value pointer, StringRef key) {
+      const HostPointsToSet &info = analysis.pointsTo(pointer);
+      return !info.unknown &&
+             llvm::all_of(info.targets, [&](const auto &target) {
+               Candidate *other =
+                   target.first ? placeable(target.first) : nullptr;
+               return other && other->layoutKey() == key;
+             });
+    };
+    // First the addresses shared by objects of different layouts, all at
+    // once: each of them is the reason of both, whichever comes first.
+    SmallVector<std::pair<Candidate *, std::string>> mixed;
+    for (Candidate &candidate : candidates)
+      if (candidate.reason.empty())
+        if (std::string reason = sharedReason(analysis, candidate, placeable,
+                                              onlyLayout, /*layoutsOnly=*/true);
+            !reason.empty())
+          mixed.emplace_back(&candidate, std::move(reason));
+    for (auto &[candidate, reason] : mixed) {
+      candidate->reason = std::move(reason);
+      candidate->layout.reset();
+    }
+    bool changed;
+    do {
+      changed = false;
+      for (Candidate &candidate : candidates) {
+        if (!candidate.reason.empty())
+          continue;
+        std::string reason = sharedReason(analysis, candidate, placeable,
+                                          onlyLayout, /*layoutsOnly=*/false);
+        if (reason.empty())
+          continue;
+        candidate.reason = std::move(reason);
+        candidate.layout.reset();
+        changed = true;
+      }
+    } while (changed);
+
+    return decision;
+  }
+
   /// Replaces a load, store or memory operation of split objects of
   /// `layoutClass` with the accesses of their parts.
   void rewriteSplitAccess(Operation *operation, ArrayRef<PointerPlan> operands,
@@ -1366,6 +1393,20 @@ struct PlaceHostObjectsPass
 
 std::string hostObjectUseReason(const HostMemoryObject &object) {
   return PlaceHostObjectsPass::useReason(object);
+}
+
+void nameHostAllocas(ModuleOp module) {
+  PlaceHostObjectsPass::nameAllocas(module);
+}
+
+std::vector<HostObjectDecision>
+decideHostObjectPlacement(ModuleOp module, const HostPointsTo &analysis) {
+  Decision decision = PlaceHostObjectsPass::decide(module, analysis);
+  std::vector<HostObjectDecision> decisions;
+  for (Candidate &candidate : decision.candidates)
+    decisions.push_back(
+        {candidate.object, candidate.name, std::move(candidate.reason)});
+  return decisions;
 }
 
 std::string hostObjectAccessReason(const HostPointsTo &analysis,
