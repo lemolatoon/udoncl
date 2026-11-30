@@ -61,6 +61,11 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                 File.ReadAllBytes(Path.Combine(artifactDirectory, "raw-heap.bytes"))
             );
             PublicMnistOnnxRuntimeLifecycleTests.Set(heap, program, "__vrc_raw_heap", rawHeap);
+            PublicMnistOnnxRuntimeLifecycleTests.SetTypedHeapImages(
+                heap,
+                program,
+                artifactDirectory
+            );
 
             Dictionary<int, RenderTexture> buffers = new Dictionary<int, RenderTexture>();
             RenderTexture[] bufferPool = new RenderTexture[artifact.DeviceBuffers.Count];

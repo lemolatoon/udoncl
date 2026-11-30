@@ -430,6 +430,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
             );
             int[] rawHeap = PackRawHeap(rawHeapBytes);
             Set(heap, program, "__vrc_raw_heap", rawHeap);
+            SetTypedHeapImages(heap, program, artifactDirectory);
 
             Texture2D[] staticTensors = new Texture2D[artifact.StaticTensors.Count];
             foreach (ValidatedStaticTensor tensor in artifact.StaticTensors)
@@ -626,6 +627,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                     (byte)(rawHeap[index / 4] >> ((index & 3) * 8)),
                     "Generated Host raw heap differs at byte " + index + "."
                 );
+            AssertTypedHeapImages(program, artifactDirectory);
             float[] logits = new float[expected.Length];
             UdonclArtifactImporter.SetUdonProgramVariable(controller, "binding", binding);
             UdonclArtifactImporter.SetUdonProgramVariable(controller, "input", input);
@@ -1142,6 +1144,93 @@ namespace Lemolatoon.Udoncl.Editor.Tests
             for (int index = 0; index < bytes.Length; ++index)
                 words[index / 4] |= bytes[index] << ((index & 3) * 8);
             return words;
+        }
+
+        /// <summary>
+        /// Sets the initial image of every typed heap the artifact's manifest
+        /// names, as the binding finalizer sets them on the Host's UdonBehaviour.
+        /// </summary>
+        internal static void SetTypedHeapImages(
+            IUdonHeap heap,
+            IUdonProgram program,
+            string artifactDirectory
+        )
+        {
+            foreach (KeyValuePair<string, Array> image in ReadTypedHeapImages(artifactDirectory))
+                switch (image.Value)
+                {
+                    case byte[] bytes:
+                        Set(heap, program, image.Key, bytes);
+                        break;
+                    case ushort[] halves:
+                        Set(heap, program, image.Key, halves);
+                        break;
+                    case int[] words:
+                        Set(heap, program, image.Key, words);
+                        break;
+                    case float[] singles:
+                        Set(heap, program, image.Key, singles);
+                        break;
+                    default:
+                        Assert.Fail("Unsupported typed heap image of " + image.Key);
+                        break;
+                }
+        }
+
+        /// <summary>
+        /// Requires that the Host program holds the typed heap images of the
+        /// artifact as its public variables, bit for bit.
+        /// </summary>
+        internal static void AssertTypedHeapImages(UdonBehaviour program, string artifactDirectory)
+        {
+            foreach (KeyValuePair<string, Array> image in ReadTypedHeapImages(artifactDirectory))
+            {
+                Array actual =
+                    UdonclArtifactImporter.GetUdonProgramVariable(program, image.Key) as Array;
+                Assert.NotNull(actual, "Generated Host program has no typed heap " + image.Key);
+                Assert.AreEqual(image.Value.GetType(), actual.GetType(), image.Key);
+                Assert.AreEqual(image.Value.Length, actual.Length, image.Key);
+                byte[] expectedBytes = new byte[Buffer.ByteLength(image.Value)];
+                byte[] actualBytes = new byte[Buffer.ByteLength(actual)];
+                Buffer.BlockCopy(image.Value, 0, expectedBytes, 0, expectedBytes.Length);
+                Buffer.BlockCopy(actual, 0, actualBytes, 0, actualBytes.Length);
+                CollectionAssert.AreEqual(
+                    expectedBytes,
+                    actualBytes,
+                    "Generated Host typed heap " + image.Key + " differs from its image."
+                );
+            }
+        }
+
+        /// <summary>The slot and the decoded array of each typed heap image.</summary>
+        internal static List<KeyValuePair<string, Array>> ReadTypedHeapImages(
+            string artifactDirectory
+        )
+        {
+            UdonclManifest manifest = JsonUtility.FromJson<UdonclManifest>(
+                File.ReadAllText(Path.Combine(artifactDirectory, "manifest.json"))
+            );
+            Assert.NotNull(manifest);
+            Assert.NotNull(manifest.program);
+            List<KeyValuePair<string, Array>> images = new List<KeyValuePair<string, Array>>();
+            if (manifest.program.typed_heap_initializers == null)
+                return images;
+            foreach (
+                TypedHeapInitializerInfo initializer in manifest.program.typed_heap_initializers
+            )
+                images.Add(
+                    new KeyValuePair<string, Array>(
+                        initializer.slot,
+                        TypedHeapImages.Decode(
+                            initializer.element_type,
+                            File.ReadAllBytes(
+                                Path.Combine(artifactDirectory, initializer.initializer)
+                            ),
+                            initializer.length
+                        )
+                    )
+                );
+            return images;
         }
 
         internal static void Set<T>(IUdonHeap heap, IUdonProgram program, string symbol, T value)

@@ -432,6 +432,284 @@ namespace Lemolatoon.Udoncl.Editor.Tests
             );
         }
 
+        [Test]
+        public void ValidateAcceptsManifestWithoutTypedHeapInitializers()
+        {
+            ValidatedArtifact artifact = ArtifactManifestValidator.Validate(_directory);
+            Assert.NotNull(artifact.TypedHeapInitializers);
+            Assert.AreEqual(0, artifact.TypedHeapInitializers.Count);
+        }
+
+        [Test]
+        public void ValidateAcceptsTypedHeapInitializers()
+        {
+            File.WriteAllBytes(Path.Combine(_directory, "byte-heap.bytes"), new byte[] { 0, 7, 9 });
+            File.WriteAllBytes(Path.Combine(_directory, "single-heap.bytes"), new byte[8]);
+            AddResources(
+                "["
+                    + TypedHeapResource("byte", "byte-heap.bytes", 3)
+                    + ","
+                    + TypedHeapResource("single", "single-heap.bytes", 8)
+                    + "]"
+            );
+            AddProgramProperty(
+                "\"typed_heap_initializers\":["
+                    + TypedHeapEntry("Byte", "__vrc_byte_heap", "SystemByte", 3, "byte-heap.bytes")
+                    + ","
+                    + TypedHeapEntry(
+                        "Single",
+                        "__vrc_global_bank_f32",
+                        "SystemSingle",
+                        2,
+                        "single-heap.bytes"
+                    )
+                    + "]"
+            );
+
+            ValidatedArtifact artifact = ArtifactManifestValidator.Validate(_directory);
+            Assert.AreEqual(2, artifact.TypedHeapInitializers.Count);
+            ValidatedTypedHeapInitializer bytes = artifact.TypedHeapInitializers[0];
+            Assert.AreEqual("Byte", bytes.Heap);
+            Assert.AreEqual("__vrc_byte_heap", bytes.Slot);
+            Assert.AreEqual("SystemByte", bytes.ElementType);
+            Assert.AreEqual(3, bytes.Length);
+            Assert.AreEqual("byte-heap.bytes", bytes.RelativePath);
+            Assert.AreEqual(
+                Path.GetFullPath(Path.Combine(_directory, "byte-heap.bytes")),
+                bytes.AbsolutePath
+            );
+            ValidatedTypedHeapInitializer singles = artifact.TypedHeapInitializers[1];
+            Assert.AreEqual("Single", singles.Heap);
+            Assert.AreEqual("__vrc_global_bank_f32", singles.Slot);
+            Assert.AreEqual(2, singles.Length);
+        }
+
+        // Each case breaks one rule: an unknown heap, an element type of
+        // another heap, an unsafe or empty slot, a length that is not
+        // positive, a path other than the heap's, a resource at another path,
+        // a file shorter or longer than the length, and a recorded size other
+        // than the file's.
+        [TestCase(
+            "Int64",
+            "SystemInt64",
+            "__vrc_int64_heap",
+            1,
+            "int64-heap.bytes",
+            "int64-heap.bytes",
+            8,
+            8
+        )]
+        [TestCase(
+            "Byte",
+            "SystemInt32",
+            "__vrc_byte_heap",
+            2,
+            "byte-heap.bytes",
+            "byte-heap.bytes",
+            8,
+            8
+        )]
+        [TestCase(
+            "Int32",
+            "SystemSingle",
+            "__vrc_global_bank_i32",
+            2,
+            "int32-heap.bytes",
+            "int32-heap.bytes",
+            8,
+            8
+        )]
+        [TestCase("Byte", "SystemByte", "", 2, "byte-heap.bytes", "byte-heap.bytes", 2, 2)]
+        [TestCase("Byte", "SystemByte", "heap slot", 2, "byte-heap.bytes", "byte-heap.bytes", 2, 2)]
+        [TestCase(
+            "Byte",
+            "SystemByte",
+            "__vrc_byte_heap",
+            0,
+            "byte-heap.bytes",
+            "byte-heap.bytes",
+            2,
+            2
+        )]
+        [TestCase(
+            "Byte",
+            "SystemByte",
+            "__vrc_byte_heap",
+            -2,
+            "byte-heap.bytes",
+            "byte-heap.bytes",
+            2,
+            2
+        )]
+        [TestCase("Byte", "SystemByte", "__vrc_byte_heap", 2, "bytes.bytes", "bytes.bytes", 2, 2)]
+        [TestCase(
+            "Byte",
+            "SystemByte",
+            "__vrc_byte_heap",
+            2,
+            "byte-heap.bytes",
+            "other.bytes",
+            2,
+            2
+        )]
+        [TestCase(
+            "UInt16",
+            "SystemUInt16",
+            "__vrc_uint16_heap",
+            2,
+            "uint16-heap.bytes",
+            "uint16-heap.bytes",
+            3,
+            3
+        )]
+        [TestCase(
+            "UInt16",
+            "SystemUInt16",
+            "__vrc_uint16_heap",
+            2,
+            "uint16-heap.bytes",
+            "uint16-heap.bytes",
+            6,
+            6
+        )]
+        [TestCase(
+            "Single",
+            "SystemSingle",
+            "__vrc_global_bank_f32",
+            2,
+            "single-heap.bytes",
+            "single-heap.bytes",
+            7,
+            8
+        )]
+        public void ValidateRejectsMalformedTypedHeapInitializer(
+            string heap,
+            string elementType,
+            string slot,
+            int length,
+            string initializer,
+            string resourcePath,
+            int recordedBytes,
+            int fileBytes
+        )
+        {
+            File.WriteAllBytes(Path.Combine(_directory, resourcePath), new byte[fileBytes]);
+            AddResources(
+                "[" + TypedHeapResource(heap.ToLowerInvariant(), resourcePath, recordedBytes) + "]"
+            );
+            AddProgramProperty(
+                "\"typed_heap_initializers\":["
+                    + TypedHeapEntry(heap, slot, elementType, length, initializer)
+                    + "]"
+            );
+
+            Assert.Throws<InvalidDataException>(() =>
+                ArtifactManifestValidator.Validate(_directory)
+            );
+        }
+
+        [Test]
+        public void ValidateRejectsTypedHeapInitializerWithoutItsResource()
+        {
+            File.WriteAllBytes(Path.Combine(_directory, "int32-heap.bytes"), new byte[8]);
+            AddResources("[" + TypedHeapResource("single", "int32-heap.bytes", 8) + "]");
+            AddProgramProperty(
+                "\"typed_heap_initializers\":["
+                    + TypedHeapEntry(
+                        "Int32",
+                        "__vrc_global_bank_i32",
+                        "SystemInt32",
+                        2,
+                        "int32-heap.bytes"
+                    )
+                    + "]"
+            );
+
+            Assert.Throws<InvalidDataException>(() =>
+                ArtifactManifestValidator.Validate(_directory)
+            );
+        }
+
+        [Test]
+        public void ValidateRejectsTwoInitializersOfOneTypedHeap()
+        {
+            File.WriteAllBytes(Path.Combine(_directory, "byte-heap.bytes"), new byte[2]);
+            AddResources("[" + TypedHeapResource("byte", "byte-heap.bytes", 2) + "]");
+            AddProgramProperty(
+                "\"typed_heap_initializers\":["
+                    + TypedHeapEntry("Byte", "__vrc_byte_heap", "SystemByte", 2, "byte-heap.bytes")
+                    + ","
+                    + TypedHeapEntry(
+                        "Byte",
+                        "__vrc_byte_heap_2",
+                        "SystemByte",
+                        2,
+                        "byte-heap.bytes"
+                    )
+                    + "]"
+            );
+
+            Assert.Throws<InvalidDataException>(() =>
+                ArtifactManifestValidator.Validate(_directory)
+            );
+        }
+
+        [Test]
+        public void ImporterCopiesEveryHeapImageToSources()
+        {
+            File.WriteAllBytes(Path.Combine(_directory, "raw-heap.bytes"), new byte[8]);
+            File.WriteAllBytes(Path.Combine(_directory, "int32-heap.bytes"), new byte[12]);
+            File.WriteAllBytes(Path.Combine(_directory, "uint16-heap.bytes"), new byte[4]);
+            AddResources(
+                "[{\"name\":\"raw_heap_initializer\",\"kind\":\"bytes\","
+                    + "\"path\":\"raw-heap.bytes\",\"bytes\":8},"
+                    + TypedHeapResource("int32", "int32-heap.bytes", 12)
+                    + ","
+                    + TypedHeapResource("uint16", "uint16-heap.bytes", 4)
+                    + "]"
+            );
+            AddProgramProperty(
+                "\"raw_heap_initializer\":\"raw-heap.bytes\","
+                    + "\"raw_heap_slot\":\"__vrc_raw_heap\",\"raw_heap_words\":2,"
+                    + "\"typed_heap_initializers\":["
+                    + TypedHeapEntry(
+                        "Int32",
+                        "__vrc_global_bank_i32",
+                        "SystemInt32",
+                        3,
+                        "int32-heap.bytes"
+                    )
+                    + ","
+                    + TypedHeapEntry(
+                        "UInt16",
+                        "__vrc_uint16_heap",
+                        "SystemUInt16",
+                        2,
+                        "uint16-heap.bytes"
+                    )
+                    + "]"
+            );
+
+            ValidatedArtifact artifact = ArtifactManifestValidator.Validate(_directory);
+            var copies = UdonclArtifactImporter.HeapImageSources(artifact, "Assets/x/Sources");
+            Assert.AreEqual(3, copies.Count);
+            Assert.AreEqual(
+                Path.GetFullPath(Path.Combine(_directory, "raw-heap.bytes")),
+                copies[0].Key
+            );
+            Assert.AreEqual("Assets/x/Sources/raw-heap.bytes", copies[0].Value);
+            Assert.AreEqual(
+                Path.GetFullPath(Path.Combine(_directory, "int32-heap.bytes")),
+                copies[1].Key
+            );
+            Assert.AreEqual("Assets/x/Sources/int32-heap.bytes", copies[1].Value);
+            Assert.AreEqual(
+                Path.GetFullPath(Path.Combine(_directory, "uint16-heap.bytes")),
+                copies[2].Key
+            );
+            Assert.AreEqual("Assets/x/Sources/uint16-heap.bytes", copies[2].Value);
+        }
+
         [TestCase("saxpy.zip.bytes", "saxpy_demo", "unity-udoncl-library", 1)]
         [TestCase("onnx-mnist.zip.bytes", "generic_onnx_mnist", "unity-udoncl-library", 5)]
         [TestCase("water-md.zip.bytes", "water_md", "unity-udoncl-library", 8)]
@@ -540,6 +818,38 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         public void OtherArtifactsDoNotReceivePackagedUsageCode()
         {
             Assert.IsNull(PackagedExampleUsageGenerator.ForProgram("user_library"));
+        }
+
+        private static string TypedHeapResource(string heap, string path, int bytes)
+        {
+            return "{\"name\":\"typed_heap_initializer_"
+                + heap
+                + "\",\"kind\":\"bytes\",\"path\":\""
+                + path
+                + "\",\"bytes\":"
+                + bytes
+                + "}";
+        }
+
+        private static string TypedHeapEntry(
+            string heap,
+            string slot,
+            string elementType,
+            int length,
+            string initializer
+        )
+        {
+            return "{\"heap\":\""
+                + heap
+                + "\",\"slot\":\""
+                + slot
+                + "\",\"element_type\":\""
+                + elementType
+                + "\",\"length\":"
+                + length
+                + ",\"initializer\":\""
+                + initializer
+                + "\"}";
         }
 
         private void AddResources(string resources)

@@ -82,6 +82,45 @@ namespace Lemolatoon.Udoncl.Editor
         public ValidatedTransferScratch TransferScratch { get; internal set; }
         public IList<ValidatedResource> Resources { get; private set; }
         public IList<ValidatedStaticTensor> StaticTensors { get; private set; }
+
+        /// <summary>
+        /// The initial image of each typed heap the program uses; empty when
+        /// the manifest names none.
+        /// </summary>
+        public IList<ValidatedTypedHeapInitializer> TypedHeapInitializers { get; internal set; }
+    }
+
+    /// <summary>
+    /// The initial image of one typed heap of the Host program: the bytes
+    /// resource of its little-endian elements, <c>Length</c> elements of
+    /// <c>ElementType</c>, which the binding sets as the public variable
+    /// <c>Slot</c>.
+    /// </summary>
+    public sealed class ValidatedTypedHeapInitializer
+    {
+        internal ValidatedTypedHeapInitializer(
+            string heap,
+            string slot,
+            string elementType,
+            int length,
+            string relativePath,
+            string absolutePath
+        )
+        {
+            Heap = heap;
+            Slot = slot;
+            ElementType = elementType;
+            Length = length;
+            RelativePath = relativePath;
+            AbsolutePath = absolutePath;
+        }
+
+        public string Heap { get; private set; }
+        public string Slot { get; private set; }
+        public string ElementType { get; private set; }
+        public int Length { get; private set; }
+        public string RelativePath { get; private set; }
+        public string AbsolutePath { get; private set; }
     }
 
     public sealed class ValidatedStaticTensor
@@ -525,6 +564,12 @@ namespace Lemolatoon.Udoncl.Editor
                         "Raw heap initializer metadata and byte resource must match."
                     );
             }
+            List<ValidatedTypedHeapInitializer> typedHeapInitializers =
+                ValidateTypedHeapInitializers(
+                    manifest.program.typed_heap_initializers,
+                    manifest.resources,
+                    resources
+                );
             List<ValidatedStaticTensor> staticTensors = ValidateStaticTensors(
                 manifest.static_tensors,
                 resources
@@ -608,7 +653,102 @@ namespace Lemolatoon.Udoncl.Editor
             );
             artifact.TexelFormat = texelFormat;
             artifact.TransferScratch = transferScratch;
+            artifact.TypedHeapInitializers = typedHeapInitializers;
             return artifact;
+        }
+
+        /// <summary>
+        /// Checks the typed heap images of <c>program.typed_heap_initializers</c>
+        /// as strictly as the raw heap's: each heap at most once with its own
+        /// element type, a unique safe slot, a positive length, and the bytes
+        /// resource <c>typed_heap_initializer_&lt;heap&gt;</c> at the heap's
+        /// fixed path, whose recorded size and file are exactly the length
+        /// times the element size. Nothing is padded or truncated: an image is
+        /// the whole array.
+        /// </summary>
+        private static List<ValidatedTypedHeapInitializer> ValidateTypedHeapInitializers(
+            TypedHeapInitializerInfo[] initializers,
+            ArtifactResourceInfo[] declaredResources,
+            IList<ValidatedResource> resources
+        )
+        {
+            List<ValidatedTypedHeapInitializer> validated =
+                new List<ValidatedTypedHeapInitializer>();
+            HashSet<string> heaps = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> slots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (
+                TypedHeapInitializerInfo initializer in initializers
+                    ?? Array.Empty<TypedHeapInitializerInfo>()
+            )
+            {
+                if (initializer == null)
+                    throw new InvalidDataException("Typed heap initializer entry is null.");
+                int elementBytes = TypedHeapImages.ElementBytes(
+                    initializer.heap,
+                    initializer.element_type
+                );
+                if (elementBytes == 0)
+                    throw new InvalidDataException(
+                        "Typed heap initializer has an unknown heap or an element type "
+                            + "other than its heap's: "
+                            + initializer.heap
+                            + " "
+                            + initializer.element_type
+                    );
+                if (!heaps.Add(initializer.heap))
+                    throw new InvalidDataException(
+                        "Typed heap " + initializer.heap + " has more than one initializer."
+                    );
+                if (!IsSafeIdentifier(initializer.slot) || !slots.Add(initializer.slot))
+                    throw new InvalidDataException(
+                        "Typed heap " + initializer.heap + " needs a unique safe slot."
+                    );
+                long imageBytes = (long)initializer.length * elementBytes;
+                if (initializer.length <= 0 || imageBytes > int.MaxValue)
+                    throw new InvalidDataException(
+                        "Typed heap " + initializer.heap + " needs a positive length."
+                    );
+                string resourceName = TypedHeapImages.ResourceName(initializer.heap);
+                ArtifactResourceInfo declared =
+                    declaredResources == null
+                        ? null
+                        : Array.Find(
+                            declaredResources,
+                            resource =>
+                                resource != null
+                                && resource.name == resourceName
+                                && resource.kind == "bytes"
+                        );
+                ValidatedResource image = null;
+                foreach (ValidatedResource candidate in resources)
+                    if (candidate.Name == resourceName && candidate.Kind == "bytes")
+                        image = candidate;
+                if (
+                    declared == null
+                    || image == null
+                    || initializer.initializer != TypedHeapImages.FileName(initializer.heap)
+                    || declared.path != initializer.initializer
+                    || image.RelativePath != initializer.initializer
+                    || declared.bytes != imageBytes
+                    || new FileInfo(image.AbsolutePath).Length != imageBytes
+                )
+                    throw new InvalidDataException(
+                        "Typed heap "
+                            + initializer.heap
+                            + " initializer metadata and byte resource must match."
+                    );
+                validated.Add(
+                    new ValidatedTypedHeapInitializer(
+                        initializer.heap,
+                        initializer.slot,
+                        initializer.element_type,
+                        initializer.length,
+                        image.RelativePath,
+                        image.AbsolutePath
+                    )
+                );
+            }
+            return validated;
         }
 
         private static readonly Regex DispatchMaterialSlot = new Regex(

@@ -35,6 +35,11 @@ namespace Lemolatoon.Udoncl.Editor.Tests
             Assert.NotNull(vm);
             Assert.IsTrue(vm.LoadProgram(program), "SDK VM rejected the generated library.");
             IUdonHeap heap = vm.InspectHeap();
+            PublicMnistOnnxRuntimeLifecycleTests.SetTypedHeapImages(
+                heap,
+                program,
+                artifact.RootDirectory
+            );
             heap.SetHeapVariable(
                 program.SymbolTable.GetAddressFromSymbol("__0_value__param"),
                 3.0f
@@ -115,6 +120,11 @@ namespace Lemolatoon.Udoncl.Editor.Tests
             heap.SetHeapVariable(
                 program.SymbolTable.GetAddressFromSymbol(manifest.program.raw_heap_slot),
                 PublicMnistOnnxRuntimeLifecycleTests.PackRawHeap(rawHeapBytes)
+            );
+            PublicMnistOnnxRuntimeLifecycleTests.SetTypedHeapImages(
+                heap,
+                program,
+                artifact.RootDirectory
             );
             ExportInfo tokenizer = Array.Find(
                 manifest.exports,

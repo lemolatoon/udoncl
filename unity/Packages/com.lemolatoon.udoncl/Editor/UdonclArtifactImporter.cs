@@ -21,6 +21,37 @@ namespace Lemolatoon.Udoncl.Editor
     {
         private const string GeneratedRoot = "Assets/udoncl-generated";
 
+        /// <summary>
+        /// The heap images the binding finalizer reads from
+        /// <paramref name="sourceDirectory"/>, as pairs of the artifact file and
+        /// its copy: the raw heap's <c>raw-heap.bytes</c> and the image of each
+        /// typed heap under its fixed name, such as <c>byte-heap.bytes</c>.
+        /// </summary>
+        internal static List<KeyValuePair<string, string>> HeapImageSources(
+            ValidatedArtifact artifacts,
+            string sourceDirectory
+        )
+        {
+            List<KeyValuePair<string, string>> copies = new List<KeyValuePair<string, string>>();
+            foreach (ValidatedResource resource in artifacts.Resources)
+                if (resource.Name == "raw_heap_initializer" && resource.Kind == "bytes")
+                    copies.Add(
+                        new KeyValuePair<string, string>(
+                            resource.AbsolutePath,
+                            sourceDirectory + "/raw-heap.bytes"
+                        )
+                    );
+            if (artifacts.TypedHeapInitializers != null)
+                foreach (ValidatedTypedHeapInitializer image in artifacts.TypedHeapInitializers)
+                    copies.Add(
+                        new KeyValuePair<string, string>(
+                            image.AbsolutePath,
+                            sourceDirectory + "/" + TypedHeapImages.FileName(image.Heap)
+                        )
+                    );
+            return copies;
+        }
+
         public static string Import(string artifactDirectory)
         {
             ValidatedArtifact artifacts = ArtifactManifestValidator.Validate(artifactDirectory);
@@ -46,14 +77,16 @@ namespace Lemolatoon.Udoncl.Editor
                         + Path.GetFileName(artifacts.AssemblyAssetPath)
                         + ".txt";
                     transaction.CopyFile(artifacts.AssemblyAssetPath, assemblySourcePath);
+                    foreach (
+                        KeyValuePair<string, string> heapImage in HeapImageSources(
+                            artifacts,
+                            sourceDirectory
+                        )
+                    )
+                        transaction.CopyFile(heapImage.Key, heapImage.Value);
                     foreach (ValidatedResource resource in artifacts.Resources)
                     {
-                        if (resource.Name == "raw_heap_initializer" && resource.Kind == "bytes")
-                            transaction.CopyFile(
-                                resource.AbsolutePath,
-                                sourceDirectory + "/raw-heap.bytes"
-                            );
-                        else if (resource.Kind == "json")
+                        if (resource.Kind == "json")
                         {
                             string resourcePath =
                                 programRoot + "/Resources/" + resource.RelativePath;

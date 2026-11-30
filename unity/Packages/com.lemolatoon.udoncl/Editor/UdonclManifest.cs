@@ -73,6 +73,10 @@ namespace Lemolatoon.Udoncl.Editor
         public string raw_heap_initializer;
         public string raw_heap_slot;
         public int raw_heap_words;
+
+        // The initial image of each typed heap the program uses, absent when
+        // no typed heap has one (docs/architecture/host-typed-heaps.md).
+        public TypedHeapInitializerInfo[] typed_heap_initializers;
         public string static_tensor_table_slot;
         public string binding_source;
         public string binding_namespace;
@@ -80,6 +84,21 @@ namespace Lemolatoon.Udoncl.Editor
         public AsyncCommandInfo async_commands;
         public string texel_format;
         public TransferScratchInfo transfer_scratch;
+    }
+
+    /// <summary>
+    /// The initial image of one typed heap: a bytes resource of the
+    /// little-endian elements of the whole array, which the binding sets as
+    /// the program's public variable <c>slot</c>.
+    /// </summary>
+    [Serializable]
+    internal sealed class TypedHeapInitializerInfo
+    {
+        public string heap;
+        public string slot;
+        public string element_type;
+        public int length;
+        public string initializer;
     }
 
     /// <summary>

@@ -60,6 +60,11 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                 File.ReadAllBytes(Path.Combine(artifactDirectory, "raw-heap.bytes"))
             );
             PublicMnistOnnxRuntimeLifecycleTests.Set(heap, program, "__vrc_raw_heap", rawHeap);
+            PublicMnistOnnxRuntimeLifecycleTests.SetTypedHeapImages(
+                heap,
+                program,
+                artifactDirectory
+            );
 
             Texture2D[] staticTensors = new Texture2D[artifact.StaticTensors.Count];
             foreach (ValidatedStaticTensor tensor in artifact.StaticTensors)

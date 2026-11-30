@@ -334,6 +334,8 @@ namespace Lemolatoon.Udoncl.Editor
                         rawHeap[byteIndex / 4] |= rawHeapBytes[byteIndex] << ((byteIndex & 3) * 8);
                     SetPublicVariable(program, manifest.program.raw_heap_slot, rawHeap);
                 }
+                if (manifest.program != null)
+                    BindTypedHeapImages(program, manifest.program, programRoot);
                 if (
                     manifest.program != null
                     && !string.IsNullOrEmpty(manifest.program.buffer_copy_shader)
@@ -570,6 +572,60 @@ namespace Lemolatoon.Udoncl.Editor
             }
         }
 
+        /// <summary>
+        /// Sets the initial image of every typed heap the manifest names as
+        /// the program's public variable: the array the importer copied to
+        /// <c>Sources/</c>, built bit-exactly from its little-endian bytes.
+        /// The program then neither creates nor fills the heap itself.
+        /// </summary>
+        internal static void BindTypedHeapImages(
+            UdonBehaviour program,
+            ProgramInfo programInfo,
+            string programRoot
+        )
+        {
+            if (programInfo.typed_heap_initializers == null)
+                return;
+            foreach (TypedHeapInitializerInfo initializer in programInfo.typed_heap_initializers)
+            {
+                if (
+                    initializer == null
+                    || TypedHeapImages.ElementBytes(initializer.heap, initializer.element_type) == 0
+                    || string.IsNullOrEmpty(initializer.slot)
+                    || initializer.length <= 0
+                )
+                    throw new InvalidDataException(
+                        "Generated typed heap initializer metadata is malformed."
+                    );
+                string imagePath =
+                    programRoot + "/Sources/" + TypedHeapImages.FileName(initializer.heap);
+                Array image = TypedHeapImages.Decode(
+                    initializer.element_type,
+                    File.ReadAllBytes(imagePath),
+                    initializer.length
+                );
+                switch (image)
+                {
+                    case byte[] bytes:
+                        SetPublicVariable(program, initializer.slot, bytes);
+                        break;
+                    case ushort[] halves:
+                        SetPublicVariable(program, initializer.slot, halves);
+                        break;
+                    case int[] words:
+                        SetPublicVariable(program, initializer.slot, words);
+                        break;
+                    case float[] singles:
+                        SetPublicVariable(program, initializer.slot, singles);
+                        break;
+                    default:
+                        throw new InvalidDataException(
+                            "Generated typed heap initializer has an unsupported element type."
+                        );
+                }
+            }
+        }
+
         private static void SetPublicVariable<T>(UdonBehaviour behaviour, string symbol, T value)
         {
             if (
@@ -598,6 +654,99 @@ namespace Lemolatoon.Udoncl.Editor
                     AssetDatabase.CreateFolder(current, parts[index]);
                 current = next;
             }
+        }
+    }
+
+    /// <summary>
+    /// The initial images of the typed heaps of a Host program
+    /// (docs/architecture/host-typed-heaps.md): one bytes resource per heap,
+    /// the little-endian elements of the whole array.
+    /// </summary>
+    internal static class TypedHeapImages
+    {
+        /// <summary>
+        /// The bytes of one element of <paramref name="heap"/>, or 0 when the
+        /// heap is unknown or <paramref name="elementType"/> is not its
+        /// element type.
+        /// </summary>
+        internal static int ElementBytes(string heap, string elementType)
+        {
+            switch (heap)
+            {
+                case "Byte":
+                    return elementType == "SystemByte" ? 1 : 0;
+                case "UInt16":
+                    return elementType == "SystemUInt16" ? 2 : 0;
+                case "Int32":
+                    return elementType == "SystemInt32" ? 4 : 0;
+                case "Single":
+                    return elementType == "SystemSingle" ? 4 : 0;
+                default:
+                    return 0;
+            }
+        }
+
+        /// <summary>The fixed file name of a heap's image, such as byte-heap.bytes.</summary>
+        internal static string FileName(string heap)
+        {
+            return heap.ToLowerInvariant() + "-heap.bytes";
+        }
+
+        /// <summary>The manifest resource name of a heap's image.</summary>
+        internal static string ResourceName(string heap)
+        {
+            return "typed_heap_initializer_" + heap.ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// The typed array of <paramref name="length"/> elements whose
+        /// little-endian bytes are <paramref name="bytes"/>. The bytes are
+        /// copied with <see cref="Buffer.BlockCopy"/>, never converted through
+        /// arithmetic, so every float keeps its bits (-0.0 and NaN payloads
+        /// included).
+        /// </summary>
+        internal static Array Decode(string elementType, byte[] bytes, int length)
+        {
+            if (!BitConverter.IsLittleEndian)
+                throw new PlatformNotSupportedException(
+                    "Typed heap images are little-endian; this platform is not."
+                );
+            if (bytes == null || length <= 0)
+                throw new InvalidDataException("Typed heap image is empty.");
+            Array array;
+            switch (elementType)
+            {
+                case "SystemByte":
+                    array = new byte[length];
+                    break;
+                case "SystemUInt16":
+                    array = new ushort[length];
+                    break;
+                case "SystemInt32":
+                    array = new int[length];
+                    break;
+                case "SystemSingle":
+                    array = new float[length];
+                    break;
+                default:
+                    throw new InvalidDataException(
+                        "Unsupported typed heap element type: " + elementType
+                    );
+            }
+            if (bytes.Length != Buffer.ByteLength(array))
+                throw new InvalidDataException(
+                    "Typed heap image has "
+                        + bytes.Length
+                        + " bytes; "
+                        + length
+                        + " "
+                        + elementType
+                        + " elements need "
+                        + Buffer.ByteLength(array)
+                        + "."
+                );
+            Buffer.BlockCopy(bytes, 0, array, 0, bytes.Length);
+            return array;
         }
     }
 
