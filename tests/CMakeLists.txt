@@ -1326,6 +1326,18 @@ add_test(NAME host-byte-heap
     ${udonlibc_printf_arguments}
 )
 set_tests_properties(host-byte-heap PROPERTIES TIMEOUT 120)
+# Once-allocations of a constant size as static objects of the typed heaps,
+# next to allocations that stay in UdonLibC's nano-malloc.
+add_test(NAME host-once-allocations
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_once_allocations.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-once-allocations"
+    ${udonlibc_printf_arguments}
+)
+set_tests_properties(host-once-allocations PROPERTIES TIMEOUT 300)
 add_test(NAME udonlibc-printf
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_printf.py"

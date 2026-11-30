@@ -3356,6 +3356,18 @@ int main(int argc, char **argv) {
       if (failed(hostObjects.run(*module)) || failed(verify(*module)))
         return 1;
     }
+    // A malloc or calloc of a constant size that runs at most once becomes a
+    // static object (docs/architecture/host-typed-heaps.md, stage 6): before
+    // the static constructor is evaluated, which then fills the object
+    // instead of running nano-malloc, and before the whole-program inliner,
+    // while every allocation is still a call.
+    phase("host-allocations");
+    {
+      PassManager allocations(&context);
+      allocations.addPass(::vrc::createReplaceOnceHostAllocationsPass());
+      if (failed(allocations.run(*module)) || failed(verify(*module)))
+        return 1;
+    }
     // A static constructor is evaluated once every allocation is a compiler-
     // assigned buffer and while it is still a plain function: what it leaves
     // of itself decides the async effects computed next.
