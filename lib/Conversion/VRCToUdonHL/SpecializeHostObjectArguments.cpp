@@ -27,6 +27,9 @@
 // it the clones its call sites are in. The kept clones are made again on a
 // second copy, which replaces the module only when no object that was
 // placed without clones stays raw; otherwise the module keeps no clone.
+// Clones whose call sites can share one body are dropped again when the
+// shared body places as much with fewer operations (two placed buffers
+// cleared by one memset need no clone each).
 //
 // Not cloned: an export (Udon calls it with any address), a function called
 // through a function pointer (a `vrc.function_id` target or a dispatcher:
@@ -54,6 +57,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -68,6 +72,9 @@ namespace vrc {
 
 namespace {
 namespace host = ::vrc::udonhl;
+
+/// The clones the pass tries to drop again after keeping them.
+constexpr unsigned maxPruneAttempts = 16;
 
 /// Raw reasons of the storage itself, which no call site changes.
 constexpr StringLiteral storageReasons[] = {
@@ -660,21 +667,34 @@ struct SpecializeHostObjectArgumentsPass
 
     // The kept clones, on a second copy that replaces the module when it
     // places every object placed without clones.
-    auto attempt = [&](Specializer::Filter filter)
-        -> std::pair<OwningOpRef<ModuleOp>, std::unique_ptr<Specializer>> {
-      OwningOpRef<ModuleOp> copy = cast<ModuleOp>(module->clone());
-      auto specializer = std::make_unique<Specializer>(
-          *copy, original, maxClonesPerFunction, budget, std::move(filter));
-      specializer->run();
-      llvm::StringMap<std::string> placed = decide(*copy);
-      for (const auto &entry : placed) {
-        if (entry.second.empty())
+    struct Attempt {
+      OwningOpRef<ModuleOp> module;
+      std::unique_ptr<Specializer> specializer;
+      /// The objects before cloning of which a copy is placed, and of which
+      /// a copy stays raw.
+      std::set<std::string> placed, raw;
+      uint64_t operations = 0;
+    };
+    auto attempt = [&](Specializer::Filter filter) -> std::optional<Attempt> {
+      Attempt result;
+      result.module = cast<ModuleOp>(module->clone());
+      result.specializer = std::make_unique<Specializer>(
+          *result.module, original, maxClonesPerFunction, budget,
+          std::move(filter));
+      result.specializer->run();
+      result.operations = operationsOf(*result.module);
+      for (const auto &entry : decide(*result.module)) {
+        std::string source = result.specializer->originalObject(entry.first());
+        if (entry.second.empty()) {
+          result.placed.insert(source);
           continue;
-        auto before = original.find(specializer->originalObject(entry.first()));
+        }
+        auto before = original.find(source);
         if (before != original.end() && before->second.empty())
-          return {nullptr, std::move(specializer)};
+          return std::nullopt;
+        result.raw.insert(source);
       }
-      return {std::move(copy), std::move(specializer)};
+      return result;
     };
     // A combination the copy did not clone for a limit keeps that reason.
     auto rejected = [&](const std::pair<std::string, std::string> &entry) {
@@ -682,23 +702,71 @@ struct SpecializeHostObjectArgumentsPass
       return limit != all.limited.end() ? limit->second
                                         : std::string("no_placement_unlocked");
     };
-    auto [result, specializer] =
-        attempt([&](StringRef callee, StringRef key) -> std::string {
-          std::pair<std::string, std::string> entry{callee.str(), key.str()};
-          return kept.count(entry) ? "" : rejected(entry);
-        });
+    auto keptOnly =
+        [&](const std::set<std::pair<std::string, std::string>> &selected)
+        -> Specializer::Filter {
+      return [&, selected](StringRef callee, StringRef key) -> std::string {
+        std::pair<std::string, std::string> entry{callee.str(), key.str()};
+        return selected.count(entry) ? "" : rejected(entry);
+      };
+    };
+    std::optional<Attempt> result = attempt(keptOnly(kept));
     // Per function instead of per combination: every wanted combination of
     // a function some kept clone comes from.
     if (!result && !kept.empty()) {
       std::set<std::string> functions;
       for (const auto &[function, key] : kept)
         functions.insert(function);
-      std::tie(result, specializer) =
-          attempt([&](StringRef callee, StringRef key) -> std::string {
-            if (functions.count(callee.str()))
-              return "";
-            return rejected({callee.str(), key.str()});
-          });
+      result = attempt([&](StringRef callee, StringRef key) -> std::string {
+        if (functions.count(callee.str()))
+          return "";
+        return rejected({callee.str(), key.str()});
+      });
+    } else if (result) {
+      // Clones whose call sites can share one body place as much as apart:
+      // the clones of a function are dropped together when the original,
+      // shared by all their call sites, places as much with fewer
+      // operations, and one clone is dropped when the original it rejoins
+      // still has call sites of its own. The functions cloned last are tried
+      // first, at most `maxPruneAttempts` tries.
+      unsigned tries = 0;
+      auto prune =
+          [&](const std::set<std::pair<std::string, std::string>> &drop) {
+            if (tries++ >= maxPruneAttempts)
+              return false;
+            std::set<std::pair<std::string, std::string>> fewer;
+            std::set_difference(kept.begin(), kept.end(), drop.begin(),
+                                drop.end(), std::inserter(fewer, fewer.end()));
+            std::optional<Attempt> pruned = attempt(keptOnly(fewer));
+            if (!pruned || pruned->operations >= result->operations ||
+                !std::includes(pruned->placed.begin(), pruned->placed.end(),
+                               result->placed.begin(), result->placed.end()) ||
+                !std::includes(result->raw.begin(), result->raw.end(),
+                               pruned->raw.begin(), pruned->raw.end()))
+              return false;
+            kept = std::move(fewer);
+            result = std::move(pruned);
+            return true;
+          };
+      std::vector<std::string> functions;
+      for (const CloneRecord &record : llvm::reverse(all.clones))
+        if (kept.count({record.function, record.combination.key}) &&
+            !llvm::is_contained(functions, record.function))
+          functions.push_back(record.function);
+      for (const std::string &function : functions) {
+        std::set<std::pair<std::string, std::string>> groups;
+        for (const auto &entry : kept)
+          if (entry.first == function)
+            groups.insert(entry);
+        if (groups.empty() || prune(groups))
+          continue;
+        auto shared = result->module->lookupSymbol<func::FuncOp>(function);
+        if (!shared ||
+            SymbolTable::symbolKnownUseEmpty(shared, *result->module))
+          continue;
+        for (const auto &entry : llvm::reverse(groups))
+          prune({entry});
+      }
     }
     if (!result) {
       // Kept nowhere, or a regression: the module keeps no clone.
@@ -718,12 +786,13 @@ struct SpecializeHostObjectArgumentsPass
       report(module, before, budget, {}, fallbacks);
       return;
     }
-    module.getBodyRegion().takeBody(result->getBodyRegion());
-    numClones += specializer->clones.size();
-    std::vector<Fallback> fallbacks = specializer->fallbacks();
+    module.getBodyRegion().takeBody(result->module->getBodyRegion());
+    Specializer &specializer = *result->specializer;
+    numClones += specializer.clones.size();
+    std::vector<Fallback> fallbacks = specializer.fallbacks();
     for (const Fallback &fallback : fallbacks)
       numFallbacks += fallback.sites.size();
-    report(module, before, budget, specializer->clones, fallbacks);
+    report(module, before, budget, specializer.clones, fallbacks);
   }
 
   /// Records `vrc.host_function_clones`.
@@ -754,11 +823,16 @@ struct SpecializeHostObjectArgumentsPass
           sites.push_back(siteName(use.getUser()));
       llvm::sort(sites);
       SmallVector<Attribute> combination;
-      for (const ArgumentObjects &argument : record.combination.arguments)
-        combination.push_back(builder.getDictionaryAttr(
-            {integer("argument", argument.argument),
-             strings("objects", argument.objects),
-             builder.getNamedAttr("raw", builder.getBoolAttr(argument.raw))}));
+      // `raw`, a unit (true in JSON), when the argument may also reach raw
+      // memory.
+      for (const ArgumentObjects &argument : record.combination.arguments) {
+        SmallVector<NamedAttribute> fields{
+            integer("argument", argument.argument),
+            strings("objects", argument.objects)};
+        if (argument.raw)
+          fields.push_back(builder.getNamedAttr("raw", builder.getUnitAttr()));
+        combination.push_back(builder.getDictionaryAttr(fields));
+      }
       cloneEntries.push_back(builder.getDictionaryAttr(
           {string("function", record.root),
            string("cloned_from", record.function),

@@ -13,7 +13,7 @@
 "udonhl.global"() <{sym_name = "third", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 117, 100, 111, 110, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
 
 // CLONES-LABEL: module attributes {vrc.host_function_clones = {
-// CLONES-SAME: clones = [{call_sites = ["lengths:call0"], clone = "measure__first", cloned_from = "measure", combination = [{argument = 0 : i64, objects = ["first"], raw = false}], function = "measure", operations = 11 : i64}]
+// CLONES-SAME: clones = [{call_sites = ["lengths:call0"], clone = "measure__first", cloned_from = "measure", combination = [{argument = 0 : i64, objects = ["first"]}], function = "measure", operations = 11 : i64}]
 // CLONES-SAME: fallbacks = [{call_sites = ["lengths:call1", "lengths:call2"], function = "measure", reason = "clone_limit"}]
 // CLONES-SAME: max_clones_per_function = 1 : i64
 // CLONES: func.func private @measure(
@@ -29,7 +29,7 @@
 // The function bodies hold 20 operations, so 0 percent leaves the floor of
 // 16: one clone of 11 operations fits, a second does not.
 // GROWTH-LABEL: module attributes {vrc.host_function_clones = {
-// GROWTH-SAME: clones = [{call_sites = ["lengths:call0"], clone = "measure__first", cloned_from = "measure", combination = [{argument = 0 : i64, objects = ["first"], raw = false}], function = "measure", operations = 11 : i64}]
+// GROWTH-SAME: clones = [{call_sites = ["lengths:call0"], clone = "measure__first", cloned_from = "measure", combination = [{argument = 0 : i64, objects = ["first"]}], function = "measure", operations = 11 : i64}]
 // GROWTH-SAME: fallbacks = [{call_sites = ["lengths:call1", "lengths:call2"], function = "measure", reason = "clone_growth_limit"}]
 // GROWTH-SAME: growth_budget = 16 : i64, growth_floor = 16 : i64
 // GROWTH-SAME: max_growth_percent = 0 : i64, operations_after = 31 : i64, operations_before = 20 : i64}

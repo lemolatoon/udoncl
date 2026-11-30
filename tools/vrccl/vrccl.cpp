@@ -3664,6 +3664,17 @@ int main(int argc, char **argv) {
     phase("udon-hl-to-asm");
     // Again for the globals the async transform introduced.
     udon.addPass(::vrc::createPromoteHostGlobalsToUdonVariablesPass());
+    // A function kept out of line and called on several objects is cloned
+    // per combination of the objects its pointer arguments reach, where that
+    // places an object (docs/architecture/host-typed-heaps.md, stage 7):
+    // right before the placement, whose decisions it predicts on the same IR.
+    // After the whole-program inliner, the only functions left with call
+    // sites are the ones kept out of line, and every call site is final; after
+    // the once-allocation replacement, whose static objects are then ordinary
+    // objects and whose at-most-once rule counted the calls before any clone;
+    // and after the async transform, so a may-suspend function, whose frame
+    // and resume points are per function, is never cloned.
+    udon.addPass(::vrc::createSpecializeHostObjectArgumentsPass());
     // The objects left in the raw heap whose every access is typed move to
     // the typed heaps (docs/architecture/host-typed-heaps.md). After the
     // promotion, which holds scalar globals in Udon variables instead, and

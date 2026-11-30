@@ -1326,6 +1326,18 @@ add_test(NAME host-byte-heap
     ${udonlibc_printf_arguments}
 )
 set_tests_properties(host-byte-heap PROPERTIES TIMEOUT 120)
+# Out-of-line functions called on several buffers, cloned per combination of
+# the objects they reach so that the buffers are placed in the typed heaps.
+add_test(NAME host-object-clones
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_object_clones.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-object-clones"
+    ${udonlibc_printf_arguments}
+)
+set_tests_properties(host-object-clones PROPERTIES TIMEOUT 300)
 # Once-allocations of a constant size as static objects of the typed heaps,
 # next to allocations that stay in UdonLibC's nano-malloc.
 add_test(NAME host-once-allocations

@@ -993,7 +993,11 @@ def SpecializeHostObjectArgumentsPass : Pass<"vrc-specialize-host-object-argumen
     the combination of one of them is placed there (or when a kept clone is
     called from one of them). The kept clones are made again on a second
     copy, which replaces the module only when no object placed without
-    clones stays raw with them. A function called through a function
+    clones stays raw with them. Clones whose call sites can share one body
+    are then dropped again: all clones of a function when the original,
+    called from all their call sites, places as much with fewer operations,
+    and one clone when the original it rejoins keeps call sites of its own
+    (at most 16 tries). A function called through a function
     pointer (`vrc.function_id`, a dispatcher), a recursive one, one that may
     suspend, an export and one whose body holds Device, async or other
     compiler-annotated operations is not cloned: its objects keep today's
@@ -1018,7 +1022,7 @@ def SpecializeHostObjectArgumentsPass : Pass<"vrc-specialize-host-object-argumen
     Option<"maxGrowthPercent", "max-growth-percent", "int64_t",
            /*default=*/"25",
            "Largest growth of the operations of the function bodies, in percent">,
-    Option<"growthFloor", "growth-floor", "int64_t", /*default=*/"4096",
+    Option<"growthFloor", "growth-floor", "int64_t", /*default=*/"256",
            "Operations the clones may add whatever the percentage">
   ];
   let statistics = [
