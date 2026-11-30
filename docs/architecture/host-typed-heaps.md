@@ -4,8 +4,9 @@ Status: design agreed 2026-11-29; stage 0 (VM verification of the
 externs), stage 1 (the points-to analysis in `lib/Analysis`), stage 2 (the
 placement pass and the Byte heap), stage 3 (`memcpy`, `memmove` and
 `memset` as `Buffer.BlockCopy` and `Array.Clear`) and the comparisons and
-differences of addresses within one Byte heap object done 2026-11-29, the
-other stages not implemented.
+differences of addresses within one Byte heap object done 2026-11-29;
+stage 4 (the Single heap and partial structs over the Int32, Single and
+Byte heaps) done 2026-11-30; the other stages not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -67,11 +68,13 @@ Int32 part is `v[0..3], inner.a, inner.c` (6 slots), the Byte part
   object: `sizeof`, `offsetof` and the offsets of pointer arithmetic keep
   their C meaning. A pointer to a split object is never observed as an
   integer beyond its own object (the eligibility rule below), so a split
-  object needs no raw-heap address range at all: an address of it is its
-  address in its typed heap (stage 2: the Byte heap element index, the
-  object's base plus the byte offset). A comparison or difference of two
-  addresses inside one Byte heap object, and a comparison with null, keep
-  their C result ([below](#pointer-comparisons-and-differences)).
+  object needs no raw-heap address range at all: an address of an object
+  of the Byte heap is its Byte heap element index, the object's base plus
+  the byte offset (stage 2), and an address of an object split over several
+  heaps a logical byte address in a range of its own (stage 4). A
+  comparison or difference of two addresses inside one placed object, and
+  a comparison with null, keep their C result
+  ([below](#pointer-comparisons-and-differences)).
 - Every access to a split object is resolved at compile time to a (heap,
   element index) pair. `s[i].c` is the Int32 element `base + 2*i + 1`,
   `s[i].b` the Single element `base + i`, `s[i].tag` the Byte element
@@ -101,9 +104,12 @@ whole-struct copy. Anything else keeps the object in the raw heap:
   raw memory, and any other integer use of an address (a comparison or
   difference within one Byte heap object, or a comparison with null, is
   allowed);
-- a variable-size `memcpy`, `memmove` or `memset` of an object of several
-  parts (an object of one Byte part takes any size, stage 3), or one whose
-  end may be the object or raw memory at run time;
+- a `memcpy`, `memmove` or `memset` of a split object that is not of whole
+  records (a size the analysis cannot prove a multiple of the record
+  stride, or a start inside a record; an object of the Byte heap takes any
+  size, stage 3), a nonzero `memset` of one, a copy between a split object
+  and raw memory or another layout, and a memory operation whose end may be
+  the object or raw memory at run time;
 - a union read as a different member type than was stored;
 - the raw-heap contracts: `udonRawMemoryArray`/`udonRawMemoryWordIndex`,
   the host pointer of an asynchronous buffer upload or readback, and
@@ -223,7 +229,8 @@ of two).
 - Unify with the existing typed path: `RaiseLLVMMemory`'s
   `MemoryPlan::canUseTyped` arrays and the `__vrc_global_bank_{i32,f32}`
   banks of `LowerScalar.cpp` become the Int32 and Single typed heaps instead
-  of a second mechanism.
+  of a second mechanism. The banks are the heaps since stage 4; the
+  `canUseTyped` decision is still separate (see stage 4).
 
 ## Stages
 
@@ -238,7 +245,8 @@ fine-grained commits. Checks are functional; no performance measurement.
 2. The Byte heap and the placement pass. Done; see below.
 3. `memcpy`/`memmove`/`memset` as `Buffer.BlockCopy` and `Array.Clear`.
    Done; see below.
-4. The Single heap.
+4. The Single heap, and partial structs over the Int32, Single and Byte
+   heaps. Done; see below.
 5. The UInt16 heap.
 6. One-shot constant-size `malloc` calls as static typed slots.
 7. Functions that receive both raw and Byte heap pointers (`strlen`,
@@ -354,8 +362,8 @@ Done 2026-11-29.
   pipeline, so it has no ordering interaction; run after placement it would
   see a placed object's addresses as integers and fold nothing of it.
 - Not unified: `RaiseLLVMMemory`'s typed banks (`__vrc_global_bank_{i32,f32}`
-  and the memref allocas) stay a separate mechanism; they become the Int32
-  and Single typed heaps in stages 4 and later.
+  and the memref allocas) stay a separate mechanism; the banks became the
+  Int32 and Single typed heaps in stage 4.
 - Tests: `tests/lit/Analysis/host-points-to.mlir`,
   `tests/lit/VRCToUdonHL/place-host-objects.mlir`,
   `tests/lit/UdonHLToUdonAsm/byte-heap.mlir` and the `host-byte-heap` build
@@ -516,6 +524,199 @@ two addresses inside one placed object gives the C result:
   the comparison section and the reserved element in
   `tests/lit/VRCToUdonHL/place-host-objects.mlir`, and `host-byte-heap`.
 
+### Stage 4: the Single heap and partial structs
+
+Done 2026-11-30.
+
+- Layout (`vrc-place-host-objects`): an object whose loads and stores are
+  all i8 still moves to the Byte heap as a whole (stages 2 and 3). Any other
+  object is split. Its record stride is the smallest period at which every
+  offset class (offset mod stride) of its loads and stores is one field of
+  one type and width: a divisor of the strides of its accesses and a
+  multiple of the distances of their offsets, or, for an object accessed
+  only at constant offsets, any such period up to its size. `float w[16]`
+  has stride 4 and one field, `struct { float x, y; } p[8]` also stride 4,
+  and `struct { int a; float b; int c; char tag; } s[N]` stride 16 with four
+  fields. The fields of each primitive type are one part, an array of
+  structures in its heap: i32 and `!udonhl.ptr<0>` in the Int32 heap, f32
+  in the Single heap, i8 in the Byte heap. A record of a part holds its
+  fields in offset order (their ranks), and padding is stored nowhere. A
+  field of i16 (`int16_field`, stage 5), i64 (`int64_field`, no Int64 heap),
+  i1 (`bool_field`) or another type (`unsupported_field_type`, f64 and the
+  buffer and event handles) keeps the object raw, as does an offset class
+  with two types or widths, or two fields that share a byte, at every
+  candidate stride (`inexact_element_index`: the byte offset does not
+  determine the element). `non_byte_access` is gone.
+- Objects of one layout (stride and fields) share addresses: a function
+  called on two `float` arrays reaches both. Their parts follow each other
+  in each heap, in the same order, as if they were one array of records, so
+  one affine function of the address gives the element in every one of
+  them. An address that may reach objects of different layouts, or the same
+  layout at different fields, keeps them raw (`shared_with_other_layout`).
+  These conflicts are found among all candidates at once, before the
+  fixed point of `shared_with_raw_memory`, so each object of the conflict
+  reports it.
+- Pointer values: an address of a split object is a logical byte address,
+  for single-part and multi-part objects alike. Every layout gets a range of
+  its own after the Byte heap's, starting at a multiple of its stride, and
+  an object's records follow each other in it: the address of byte `o` of
+  record `r` of the layout is `origin + stride * r + o`. A comparison or
+  difference of two addresses inside one object, and a comparison with
+  null, therefore keep their C result for every object, so the Q17 rule of
+  the analysis needs no change and no multi-part object stays raw for such
+  a comparison. A logical address is never an element index, and no two
+  ranges overlap or include 0. The other choice, the Byte heap rule for
+  single-part objects only, would have kept every multi-part object with a
+  comparison raw and still needed the element computation below.
+- Elements: every load and store is resolved at compile time to its heap
+  and to an affine function of the address. When the address is the
+  object's own base plus a constant and terms whose coefficients are
+  multiples of the stride (`ptr_add(ptr_add(s, i * 16), 8)`, the IR of
+  `s[i].c`), the element is `part_base + (record + i * coefficient /
+  stride) * fields + rank`, with `record` the record of the constant within
+  the layout's records: `s[i].c` is Int32 element `part_base + 2 * i + 1`,
+  `s[2].c` element `part_base + 5`, `s[i].tag` Byte element
+  `part_base + i`. Otherwise (an address the IR only gives as a pointer: a
+  block argument advanced in a loop, a select, a pointer loaded from
+  memory, an address of several objects) the address is divided by the
+  stride: `(address >> log2 stride) * fields + constant`, or `/` for a
+  stride that is not a power of two. The division is exact by construction:
+  the analysis proves that the address is `origin + stride * r + offset`
+  with `offset` the field's class and the origin a multiple of the stride.
+  The masked index LLVM emits for `a[i & 15]`, `(i << 2) & 60`, keeps its
+  multiple of 4 in the analysis (an `and` of integers is a multiple of every
+  power of two that divides either operand), so it is not mistaken for an
+  unknown byte offset. Element computations are shared within a block, and
+  the address arithmetic that only the rewritten accesses used is erased.
+- Memory operations: a `memcpy`, `memmove` or `memset` of a split object
+  takes whole records (its start at a record boundary, its size a constant
+  or run-time multiple of the stride that the analysis proves) and becomes
+  one `udonhl.typed_heap_copy` or `typed_heap_clear` per Int32 or Single
+  part (`Array.Copy`, `Array.Clear`) and one Byte heap copy or fill per Byte
+  part, of `size / stride * fields` elements: struct assignment, whole-array
+  copies and clears. Otherwise the object is raw:
+  `partial_record_memory_operation`, `nonzero_fill` (a `memset` with a value
+  other than zero), or `copy_across_layouts` (the other end may be raw
+  memory, a Byte heap object or another layout; a dense part copied to raw
+  memory with one `BlockCopy` is not done yet).
+- Ops and heaps: `udonhl.typed_heap_load`, `typed_heap_store`,
+  `typed_heap_copy` and `typed_heap_clear` take a heap (`"Int32"` or
+  `"Single"`) and element indices. The module attribute `vrc.typed_heaps`
+  holds each heap's length and initial words and the split objects (name,
+  kind, bytes, logical base, stride, and parts with heap, base, length and
+  field offsets); the Byte parts extend `vrc.byte_heap`, whose `objects`
+  stay the whole-object entries.
+- Unification: the Int32 and Single heaps are the typed global banks of
+  `LowerScalar.cpp`, `__vrc_global_bank_i32` (`SystemInt32Array`) and
+  `__vrc_global_bank_f32` (`SystemSingleArray`). The placed parts are their
+  first elements and RaiseLLVMMemory's typed globals (`memref.global`)
+  follow, so the placement's element indices need no offset; the first
+  typed global of a bank then pays the one addition every other typed
+  global already pays. The decision of `MemoryPlan::canUseTyped` stays: it
+  runs on the LLVM dialect before linking and also serves the pipelines
+  that do not place objects, its `memref.alloca` arrays are one Udon array
+  per alloca, and its globals initialize element by element; folding it
+  into the placement is separate work.
+- Initial values: each heap's image is a prefix (the initialized layouts
+  and, within a layout, the initialized objects come first), staged in the
+  raw heap image after the Byte heap's as `__vrc_int32_heap_image` and
+  `__vrc_single_heap_image` and copied into the bank with one
+  `Buffer.BlockCopy` (int[] to int[], int[] to float[]) when an export
+  first runs. The Byte parts of initialized split objects follow the
+  initialized whole objects in the Byte heap image. No reserved element is
+  needed in the Int32 and Single heaps: a pointer is never an element index
+  there, and no logical range includes 0. A split global with a relocation
+  in its initializer stays raw (`relocated_initializer`); a relocation of a
+  raw byte image naming a split object becomes its logical address.
+- Report: `typed_heaps` adds the Int32 and Single heaps (slot, element type,
+  bank length with the typed globals, `initialized_length` in elements and
+  `image_base`), and `typed_heap_objects` adds the split objects with
+  `logical_base`, `stride` and `parts`, each with `heap`, `base`, `length`
+  and `fields` (the offsets of its fields in rank order).
+- Interpreter: `tests/build/udon_uasm.py` implements `SystemSingleArray`
+  (`ctor`, `Get`, `Set`), `Buffer.BlockCopy`, `Buffer.SetByte` and
+  `Array.Clear` of float arrays, and the five-argument `Array.Copy`, which
+  throws for arrays of different element types. Every extern is one of the
+  VM-verified ones of stage 0; `Array.Clear` of a `float[]` is the verified
+  `SystemArray` extern, not separately probed with a `float[]`.
+
+EXTERNs per access, counted from the `.uasm` of the `host-typed-heaps`
+build test (excluding the export's initialization and the `i & 7` of the
+C source):
+
+| Access | Raw heap | Stage 4 |
+| --- | --- | --- |
+| `int32_t` field `s[i].a`, 2 Int32 fields per record | 4 | 2 (multiply, `Get`) |
+| `int32_t` field `s[2].c`, constant index | 1 | 1 (`Get`) |
+| `float` field `s[i].b`, 1 Single field | 5 | 1 (`Get`) |
+| `char` field `s[i].tag` load | 8 | 5 (add, `Get`, `ToInt32`, sign extension 2) |
+| `char` field store | 14 | 4 (add, and, `ToByte`, `Set`) |
+| `float w[i]`, part base not 0 | 5 | 2 (add, `Get`) |
+| `*p` of a float pointer advanced in a loop | 5 | 3 (shift, add, `Get`) |
+| `p->c` of a struct pointer advanced in a loop | 4 | 4 (shift, multiply, add, `Get`) |
+| struct assignment `copy[i] = s[j]` (3 parts) | 1 `BlockCopy` | 3 copies (2 `Array.Copy`, 1 `BlockCopy`) and 6 index operations |
+| `memset(copy, 0, sizeof copy)` (3 parts) | 1 `Array.Clear` | 3 `Array.Clear` |
+| `memset(w, 0, n * 4)`, dynamic size | 6 (aligned at run time, `Array.Clear`) | 2 (shift, `Array.Clear`) |
+
+Example Hosts (placed objects per heap, and the most frequent remaining
+raw reasons of their globals and allocas; stage 3 placed 2, 0 and 0 objects
+in the three packaged examples):
+
+| Host | Byte heap objects | Split objects (Int32, Single, Byte parts) | Raw | Most frequent raw reasons |
+| --- | --- | --- | --- | --- |
+| saxpy (packaged) | 2 | 5 (5, 0, 0) | 17 | `unaccessed` 5, `reinterpreted_access` 5, `pointer_compare` 4, `unmodeled_operation` 2 |
+| onnx-mnist (packaged) | 0 | 22 (22, 0, 0) | 50 | `unaccessed` 34, `address_exposed` 8, `pointer_compare` 4, `int64_field` 2 |
+| water-md (packaged) | 0 | 5 (5, 0, 0) | 88 | `unmodeled_operation` 44, `pointer_compare` 29, `int64_field` 8, `escape_to_extern` 3 |
+| lfm2-chat (`lfm2-chat-unity-library`) | 24 | 96 (96, 0, 0) | 304 | `address_exposed` 141, `unaccessed` 74, `pointer_compare` 62, `unmodeled_operation` 20 |
+| TinyLlama tokenizer (`cmake-package-consumer`) | 3 | 18 (18, 0, 0) | 10 | `unaccessed` 8, `int16_field` 1, `partial_record_memory_operation` 1 |
+
+No object of these Hosts stays raw as `inexact_element_index`,
+`shared_with_other_layout` or `copy_across_layouts`, so the element
+computation blocks no placement there. Of the 123 rewritten accesses of
+onnx-mnist none divides an address; of the 330 of the TinyLlama tokenizer,
+50 do (its loops over token tables advance pointers). No example places a
+Single part: their float data are device buffers, typed globals of
+RaiseLLVMMemory (already the Single bank) or raw for the reasons above. The
+split objects are mostly int tables and int locals, among them the
+TinyLlama tokenizer's 386753 initialized words of token tables, now in the
+Int32 heap.
+
+Remaining gaps:
+
+- A copy between a split object and raw memory or a Byte heap object keeps
+  the split object raw, even when its one part is a dense array that one
+  `BlockCopy` would copy.
+- A field of a part with two or more fields per record accessed through a
+  pointer advanced in a loop costs as much as the raw heap for an int (the
+  division and the multiplication by the fields of a record); a loop that
+  carries the element index instead of the pointer is not derived.
+- i16 fields wait for the UInt16 heap (stage 5), i64 fields for a decision
+  on two Int32 slots, and `_Bool` fields for i1 in the Byte heap.
+- A split global with a relocation (a table of pointers, or a struct with a
+  pointer field initialized to an address) stays raw.
+- The layout is derived from the accesses alone: a whole-object copy of an
+  object no field of which is read is a Byte heap object only if every
+  access is a byte access.
+- The staged image doubles the memory of initialized tables in the Int32
+  and Single heaps as in the Byte heap (Q19): the TinyLlama tokenizer's
+  tables occupy about 1.5 MB in both the raw heap image and the Int32 heap.
+  A heap image of its own (a manifest field and a binding change) would
+  avoid it.
+- Tests: `tests/lit/VRCToUdonHL/place-host-objects-split.mlir` (a struct of
+  int, float and char split into three parts with constant and dynamic
+  indices, a float array in the Single heap accessed through a loop
+  pointer with comparisons and null, the raw reasons, and per-part
+  `memcpy`, `memmove` and `memset`), `tests/lit/UdonHLToUdonAsm/typed-heaps.mlir`
+  (the Int32 and Single heap ops, their images and the typed globals after
+  the placed parts), the masked-integer case of
+  `tests/lit/Analysis/host-points-to.mlir`, and the `host-typed-heaps`
+  build test, which runs an initialized struct array, struct assignment,
+  whole-array copies and clears, a float array summed and searched with
+  pointer loops (`p < end`, `p != end`, NULL, `p - begin`), a dynamic-size
+  `memset`, a local struct array, and the raw union and short-field
+  structs through the interpreter, and checks the parts and the staged
+  images of `storage-report.json`.
+
 ## Non-goals
 
 Run-time pointer translation or address-range tables, a typed allocator,
@@ -531,8 +732,9 @@ checks only).
 - 64-bit fields before the Int64 heap: two Int32 slots, low word first as
   in the raw heap, or a reason to stay raw.
 - Element index recovery from a byte pointer that is kept in memory or
-  advanced in a loop (`(p - object) / sizeof(T)`), and whether the
-  placement pass rewrites such loops to carry an element index.
+  advanced in a loop: done in stage 4 by an exact division of the logical
+  address by the record stride; a loop that carries the element index
+  instead, saving the division, is not derived.
 - A whole-struct copy between a split object and a raw object: one
   `BlockCopy` per contiguous field run.
 - The raw-heap byte access through `Buffer.GetByte`/`SetByte` has no stage
