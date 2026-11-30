@@ -321,3 +321,48 @@ func.func @compares(%index: i32, %choose: i1, %other: !udonhl.ptr<0>) -> i32 {
   %s4 = arith.addi %s3, %apart : i32
   return %s4 : i32
 }
+
+// -----
+
+// A call of a defined function in UdonHL, `udonhl.call` with the normal
+// policy, is followed like `func.call`: its callee's accesses reach the
+// objects of every call site, and the call is no use of its own. A call that
+// may suspend is not: the suspended callee keeps the address in its frame,
+// so the address escapes and the callee's parameter is an address the
+// analysis lost.
+"udonhl.global"() <{sym_name = "counted", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "recounted", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+"udonhl.global"() <{sym_name = "suspended", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+
+// CHECK-LABEL: host-points-to function @count
+// CHECK-NEXT: load#0 i32: (@counted, 4), (@recounted, 4)
+// CHECK-NEXT: host-points-to function @wait
+// CHECK-NEXT: load#0 i32: unknown
+// CHECK-NEXT: host-points-to function @udon_calls
+// CHECK-NEXT: host-points-to objects
+// CHECK-NEXT: @counted bytes=8 stores=[] accesses=[(load i32, 4, 4)] uses=[]
+// CHECK-NEXT: @recounted bytes=8 stores=[] accesses=[(load i32, 4, 4)] uses=[]
+// CHECK-NEXT: @suspended bytes=8 exposed clobbered stores=[] accesses=[] uses=[escape_to_extern]
+func.func private @count(%record: !udonhl.ptr<0>) -> i32 {
+  %four = arith.constant 4 : i32
+  %field = "udonhl.ptr_add"(%record, %four) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %value = "udonhl.load"(%field) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  return %value : i32
+}
+
+func.func private @wait(%record: !udonhl.ptr<0>) -> i32 attributes {vrc.async_effect = "may_suspend"} {
+  %value = "udonhl.load"(%record) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  return %value : i32
+}
+
+func.func @udon_calls() -> i32 attributes {vrc.async_effect = "may_suspend"} {
+  %counted = udonhl.address_of @counted : !udonhl.ptr<0>
+  %first = udonhl.call @count(%counted) {call_policy = #udonhl<call_policy normal>} : (!udonhl.ptr<0>) -> i32
+  %recounted = udonhl.address_of @recounted : !udonhl.ptr<0>
+  %second = udonhl.call @count(%recounted) {call_policy = #udonhl<call_policy normal>} : (!udonhl.ptr<0>) -> i32
+  %suspended = udonhl.address_of @suspended : !udonhl.ptr<0>
+  %third = udonhl.call @wait(%suspended) {call_policy = #udonhl<call_policy may_suspend>} : (!udonhl.ptr<0>) -> i32
+  %sum = arith.addi %first, %second : i32
+  %total = arith.addi %sum, %third : i32
+  return %total : i32
+}

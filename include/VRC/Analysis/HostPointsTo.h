@@ -150,11 +150,12 @@ struct HostAccessRecord {
 };
 
 /// Why a use of an address is neither an access nor a flow the analysis
-/// follows (an offset, a branch, a call of a defined function, a return from
-/// an internal function, a select or a store of the address into memory).
+/// follows (an offset, a branch, a call of a defined function, `func.call`
+/// or `udonhl.call` with the normal policy, a return from an internal
+/// function, a select or a store of the address into memory).
 enum class HostAddressUseReason {
-  /// An operand of a call of a function without a definition or of an
-  /// extern.
+  /// An operand of a call of a function without a definition, of an
+  /// extern, or of a `udonhl.call` that may suspend or recurse.
   EscapeToExtern,
   /// Returned from an export to Udon.
   ReturnedToUdon,

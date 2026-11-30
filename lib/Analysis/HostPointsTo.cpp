@@ -110,6 +110,18 @@ bool HostPointsToSet::join(const HostPointsToSet &other) {
 }
 
 namespace {
+/// The defined function a `udonhl.call` with the normal policy calls, which
+/// the analysis follows like a `func.call`. A call that may suspend keeps
+/// its arguments in the frame of the suspended callee, and a recursive one
+/// has no single activation; their arguments escape.
+func::FuncOp followedCallee(ModuleOp module, host::CallOp call) {
+  auto callee = module.lookupSymbol<func::FuncOp>(call.getCallee());
+  if (!callee || callee.isExternal() ||
+      call.getCallPolicy() != host::CallPolicy::Normal)
+    return {};
+  return callee;
+}
+
 bool carriesAddress(Type type) {
   if (isa<host::PtrType>(type))
     return cast<host::PtrType>(type).getAddressSpace() == 0;
@@ -263,6 +275,9 @@ void HostPointsTo::recordUse(func::FuncOp function, OpOperand &operand,
       return;
     return other(HostAddressUseReason::EscapeToExtern);
   }
+  if (auto call = dyn_cast<host::CallOp>(operation))
+    if (followedCallee(module, call))
+      return;
   if (isa<host::CallOp, host::ExternCallOp>(operation))
     return other(HostAddressUseReason::EscapeToExtern);
   if (isa<func::ReturnOp>(operation)) {
@@ -762,6 +777,27 @@ void HostPointsTo::visit(func::FuncOp function, Operation *operation) {
       if (result.join(pointsTo(operand)))
         changed = true;
     }
+    return;
+  }
+  if (auto call = dyn_cast<host::CallOp>(operation)) {
+    func::FuncOp callee = followedCallee(module, call);
+    if (!callee) {
+      for (Value operand : call.getArgs())
+        escape(pointsTo(operand));
+      for (Value result : call.getResults())
+        join(result, HostPointsToSet::lost());
+      // The callee is reached with what escaped.
+      auto defined = module.lookupSymbol<func::FuncOp>(call.getCallee());
+      if (defined && !defined.isExternal())
+        for (BlockArgument argument : defined.getArguments())
+          join(argument, HostPointsToSet::lost());
+      return;
+    }
+    for (auto [argument, operand] :
+         llvm::zip(callee.getArguments(), call.getArgs()))
+      join(argument, pointsTo(operand));
+    for (Value result : call.getResults())
+      join(result, returns[callee.getOperation()]);
     return;
   }
   if (auto call = dyn_cast<func::CallOp>(operation)) {
