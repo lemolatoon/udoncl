@@ -140,9 +140,7 @@ module {
 
 // CHECK-NOT: vrc.typed_heaps
 // CHECK-DAG: sym_name = "punned"{{.*}}vrc.raw_heap_reason = "reinterpreted_access"
-// CHECK-DAG: sym_name = "halves"{{.*}}vrc.raw_heap_reason = "int16_field"
 // CHECK-DAG: sym_name = "wide"{{.*}}vrc.raw_heap_reason = "int64_field"
-// CHECK-DAG: sym_name = "flags"{{.*}}vrc.raw_heap_reason = "bool_field"
 // CHECK-DAG: sym_name = "doubles"{{.*}}vrc.raw_heap_reason = "unsupported_field_type"
 // CHECK-DAG: sym_name = "strided"{{.*}}vrc.raw_heap_reason = "inexact_element_index"
 // CHECK-DAG: sym_name = "floats"{{.*}}vrc.raw_heap_reason = "shared_with_other_layout"
@@ -154,9 +152,7 @@ module {
 // CHECK-NOT: udonhl.typed_heap
 module {
   "udonhl.global"() <{sym_name = "punned", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
-  "udonhl.global"() <{sym_name = "halves", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "wide", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 8 : i64}> : () -> ()
-  "udonhl.global"() <{sym_name = "flags", storage_type = !llvm.array<4 x i8>, initial_value = array<i8: 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 1 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "doubles", storage_type = !llvm.array<8 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 8 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "strided", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
   "udonhl.global"() <{sym_name = "floats", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
@@ -181,13 +177,9 @@ module {
     %punned_element = "udonhl.ptr_add"(%punned, %float_offset) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
     "udonhl.store"(%value, %punned_element) <{alignment = 4 : i64}> : (f32, !udonhl.ptr<0>) -> ()
     %punned_bits = "udonhl.load"(%punned) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
-    // Fields of a type without a heap yet.
-    %halves = udonhl.address_of @halves : !udonhl.ptr<0>
-    %half = "udonhl.load"(%halves) <{alignment = 2 : i64}> : (!udonhl.ptr<0>) -> i16
+    // Fields of a type without a heap.
     %wide = udonhl.address_of @wide : !udonhl.ptr<0>
     %long = "udonhl.load"(%wide) <{alignment = 8 : i64}> : (!udonhl.ptr<0>) -> i64
-    %flags = udonhl.address_of @flags : !udonhl.ptr<0>
-    %flag = "udonhl.load"(%flags) <{alignment = 1 : i64}> : (!udonhl.ptr<0>) -> i1
     %doubles = udonhl.address_of @doubles : !udonhl.ptr<0>
     %double = "udonhl.load"(%doubles) <{alignment = 8 : i64}> : (!udonhl.ptr<0>) -> f64
     // An int at a byte offset the analysis does not know: no element index.
@@ -225,14 +217,10 @@ module {
     %outside = udonhl.address_of @outside : !udonhl.ptr<0>
     "udonhl.memcpy"(%outside, %exported, %sixteen) : (!udonhl.ptr<0>, !udonhl.ptr<0>, i32) -> ()
     call @sink(%outside) : (!udonhl.ptr<0>) -> ()
-    %h = arith.extsi %half : i16 to i32
     %l = arith.trunci %long : i64 to i32
-    %f = arith.extui %flag : i1 to i32
     %d = arith.fptosi %double : f64 to i32
-    %s1 = arith.addi %punned_bits, %h : i32
-    %s2 = arith.addi %s1, %l : i32
-    %s3 = arith.addi %s2, %f : i32
-    %s4 = arith.addi %s3, %d : i32
+    %s2 = arith.addi %punned_bits, %l : i32
+    %s4 = arith.addi %s2, %d : i32
     %s5 = arith.addi %s4, %strided_word : i32
     return %s5 : i32
   }

@@ -944,7 +944,8 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     `vrc.raw_heap_reason` on the object.
 
     The layout is derived from the access types. An object whose every
-    access is an i8 load or store, or an end of a `udonhl.memcpy`,
+    access is an i8 or i1 load or store (an i1 is the byte 0 or 1, as in
+    the raw heap), or an end of a `udonhl.memcpy`,
     `udonhl.memmove` or `udonhl.memset` of any size, moves to the Byte heap:
     a placed object has no raw-heap address, and an address of it is its
     Byte heap address, the object's base plus the byte offset. Element 0 is
@@ -961,8 +962,9 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     the smallest period of its loads and stores at which every offset class
     is one field of one type and width, and the fields of each primitive
     type are one part, an array of structures in the Int32 heap (i32 and
-    pointers), the Single heap (f32) or the Byte heap (i8). A field of
-    another type (i16, i64, i1, f64), an offset class with two types
+    pointers), the Single heap (f32), the Byte heap (i8 and i1) or the
+    UInt16 heap (i16). A field of another type (i64, f64, a handle), an
+    offset class with two types
     (`inexact_element_index`), an address shared by objects of different
     layouts or fields, a memory operation that is not of whole records or
     is a nonzero memset, and a copy whose other end is raw memory or of
@@ -981,9 +983,10 @@ def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
     zero byte, then the initialized globals and the Byte parts of
     initialized split objects, laid out first; empty without initialized
     globals) and `objects` every object placed as a whole with its `name`,
-    `kind`, `base` and `bytes`. `vrc.typed_heaps` describes the Int32 and
-    Single heaps (`int32` and `single`, each with its `length` and the
-    `initial_value` words of its first elements) and the split objects
+    `kind`, `base` and `bytes`. `vrc.typed_heaps` describes the Int32,
+    Single and UInt16 heaps (`int32`, `single` and `uint16`, each with its
+    `length` and the `initial_value` words, or for the UInt16 heap the
+    16-bit elements, of its first elements) and the split objects
     (`objects`, each with its `name`, `kind`, `bytes`, `logical_base`,
     `stride` and `parts`: the `heap`, `base`, `length` and `fields`, the
     field offsets, of each). Every alloca is named `vrc.object_name =

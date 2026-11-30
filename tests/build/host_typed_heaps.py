@@ -12,8 +12,9 @@ pointer loops that compare (`p < end`, `p != end`, with NULL) and subtract
 (`p - begin`) its addresses and cleared with a memset of dynamic size, and a
 local array of structs. It evaluates the exports with the interpreter of
 udon_uasm.py, compares the results with the C semantics and checks the parts
-of storage-report.json. A union read as another member than was stored and
-a struct with a short field stay in the raw heap with their reasons.
+of storage-report.json. A struct with a short field is a UInt16 and an
+Int32 part, and a union read as another member than was stored stays in the
+raw heap with its reason.
 """
 
 import argparse
@@ -139,7 +140,7 @@ UDONCL_EXPORT int u_set(float f) {
 }
 UDONCL_EXPORT int u_get(void) { return u.i; }
 
-/* Raw: a short field, for the UInt16 heap. */
+/* A short field and an int field: a UInt16 and an Int32 part. */
 struct H {
   short h;
   int x;
@@ -261,11 +262,12 @@ def main():
     # s's in each heap; w is one Single part; the local array is an Int32
     # and a Single part of 8-byte records (only a and b are accessed).
     heaps = {heap['heap']: heap for heap in report['typed_heaps']}
-    assert sorted(heaps) == ['Byte', 'Int32', 'Single'], heaps
+    assert sorted(heaps) == ['Byte', 'Int32', 'Single', 'UInt16'], heaps
     assert heaps['Int32']['slot'] == '__vrc_global_bank_i32', heaps
     assert heaps['Single']['slot'] == '__vrc_global_bank_f32', heaps
     placed = {entry['name']: entry for entry in report['typed_heap_objects']}
-    assert set(placed) == {'s', 'copy', 'w', 'local_mix:alloca0'}, placed
+    assert set(placed) == {'s', 'copy', 'w', 'local_mix:alloca0',
+                           'hs'}, placed
 
     def parts(name):
         return {part['heap']: part for part in placed[name]['parts']}
@@ -290,9 +292,12 @@ def main():
     assert {heap: part['fields']
             for heap, part in parts('local_mix:alloca0').items()} == {
         'Int32': [0], 'Single': [4]}, placed
+    assert placed['hs']['stride'] == 8, placed['hs']
+    assert {heap: (part['fields'], part['length'])
+            for heap, part in parts('hs').items()} == {
+        'Int32': ([4], 2), 'UInt16': ([0], 2)}, placed['hs']
     raw = {entry['name']: entry for entry in report['raw_objects']}
     assert raw['u']['typed_heap_reason'] == 'reinterpreted_access', raw['u']
-    assert raw['hs']['typed_heap_reason'] == 'int16_field', raw['hs']
 
     # The initial images, staged in the raw heap: the Int32 part of s is
     # a0, c0, a1, c1, ..., the Single part b0, b1, ..., the Byte part (after

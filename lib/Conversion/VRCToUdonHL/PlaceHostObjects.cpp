@@ -22,18 +22,20 @@
 // integer use keep an object raw.
 //
 // The layout is derived from the access types. An object whose every load
-// and store is i8 (with any memcpy, memmove or memset of any size) moves to
-// the Byte heap (a SystemByteArray) as a whole: its address is the Byte heap
-// index of its byte, so even an address that is advanced at run time stays
-// exact, and a memory operation may also have its other end in the raw heap.
+// and store is i8 or i1 (a byte of 0 or 1, as in the raw heap), with any
+// memcpy, memmove or memset of any size, moves to the Byte heap (a
+// SystemByteArray) as a whole: its address is the Byte heap index of its
+// byte, so even an address that is advanced at run time stays exact, and a
+// memory operation may also have its other end in the raw heap.
 //
 // Any other object is split into partial structs. Its record stride is the
 // smallest period of its loads and stores at which every offset class
 // (offset mod stride) is one field of one type and width. The fields of each
 // primitive type are one part, an array of structures in the heap of that
 // type: i32 and pointers in the Int32 heap (a SystemInt32Array), f32 in the
-// Single heap (a SystemSingleArray), i8 in the Byte heap. A field of a type
-// without a heap (i16, i64, i1, f64) keeps the object raw. Objects of one
+// Single heap (a SystemSingleArray), i8 and i1 in the Byte heap, i16 in the
+// UInt16 heap (a SystemUInt16Array). A field of a type without a heap (i64,
+// f64, a handle) keeps the object raw. Objects of one
 // layout, which may share an address, have their parts next to each other in
 // each heap, in the same order, as if they were one array of records. Their
 // addresses are logical byte addresses in a range of their own, after the
@@ -98,8 +100,13 @@ constexpr uint64_t reservedBytes = 1;
 constexpr StringLiteral int32Heap = "Int32";
 constexpr StringLiteral singleHeap = "Single";
 constexpr StringLiteral byteHeap = "Byte";
+constexpr StringLiteral uint16Heap = "UInt16";
 /// The heaps of split objects, in the order of their parts.
-constexpr StringLiteral splitHeaps[] = {int32Heap, singleHeap, byteHeap};
+constexpr StringLiteral splitHeaps[] = {int32Heap, singleHeap, byteHeap,
+                                        uint16Heap};
+/// The heaps of split objects that are not the Byte heap: their elements
+/// are only ever addressed by element indices.
+constexpr StringLiteral elementHeaps[] = {int32Heap, singleHeap, uint16Heap};
 
 /// One field of a split object: the bytes at `offset` of every record.
 struct Field {
@@ -240,9 +247,15 @@ Value byteCount(Operation *operation) {
   return operation->getOperand(2);
 }
 
+/// Whether a load or store of `type` reaches one byte of the Byte heap: an
+/// i8, or an i1 stored as the byte 0 or 1, as in the raw heap.
+bool isByteType(Type type) {
+  return type && (type.isInteger(8) || type.isInteger(1));
+}
+
 /// The heap of a split field of `type`, or why there is none.
 FailureOr<StringRef> fieldHeap(Type type, std::string &reason) {
-  if (type && type.isInteger(8))
+  if (isByteType(type))
     return StringRef(byteHeap);
   if (type && (type.isInteger(32) ||
                (isa<host::PtrType>(type) &&
@@ -251,11 +264,9 @@ FailureOr<StringRef> fieldHeap(Type type, std::string &reason) {
   if (type && type.isF32())
     return StringRef(singleHeap);
   if (type && type.isInteger(16))
-    reason = "int16_field";
-  else if (type && type.isInteger(64))
+    return StringRef(uint16Heap);
+  if (type && type.isInteger(64))
     reason = "int64_field";
-  else if (type && type.isInteger(1))
-    reason = "bool_field";
   else
     reason = "unsupported_field_type";
   return failure();
@@ -348,7 +359,7 @@ bool isMultipleOf(const HostPointsTo &analysis, Value value, uint64_t stride) {
          remainder(congruence.base, stride) == 0;
 }
 
-/// Why every access of `object` is not an i8 load or store or a memory
+/// Why every access of `object` is not an i8 or i1 load or store or a memory
 /// operation of known bytes, and is not a typed access of partial structs
 /// either, or empty. A memory operation copies or fills bytes, which the
 /// Byte heap holds whatever their type; a split object takes only whole
@@ -375,8 +386,7 @@ std::string accessReason(const HostPointsTo &analysis,
                                  other.width))
         return "reinterpreted_access";
   if (llvm::all_of(object.accesses, [](const HostAccessRecord &access) {
-        return isMemoryOperation(access) ||
-               (access.type && access.type.isInteger(8));
+        return isMemoryOperation(access) || isByteType(access.type);
       }))
     return "";
   for (const HostAccessRecord &access : object.accesses) {
@@ -803,12 +813,12 @@ struct PlaceHostObjectsPass
         placed.push_back(&candidate);
       }
     unsigned byteObjects = placed.size();
-    // The Int32 and Single heaps, and the logical addresses of split
-    // objects after the Byte heap's.
+    // The Int32, Single and UInt16 heaps, and the logical addresses of
+    // split objects after the Byte heap's.
     llvm::StringMap<uint64_t> heapLength, imageLength;
     uint64_t logical = std::max(heapBytes, reservedBytes);
     for (LayoutClass &layoutClass : classes) {
-      for (StringRef heap : {StringRef(int32Heap), StringRef(singleHeap)})
+      for (StringRef heap : elementHeaps)
         if (unsigned fields = layoutClass.layout.fieldsIn(heap)) {
           layoutClass.partBase[heap] = heapLength[heap];
           heapLength[heap] += layoutClass.records * fields;
@@ -826,7 +836,8 @@ struct PlaceHostObjectsPass
     if (heapBytes > static_cast<uint64_t>(INT32_MAX) ||
         logical > static_cast<uint64_t>(INT32_MAX) ||
         heapLength[int32Heap] > static_cast<uint64_t>(INT32_MAX) ||
-        heapLength[singleHeap] > static_cast<uint64_t>(INT32_MAX)) {
+        heapLength[singleHeap] > static_cast<uint64_t>(INT32_MAX) ||
+        heapLength[uint16Heap] > static_cast<uint64_t>(INT32_MAX)) {
       module.emitError("the Host typed heaps exceed SystemInt32 indexing");
       return signalPassFailure();
     }
@@ -1133,7 +1144,7 @@ struct PlaceHostObjectsPass
     SmallVector<int8_t> byteImage(imageBytes > reservedBytes ? imageBytes : 0,
                                   0);
     llvm::StringMap<SmallVector<int32_t>> wordImages;
-    for (StringRef heap : {StringRef(int32Heap), StringRef(singleHeap)})
+    for (StringRef heap : elementHeaps)
       wordImages[heap].assign(imageLength.lookup(heap), 0);
     SmallVector<Attribute> byteObjects, splitObjects;
     for (Candidate *candidate : placed) {
@@ -1210,6 +1221,18 @@ struct PlaceHostObjectsPass
                       builder.getNamedAttr("initial_value",
                                            DenseI32ArrayAttr::get(
                                                context, wordImages[heap]))})));
+    // The UInt16 heap's image holds the 16 bits of each element.
+    if (uint64_t length = heapLength.lookup(uint16Heap)) {
+      SmallVector<int16_t> halves;
+      for (int32_t value : wordImages[uint16Heap])
+        halves.push_back(static_cast<int16_t>(value));
+      heaps.push_back(builder.getNamedAttr(
+          "uint16",
+          builder.getDictionaryAttr(
+              {integer("length", length),
+               builder.getNamedAttr("initial_value", DenseI16ArrayAttr::get(
+                                                         context, halves))})));
+    }
     heaps.push_back(
         builder.getNamedAttr("objects", builder.getArrayAttr(splitObjects)));
     module->setAttr("vrc.typed_heaps", builder.getDictionaryAttr(heaps));
