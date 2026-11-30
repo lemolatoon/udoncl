@@ -74,7 +74,7 @@ module attributes {
 // base. A heap without initialized parts has no image to copy.
 
 // CHECK-DAG: typed_global_arrays = [{element_type = "SystemSingle", length = 6 : i64, name = "__vrc_global_bank_f32"}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemSingle", heap = "Single", image_base = 0 : i64, initialized_length = 0 : i64, length = 6 : i64, slot = "__vrc_global_bank_f32"}]
+// CHECK-DAG: typed_heaps = [{element_type = "SystemSingle", heap = "Single", initialized_length = 0 : i64, length = 6 : i64, slot = "__vrc_global_bank_f32"}]
 // CHECK-NOT: SystemBuffer.__BlockCopy
 // CHECK: udonasm.extern "SystemSingleArray.__ctor__SystemInt32__SystemSingleArray"
 // CHECK: udonasm.push "__vrc_typed_bank_base"
