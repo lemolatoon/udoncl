@@ -868,9 +868,16 @@ struct PlaceHostObjectsPass
         continue;
       SmallVector<Attribute> kept;
       SmallVector<int8_t> image;
+      bool word = isPointerWord(global);
       if (auto array =
               dyn_cast_or_null<DenseI8ArrayAttr>(global.getInitialValueAttr()))
         image.assign(array.asArrayRef().begin(), array.asArrayRef().end());
+      else if (word)
+        for (unsigned byte = 0; byte < 4; ++byte)
+          image.push_back(static_cast<int8_t>(
+              cast<IntegerAttr>(global.getInitialValueAttr())
+                  .getValue()
+                  .extractBitsAsZExtValue(8, byte * 8)));
       bool patched = false;
       for (Attribute attribute : *relocations) {
         auto relocation = host::GlobalRelocation::parse(attribute);
@@ -894,7 +901,19 @@ struct PlaceHostObjectsPass
       }
       if (!patched)
         continue;
-      global.setInitialValueAttr(DenseI8ArrayAttr::get(context, image));
+      if (word) {
+        // A word that is not null is an integer in memory, as
+        // vrc-evaluate-host-constructors leaves one.
+        uint32_t value = 0;
+        for (unsigned byte = 0; byte < 4; ++byte)
+          value |= static_cast<uint32_t>(static_cast<uint8_t>(image[byte]))
+                   << (byte * 8);
+        if (value)
+          global.setStorageType(builder.getI32Type());
+        global.setInitialValueAttr(builder.getI32IntegerAttr(value));
+      } else {
+        global.setInitialValueAttr(DenseI8ArrayAttr::get(context, image));
+      }
       if (kept.empty())
         global.removeRelocationsAttr();
       else
@@ -1290,15 +1309,33 @@ struct PlaceHostObjectsPass
     return "";
   }
 
+  /// Whether `global` is one pointer word whose initializer is an integer,
+  /// relocated at offset 0.
+  static bool isPointerWord(host::GlobalOp global) {
+    auto pointer = dyn_cast<host::PtrType>(global.getStorageType());
+    auto integer = dyn_cast_or_null<IntegerAttr>(global.getInitialValueAttr());
+    auto relocations = global.getRelocations();
+    return pointer && pointer.getAddressSpace() == 0 && integer &&
+           integer.getType().isInteger(32) && relocations &&
+           llvm::all_of(*relocations, [](Attribute attribute) {
+             auto relocation = host::GlobalRelocation::parse(attribute);
+             return relocation && relocation->offset == 0;
+           });
+  }
+
   /// Why the symbol of `global` is referenced other than by an address or a
   /// relocation of a byte image, or empty.
   static std::string
   symbolReason(ModuleOp module, host::GlobalOp global,
                const llvm::DenseMap<Operation *, SmallVector<host::GlobalOp>>
                    &relocatedBy) {
+    // A scalar pointer global may name a once-allocation that the static
+    // constructor left in it (vrc-replace-once-host-allocations).
+    bool allocation = global->hasAttr("vrc.host_allocation");
     if (auto holders = relocatedBy.find(global); holders != relocatedBy.end())
       for (host::GlobalOp holder : holders->second)
-        if (!isa_and_nonnull<DenseI8ArrayAttr>(holder.getInitialValueAttr()))
+        if (!isa_and_nonnull<DenseI8ArrayAttr>(holder.getInitialValueAttr()) &&
+            !(allocation && isPointerWord(holder)))
           return "address_in_scalar_initializer";
     auto uses = SymbolTable::getSymbolUses(global, module);
     if (!uses)

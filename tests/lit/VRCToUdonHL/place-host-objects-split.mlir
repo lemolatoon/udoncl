@@ -310,3 +310,47 @@ module {
     return
   }
 }
+
+// -----
+
+// A once-allocation that the static constructor filled at build time
+// (vrc-replace-once-host-allocations, then vrc-evaluate-host-constructors) is
+// an initialized global marked vrc.host_allocation, which a scalar pointer
+// global names in a relocation of its initializer. It is placed, and the
+// pointer global's initializer becomes the logical address of the placed
+// object. A scalar pointer global that names any other object keeps that
+// object raw.
+
+// CHECK-LABEL: module attributes {
+// CHECK-SAME: vrc.typed_heaps = {int32 = {initial_value = array<i32: 0, 1, 4, 9>, length = 4 : i64}, objects = [{bytes = 16 : i64, kind = "global", logical_base = 4 : i64, name = "init.malloc0", parts = [{base = 0 : i64, fields = [0], heap = "Int32", length = 4 : i64}], stride = 4 : i64}]}
+// CHECK-NOT: sym_name = "init.malloc0"
+// CHECK-DAG: "udonhl.global"() <{address_space = 0 : i32, alignment = 4 : i64, initial_value = 4 : i32, linkage = "internal", storage_type = i32, sym_name = "squares"}> {vrc.raw_heap_reason = "relocated_initializer"}
+// CHECK-DAG: sym_name = "words"}> {vrc.raw_heap_reason = "address_in_scalar_initializer"}
+// CHECK-DAG: relocations = [{addend = 0 : i32, offset = 0 : i32, symbol = @words}], storage_type = !udonhl.ptr<0>, sym_name = "cursor"
+// CHECK-LABEL: func.func @square
+// CHECK: udonhl.typed_heap_load "Int32"
+module {
+  "udonhl.global"() <{sym_name = "init.malloc0", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 0, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 9, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 8 : i64}> {vrc.host_allocation = "init:malloc0"} : () -> ()
+  "udonhl.global"() <{sym_name = "squares", storage_type = !udonhl.ptr<0>, initial_value = 0 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64,
+    relocations = [{offset = 0 : i32, symbol = @init.malloc0, addend = 0 : i32}]}> : () -> ()
+  "udonhl.global"() <{sym_name = "words", storage_type = !llvm.array<16 x i8>, initial_value = array<i8: 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "cursor", storage_type = !udonhl.ptr<0>, initial_value = 0 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64,
+    relocations = [{offset = 0 : i32, symbol = @words, addend = 0 : i32}]}> : () -> ()
+
+  func.func @square(%index: i32) -> i32 attributes {vrc.export_id = 1 : i32} {
+    %three = arith.constant 3 : i32
+    %four = arith.constant 4 : i32
+    %masked = arith.andi %index, %three : i32
+    %offset = arith.muli %masked, %four : i32
+    %cell = udonhl.address_of @squares : !udonhl.ptr<0>
+    %table = "udonhl.load"(%cell) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> !udonhl.ptr<0>
+    %slot = "udonhl.ptr_add"(%table, %offset) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    %square = "udonhl.load"(%slot) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+    %cursorCell = udonhl.address_of @cursor : !udonhl.ptr<0>
+    %cursor = "udonhl.load"(%cursorCell) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> !udonhl.ptr<0>
+    %word = "udonhl.ptr_add"(%cursor, %offset) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    %value = "udonhl.load"(%word) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+    %sum = arith.addi %square, %value : i32
+    return %sum : i32
+  }
+}
