@@ -657,6 +657,32 @@ HostPointsToSet HostPointsTo::transfer(Operation *operation) {
       return HostPointsToSet::anyInteger();
     }
   }
+  if (auto mask = dyn_cast<arith::AndIOp>(operation)) {
+    // The mask of integers is a multiple of every power of two that divides
+    // either of them: `(i << 2) & 60` is a multiple of 4.
+    const HostPointsToSet &left = pointsTo(mask.getLhs());
+    const HostPointsToSet &right = pointsTo(mask.getRhs());
+    if (!left.unknown && !right.unknown && !left.addressesObjects() &&
+        !right.addressesObjects() && left.targets.size() == 1 &&
+        right.targets.size() == 1) {
+      HostCongruence a = left.targets[0].second, b = right.targets[0].second;
+      if (a.isExact() && b.isExact())
+        return HostPointsToSet::integer(HostCongruence::exact(a.base & b.base));
+      // The largest power of two that divides every value of a congruence;
+      // 0 for the single value 0.
+      auto divisor = [](HostCongruence value) -> uint64_t {
+        uint64_t common =
+            std::gcd(value.stride, static_cast<uint64_t>(std::abs(value.base)));
+        return common & (~common + 1);
+      };
+      uint64_t power = std::max(divisor(a), divisor(b));
+      if ((a.isExact() && a.base == 0) || (b.isExact() && b.base == 0))
+        return HostPointsToSet::integer(HostCongruence::exact(0));
+      return HostPointsToSet::integer(power > 1 && power <= (uint64_t{1} << 31)
+                                          ? HostCongruence{0, power}
+                                          : HostCongruence::any());
+    }
+  }
   if (isa<arith::AndIOp, arith::TruncIOp>(operation)) {
     // Masking keeps an address inside its object.
     HostPointsToSet info;

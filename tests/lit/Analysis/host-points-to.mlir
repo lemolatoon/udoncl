@@ -25,6 +25,41 @@ func.func @element(%index: i32) -> i32 {
 
 // -----
 
+// A masked integer keeps the powers of two that divide it: LLVM computes
+// `table[index & 15]` as `(index << 2) & 60`, still a multiple of 4, and the
+// mask of a multiple of 8 by anything is a multiple of 8.
+"udonhl.global"() <{sym_name = "table", storage_type = !llvm.array<64 x i8>, initial_value = array<i8: 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+
+// CHECK-LABEL: host-points-to function @masked
+// CHECK-NEXT: load#0 i32: (@table, 0 + 4*i)
+// CHECK-NEXT: load#1 i32: (@table, 4 + 8*i)
+// CHECK-NEXT: load#2 i32: (@table, 0 + 1*i)
+func.func @masked(%index: i32, %mask: i32) -> i32 {
+  %table = udonhl.address_of @table : !udonhl.ptr<0>
+  %two = arith.constant 2 : i32
+  %sixty = arith.constant 60 : i32
+  %shifted = arith.shli %index, %two : i32
+  %offset = arith.andi %shifted, %sixty : i32
+  %address = "udonhl.ptr_add"(%table, %offset) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %value = "udonhl.load"(%address) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  %eight = arith.constant 8 : i32
+  %four = arith.constant 4 : i32
+  %scaled = arith.muli %index, %eight : i32
+  %masked = arith.andi %mask, %scaled : i32
+  %field_offset = arith.addi %masked, %four : i32
+  %field = "udonhl.ptr_add"(%table, %field_offset) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %other = "udonhl.load"(%field) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  %three = arith.constant 3 : i32
+  %odd = arith.andi %index, %three : i32
+  %anywhere = "udonhl.ptr_add"(%table, %odd) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+  %last = "udonhl.load"(%anywhere) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+  %sum = arith.addi %value, %other : i32
+  %total = arith.addi %sum, %last : i32
+  return %total : i32
+}
+
+// -----
+
 // Struct fields: a field of one record is an exact offset, a field of an
 // element of an array of 12-byte records is strided, and a local record is
 // an object of its own.
