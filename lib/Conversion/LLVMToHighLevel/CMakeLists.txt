@@ -6,6 +6,7 @@ add_mlir_library(VRCLLVMToHighLevelMLIR DISABLE_INSTALL
   LinkHostLibraries.cpp
   LowerHostFunctionPointers.cpp
   LowerHostVariadics.cpp
+  NormalizeHostGlobalAddressSpaces.cpp
   RewriteIntrinsicsToLibcalls.cpp
   ExpandConstantFormatPrintf.cpp
   ExpandScalarIntrinsics.cpp

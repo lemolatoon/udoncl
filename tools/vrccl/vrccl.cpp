@@ -1927,6 +1927,8 @@ recoverUnityHostLLVM(StringRef filename, MLIRContext &context,
       *launchSizes = sizes;
   }
   PassManager cleanup(&context);
+  // The static allocation bodies of GlobalOpt are C objects of the raw heap.
+  cleanup.addPass(::vrc::createNormalizeHostGlobalAddressSpacesPass());
   // The arguments IPSCCP no longer passes, before varargs store them.
   cleanup.addPass(::vrc::createZeroPoisonCallArgumentsPass());
   // Function ids are unique in the whole linked program; the OpenCL AOT
@@ -2931,6 +2933,9 @@ int main(int argc, char **argv) {
           failed(linkUnityHostLinkLibraries(*module, context)))
         return 1;
       PassManager cleanup(&context);
+      // The static allocation bodies of GlobalOpt are C objects of the raw
+      // heap.
+      cleanup.addPass(::vrc::createNormalizeHostGlobalAddressSpacesPass());
       // The arguments IPSCCP no longer passes, before varargs store them.
       cleanup.addPass(::vrc::createZeroPoisonCallArgumentsPass());
       // Function pointers become ids of the whole linked program, and

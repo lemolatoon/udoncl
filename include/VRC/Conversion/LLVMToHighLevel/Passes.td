@@ -330,6 +330,30 @@ def FoldUnreachableBranchesPass
     the recovery to reject.
   }];
 }
+def NormalizeHostGlobalAddressSpacesPass
+    : Pass<"vrc-normalize-host-global-address-spaces", "mlir::ModuleOp"> {
+  let summary = "Move the static allocation bodies of LLVM GlobalOpt to address space 0";
+  let description = [{
+    LLVM's GlobalOpt replaces a constant-size allocation that is stored to
+    one global, and only reached through it, with a static `.body` global
+    (docs/architecture/host-typed-heaps.md, stage 6). It creates the body in
+    the default global address space of the data layout, which is 1 for
+    SPIR, while the C globals of the Host are in address space 0, the raw
+    heap's.
+
+    An internal or private global outside address space 0 and the
+    `llvm.metadata` section, whose every symbol use is an
+    `llvm.mlir.addressof` in a function, moves to address space 0 when every
+    address computed from it is only offset (`llvm.getelementptr`), loaded
+    or stored through or stored, used by a memory intrinsic, compared
+    (`llvm.icmp`), converted to an integer, selected, forwarded to a block
+    argument or cast to address space 0, and every other pointer such an
+    operation combines it with is one of those addresses or a null, undef or
+    poison constant. Those addresses then are address space 0 pointers, the
+    constants are rebuilt in address space 0, and the casts go. Any other
+    global is left alone.
+  }];
+}
 def ZeroPoisonCallArgumentsPass
     : Pass<"vrc-zero-poison-call-arguments", "mlir::ModuleOp"> {
   let summary = "Refine poison call arguments to zeros";
