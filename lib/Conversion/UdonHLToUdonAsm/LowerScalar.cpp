@@ -7593,19 +7593,17 @@ private:
       for (auto [base, initializer] : bank.initializers) {
         uint64_t index = base;
         for (Attribute value : initializer.getValues<Attribute>()) {
-          bool zero = false;
           bool floatingValue = false;
           uint32_t bits = 0;
           if (auto integer = dyn_cast<IntegerAttr>(value)) {
-            zero = integer.getValue().isZero();
             bits = static_cast<uint32_t>(integer.getInt());
           } else if (auto floating = dyn_cast<FloatAttr>(value)) {
-            zero = floating.getValue().isZero();
             floatingValue = true;
             bits = static_cast<uint32_t>(
                 floating.getValue().bitcastToAPInt().getZExtValue());
           }
-          if (!zero) {
+          // The new array holds zero bits; -0.0 is not zero bits.
+          if (bits != 0) {
             emitI32Literal(location, index, globalIndexSlot);
             StringRef valueSlot = globalIntValueSlot;
             if (floatingValue) {
