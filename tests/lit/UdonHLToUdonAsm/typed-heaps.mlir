@@ -142,7 +142,7 @@ module {
 
 module {
   func.func @unknown(%index: i32) attributes {vrc.export_id = 1 : i32} {
-    // expected-error @below {{heap must be "Int32" or "Single"}}
+    // expected-error @below {{heap must be "Int32", "Single" or "UInt16"}}
     udonhl.typed_heap_clear "Byte"[%index], %index
     return
   }

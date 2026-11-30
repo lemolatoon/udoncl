@@ -415,16 +415,23 @@ mlir::LogicalResult vrc::udonhl::ByteHeapCopyOp::verify() {
 }
 
 namespace {
-/// A typed heap is the Int32 or the Single heap; `element`, when given, is
-/// the type of an element it holds: i32 or a pointer of address space 0 in
-/// the Int32 heap, f32 in the Single heap.
+/// A typed heap is the Int32, the Single or the UInt16 heap; `element`, when
+/// given, is the type of an element it holds: i32 or a pointer of address
+/// space 0 in the Int32 heap, f32 in the Single heap, i16 in the UInt16
+/// heap.
 mlir::LogicalResult verifyTypedHeap(mlir::Operation *operation,
                                     llvm::StringRef heap,
                                     mlir::Type element = {}) {
-  if (heap != "Int32" && heap != "Single")
-    return operation->emitOpError("heap must be \"Int32\" or \"Single\"");
+  if (heap != "Int32" && heap != "Single" && heap != "UInt16")
+    return operation->emitOpError(
+        "heap must be \"Int32\", \"Single\" or \"UInt16\"");
   if (!element)
     return mlir::success();
+  if (heap == "UInt16") {
+    if (!element.isInteger(16))
+      return operation->emitOpError("the UInt16 heap holds i16 elements");
+    return mlir::success();
+  }
   if (heap == "Single") {
     if (!element.isF32())
       return operation->emitOpError("the Single heap holds f32 elements");
