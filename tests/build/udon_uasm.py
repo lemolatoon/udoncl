@@ -10,10 +10,13 @@ by -1, shift counts are masked, System.Convert throws out of range (so
 Convert.ToByte(300) halts the VM, as it does on the editor VM) and rounds a
 double to the nearest float, and System.Single arithmetic rounds each
 result. SystemUInt32 values are non-negative; their division throws for a
-zero divisor. A SystemByteArray is a bytearray, and Buffer.BlockCopy copies
-bytes between it and a SystemInt32Array, little-endian, with memmove
-semantics. Buffer.SetByte writes one byte of either, and Array.Clear zeroes
-elements: words of an int[], bytes of a byte[].
+zero divisor. A SystemByteArray is a bytearray, a SystemSingleArray a
+SingleArray of floats, and Buffer.BlockCopy copies bytes between any two of
+them and a SystemInt32Array, little-endian, with memmove semantics.
+Buffer.SetByte writes one byte of any of them, Array.Clear zeroes elements
+(words of an int[], floats of a float[], bytes of a byte[]), and the
+five-argument Array.Copy copies elements between arrays of one element
+type, with memmove semantics within one array.
 """
 
 import math
@@ -176,12 +179,29 @@ def array_set(array, index, value):
     array[index] = value
 
 
+class SingleArray(list):
+    """A SystemSingleArray: its elements are floats."""
+
+
 def array_bytes(array):
-    """The bytes of a SystemByteArray or SystemInt32Array."""
+    """The bytes of a SystemByteArray, SystemSingleArray or
+    SystemInt32Array."""
     if isinstance(array, bytearray):
         return bytes(array)
+    if isinstance(array, SingleArray):
+        return struct.pack(f'<{len(array)}f', *array)
     assert isinstance(array, list), f'unsupported Buffer array {array!r}'
     return struct.pack(f'<{len(array)}i', *array)
+
+
+def store_bytes(array, data):
+    """Replaces the elements of `array` with the little-endian `data`."""
+    if isinstance(array, bytearray):
+        array[:] = data
+    elif isinstance(array, SingleArray):
+        array[:] = struct.unpack(f'<{len(array)}f', data)
+    else:
+        array[:] = struct.unpack(f'<{len(array)}i', data)
 
 
 def block_copy(source, source_offset, destination, destination_offset,
@@ -193,10 +213,7 @@ def block_copy(source, source_offset, destination, destination_offset,
     if min(source_offset, destination_offset, count) < 0 or             source_offset + count > len(source_bytes) or             destination_offset + count > len(target):
         raise IndexError('Buffer.BlockCopy range is outside the arrays')
     target[destination_offset:destination_offset + count] =         source_bytes[source_offset:source_offset + count]
-    if isinstance(destination, bytearray):
-        destination[:] = target
-    else:
-        destination[:] = struct.unpack(f'<{len(destination)}i', target)
+    store_bytes(destination, bytes(target))
 
 
 def set_byte(array, index, value):
@@ -206,27 +223,53 @@ def set_byte(array, index, value):
     if not 0 <= index < len(data):
         raise IndexError(f'Buffer.SetByte index {index} of {len(data)}')
     data[index] = checked_unsigned(value, 8)
-    if isinstance(array, bytearray):
-        array[:] = data
-    else:
-        array[:] = struct.unpack(f'<{len(array)}i', data)
+    store_bytes(array, bytes(data))
 
 
 def array_clear(array, index, length):
     """System.Array.Clear: `length` elements from `index` become zero, words
-    of an int[] and bytes of a byte[]. It throws for a negative argument or
-    a range outside the array."""
+    of an int[], floats of a float[] and bytes of a byte[]. It throws for a
+    negative argument or a range outside the array."""
     if min(index, length) < 0 or index + length > len(array):
         raise IndexError(f'Array.Clear({index}, {length}) of {len(array)}')
-    array[index:index + length] = (bytearray(length)
-                                   if isinstance(array, bytearray)
-                                   else [0] * length)
+    array[index:index + length] = (
+        bytearray(length) if isinstance(array, bytearray)
+        else [0.0] * length if isinstance(array, SingleArray)
+        else [0] * length)
+
+
+def array_kind(array):
+    if isinstance(array, bytearray):
+        return 'SystemByte'
+    if isinstance(array, SingleArray):
+        return 'SystemSingle'
+    assert isinstance(array, list), f'unsupported array {array!r}'
+    return 'SystemInt32'
+
+
+def array_copy(source, source_index, destination, destination_index,
+               length):
+    """The five-argument System.Array.Copy: `length` elements, which within
+    one array behaves as memmove in both directions. It throws for a
+    negative argument, a range outside either array, or arrays of different
+    primitive element types."""
+    if array_kind(source) != array_kind(destination):
+        raise TypeError('Array.Copy between different element types')
+    if min(source_index, destination_index, length) < 0 or             source_index + length > len(source) or             destination_index + length > len(destination):
+        raise IndexError('Array.Copy range is outside the arrays')
+    destination[destination_index:destination_index + length] =         source[source_index:source_index + length]
 
 
 def byte_array(length):
     if length < 0:
         raise OverflowError(f'array length {length}')
     return bytearray(length)
+
+
+def single_array(length):
+    if length < 0:
+        raise OverflowError(f'array length {length}')
+    return SingleArray([0.0] * length)
 
 
 # The static externs by type and method name; each takes the argument values
@@ -257,12 +300,17 @@ STATIC_EXTERNS = {
     'SystemByteArray': {
         'ctor': byte_array,
     },
+    # The Host Single heap.
+    'SystemSingleArray': {
+        'ctor': single_array,
+    },
     'SystemBuffer': {
         'BlockCopy': block_copy,
         'SetByte': set_byte,
     },
     'SystemArray': {
         'Clear': array_clear,
+        'Copy': array_copy,
     },
     'SystemBitConverter': {
         'Int32BitsToSingle': bits_to_single,
@@ -292,6 +340,8 @@ INSTANCE_EXTERNS = {
     ('SystemInt32Array', 'get_Length'): len,
     ('SystemByteArray', 'Get'): array_get,
     ('SystemByteArray', 'Set'): array_set,
+    ('SystemSingleArray', 'Get'): array_get,
+    ('SystemSingleArray', 'Set'): array_set,
 }
 
 
