@@ -6,8 +6,9 @@ placement pass and the Byte heap), stage 3 (`memcpy`, `memmove` and
 `memset` as `Buffer.BlockCopy` and `Array.Clear`) and the comparisons and
 differences of addresses within one Byte heap object done 2026-11-29;
 stage 4 (the Single heap and partial structs over the Int32, Single and
-Byte heaps) and stage 5 (the UInt16 heap, and i1 bytes in the Byte heap)
-done 2026-11-30; the other stages not implemented.
+Byte heaps), stage 5 (the UInt16 heap, and i1 bytes in the Byte heap) and
+stage 6 (once-allocations of a constant size as static objects) done
+2026-11-30; stage 7 not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -137,7 +138,9 @@ A `malloc` call is replaced by a static typed slot only when all hold:
 1. the size is a compile-time constant;
 2. the call is known to execute at most once in the whole program: not in
    a loop, and not in a function called more than once or an unknown number
-   of times. Udon exports run repeatedly, so this is mainly init-time code;
+   of times. Udon exports run repeatedly, so this is mainly init-time code
+   (decided in stage 6: the static constructor, or a null guard that is
+   never reset; [below](#stage-6-once-allocations));
 3. the eligibility rule holds for the result.
 
 `free` of such a slot becomes a no-op, and any `realloc` use disqualifies
@@ -249,7 +252,8 @@ fine-grained commits. Checks are functional; no performance measurement.
 4. The Single heap, and partial structs over the Int32, Single and Byte
    heaps. Done; see below.
 5. The UInt16 heap. Done; see below.
-6. One-shot constant-size `malloc` calls as static typed slots.
+6. One-shot constant-size `malloc` calls as static typed slots. Done; see
+   below.
 7. Functions that receive both raw and Byte heap pointers (`strlen`,
    `memcpy` and the other libc string functions called on many buffers)
    cloned per heap combination of their pointer arguments, like the clones
@@ -840,6 +844,162 @@ Remaining gaps:
   stage 4, through the interpreter, and checks the UInt16 parts and the
   staged 16-bit image of `storage-report.json`.
 
+### Stage 6: once-allocations
+
+Done 2026-11-30.
+
+- The once-rule (step 0). Every Udon export may run any number of times:
+  U# may call any export again, an "init" export included, and nothing in
+  the Host model marks an export as one-shot. What runs at most once is:
+  - the static constructor that is not an export (an
+    `__attribute__((constructor))` function that is no `UDONCL_EXPORT`,
+    `vrc.internal_static_constructor`). The closed-world artifact runs it
+    exactly once, at build time (`vrc-evaluate-host-constructors` with the
+    `HostEvaluator`), before any export, and removes it. A block of it that
+    no cycle contains runs at most once, and so does such a block of a
+    private function whose one reference is a call in such a block, to any
+    depth (the Host has no recursion). A constructor that is also an export
+    may run again from U#, and a function called twice, or from a loop,
+    runs more than once;
+  - a call guarded by a null test of a pointer global that nothing resets:
+    `static T *p; if (!p) p = malloc(n);`. The global is internal, of
+    address space 0, starts null, no initializer names it, and its only
+    store is the guarded store of the call's result (every address of it is
+    the pointer of a load or of that store). The guarded block has the test
+    as its one predecessor, and nothing that may have an effect, a
+    suspension included, runs between the load of the test and the branch,
+    or in the guarded block before the call and between the call and the
+    store. Once the call has run the global is not null, as a static
+    address never is, and it never changes again.
+
+  The static initializers of C globals are data, not calls, and are no
+  source. These two are the narrowest sound sources; both are implemented,
+  and both fire only on synthetic Hosts (below).
+- Survey of the Hosts: saxpy, onnx-mnist, water-md, lfm2-chat, the
+  TinyLlama tokenizer and the static-initialization component call no
+  `malloc` or `calloc` in Udon code (their OpenCL objects are
+  compiler-assigned resources; the `calloc` of `tests/runtime/*_host.c` is
+  the native harness). UdonLibC's `fdevopen` calls `calloc(1, sizeof(FILE))`
+  in the function that calls it, an export (`open_stream`) in the
+  udonlibc-streams Host, so it is `malloc_not_once`. The malloc Host of
+  udonlibc-cmake-package allocates sizes known at run time in exports.
+  Nothing sound fires in a real Host.
+- LLVM already does part of it. Clang's GlobalOpt (at the `-O1` of every
+  Host) replaces an allocation of a constant size below 2048 bytes that is
+  stored to one global, and only dereferenced through it, with a static
+  `.body` global and an `.init` flag for a comparison with null: the null
+  guard, a constructor's allocation, and even an allocation in an export
+  that stores to the same global on every call (the earlier blocks are
+  unreachable, so reusing one is a refinement). It made the body in the
+  default global address space of the SPIR data layout, 1, so such a Host
+  failed with "raw Udon globals currently require internal address-space
+  zero"; and a constructor that called nano-malloc failed to evaluate
+  ("compares an address or a buffer token with a non-null integer", sbrk's
+  `(void *)-1`). `vrc-normalize-host-global-address-spaces`, first in the
+  Host cleanup, moves an internal global outside address space 0 and the
+  `llvm.metadata` section to address space 0 with every address computed
+  from it (offsets, accesses, memory intrinsics, comparisons, selects, block
+  arguments, casts back to address space 0, and the null constants combined
+  with them); the body then is an ordinary object of the placement.
+- Replacement (`vrc-replace-once-host-allocations`): udonclc runs it on the
+  linked UdonHL Host right before the static constructor is evaluated, and
+  before the whole-program inliner, while every allocation is a
+  `func.call` of `malloc` or `calloc` (calls inside the allocator functions
+  are not the program's). A call becomes `udonhl.address_of` a new internal
+  global of its size, zero (calloc's zeros; a fresh arena block is zero as
+  well), aligned to 8, marked `vrc.host_allocation` and named
+  `<function>.<kind><n>`, when the size is a positive constant (at most 16
+  MiB), the call runs at most once by the rule above, and the object meets
+  the eligibility rule of the typed heaps. For a null guard the global then
+  holds a flag instead of the address: the guarded store writes 1, a
+  comparison of a loaded value with null stays, and every other use of a
+  loaded value must dereference it (a load, a store through it, a memory
+  operation, an offset or a `free`), which is undefined for null, so it
+  takes the static address; any other use (a call argument, a store of the
+  pointer) keeps the call (`malloc_guard_pointer_use`). Without the rewrite
+  the address would sit in the guard global, which the promotion to Udon
+  variables turns into a `variable_store` the points-to analysis does not
+  follow.
+- Frees, reallocs and eligibility are checked with `HostPointsTo` on a copy
+  of the module with the replacements. In a first analysis every `free` is
+  handed null, since nano-malloc's free list would otherwise carry a static
+  object into every block `malloc` returns: a `free` whose operand can only
+  be static objects or null is a no-op and is erased; one that may also free
+  a nano-malloc block keeps its objects' calls
+  (`malloc_freed_with_other_memory`), as does a `realloc` that may receive
+  one (`malloc_realloc_use`). The second analysis sees the program as it
+  would be, the no-op frees erased and every other free handed its operand:
+  no remaining free may reach a static object, and every object must pass
+  the use and access checks of the placement (`HostObjectEligibility.h`,
+  the reasons of `raw_objects`: `escape_to_extern`, `reinterpreted_access`,
+  ...). A rejected call leaves the candidates and the check runs again.
+  Every other call keeps nano-malloc: there is no typed allocator, no heap
+  growth and no run-time translation.
+- Constructor allocations: the evaluation of the constructor then fills the
+  static object instead of running nano-malloc and commits it as an
+  initialized global; the pointer global the constructor stored the address
+  in keeps it as a relocation of its scalar initializer.
+  `vrc-place-host-objects` used to keep the target of such a relocation raw
+  (`address_in_scalar_initializer`: only byte images were patched); a
+  pointer word relocated at offset 0 that names a `vrc.host_allocation`
+  object now becomes the object's logical address when it is placed (an
+  integer word, as the evaluation leaves one). A scalar word naming any
+  other object still keeps it raw, so no existing placement changes.
+- Report: `storage-report.json` gets `host_allocations` (the module
+  attribute `vrc.host_allocations`) whenever the Host has a `malloc` or
+  `calloc` call: each call's `site` (`<function>:<kind><n>`), `function`,
+  `kind`, constant `bytes`, and either the `object` with how it runs `once`
+  (`static_constructor` or `null_guard`) or the `reason` it keeps
+  nano-malloc (`malloc_dynamic_size`, `malloc_size_out_of_range` for zero,
+  above 16 MiB or an overflowing calloc, `malloc_not_once`,
+  `malloc_guard_pointer_use`, `malloc_realloc_use`,
+  `malloc_freed_with_other_memory`, or an eligibility reason). The static
+  objects appear in `typed_heap_objects` or `raw_objects` under their names
+  like any other global. A Host without such a call has no field.
+
+The `host-once-allocations` build test, with UdonLibC's nano-malloc and the
+arena of `UdonLibC::heap`, through the interpreter:
+
+| Allocation | Becomes | Placement |
+| --- | --- | --- |
+| `calloc(256, 12)` behind `if (!cells)`, freed once | `cell_add.calloc0`, `null_guard`, the free erased | 4 parts of 256 records: Int32 `count`, Single `weight`, Byte `tag`, UInt16 `level` |
+| `malloc(4096)` in the static constructor, filled with squares | `init.malloc0`, `static_constructor`, filled at build time | Int32 part of 1024 initialized words, staged in the raw heap image (Q19) |
+| `calloc(16, 4)` behind `if (!weights)` | GlobalOpt's `weights.body`; no call reaches the Host | Single part of 16, and the flag `weights.init` in the Byte heap |
+| `malloc(n)`, `n` known at run time | `malloc_dynamic_size` | nano-malloc, in the raw `arena` |
+| `free(last); last = malloc(8);` in an export | `malloc_not_once` | nano-malloc |
+
+The dynamic blocks still round-trip after the free of the static cells,
+which nano-malloc never sees.
+
+Remaining gaps:
+
+- No real Host allocates once; the rule fires on synthetic Hosts only.
+- A constructor that calls nano-malloc and is not replaced (a constructor
+  that is also an export, an allocation in its loop or in a helper called
+  twice, an ineligible object) still fails to evaluate at build time.
+- A once-allocation whose address is stored into a struct field or passed
+  to a function from a guard pointer, or that sits in a pointer global
+  without a null guard outside the constructor, keeps nano-malloc; GlobalOpt
+  covers some of these below 2048 bytes.
+- A constructor's static object is reached through its raw pointer global,
+  one raw word load per access; folding that load to the address would
+  save it.
+- A static object is in addition to the arena, which keeps its
+  `UDONLIBC_HEAP_BYTES`. An allocation the arena could not hold succeeds as
+  a static object, a refinement C allows.
+- The initialized static object of a constructor is staged in the raw heap
+  image like every initialized table (Q19).
+- Tests: `tests/lit/LLVMToHighLevel/normalize-host-global-address-spaces.mlir`,
+  `tests/lit/VRCToUdonHL/replace-once-host-allocations.mlir` (the
+  constructor, its once-called helper and its loop; an export, an exported
+  constructor, a helper called twice and dynamic sizes; a null guard with an
+  erased free; a reset guard, a guard pointer passed to a call, a realloc,
+  an escape to an extern and a free of either a static object or a block;
+  the free list of an allocator), the once-allocation case of
+  `tests/lit/VRCToUdonHL/place-host-objects-split.mlir`,
+  `tests/lit/UdonHLToUdonAsm/host-allocations-report.mlir`, and the
+  `host-once-allocations` build test.
+
 ## Non-goals
 
 Run-time pointer translation or address-range tables, a typed allocator,
@@ -850,8 +1010,9 @@ checks only).
 
 - The manifest field names and the binding finalizer of the new heap
   images.
-- Which code counts as "executed at most once": how an init-time export or
-  path is established, given that every export may run repeatedly.
+- Which code counts as "executed at most once": decided in stage 6 (the
+  static constructor and null guards); an export that U# calls only once by
+  convention is not established by anything and stays out.
 - 64-bit fields before the Int64 heap: two Int32 slots, low word first as
   in the raw heap, or a reason to stay raw.
 - Element index recovery from a byte pointer that is kept in memory or
