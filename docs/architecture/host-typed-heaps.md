@@ -262,6 +262,10 @@ fine-grained commits. Checks are functional; no performance measurement.
    longer stay raw as `shared_with_raw_memory`; the clone counts and the
    code growth are recorded in `storage-report.json`. Decided 2026-11-29
    (Q18) as a separate stage after stages 4 to 6. Done; see below.
+8. An initializer image per typed heap, serialized into the UdonBehaviour
+   like the raw heap's, instead of an image staged in the raw heap image
+   and copied in by the program. Decided 2026-12-01 (Q22 to Q27), reversing
+   Q19; see below.
 
 ### VM verification
 
@@ -1177,6 +1181,90 @@ Remaining gaps:
   (`clone_limit` and `clone_growth_limit`),
   `tests/lit/UdonHLToUdonAsm/host-function-clones-report.mlir`, and the
   `host-object-clones` build test.
+
+### Stage 8: an initializer image per typed heap
+
+Decided 2026-12-01 (Q22 to Q27); in progress.
+
+Until stage 7 the initial values of every typed heap were staged in the raw
+heap image as the raw objects `__vrc_byte_heap_image`,
+`__vrc_int32_heap_image`, `__vrc_single_heap_image` and
+`__vrc_uint16_heap_image`, and copied into arrays the program created with
+one `Buffer.BlockCopy` each when an export first ran. An initialized table
+was therefore stored twice: the TinyLlama tokenizer's 386753 words of token
+tables occupy about 1.5 MB in `raw-heap.bytes` and again in the Int32 heap.
+Q19 kept that, to avoid a `unity/Packages` change; the user reversed it.
+
+Serialization probe (2026-12-01; batchmode Unity 2022.3.22f1 in an isolated
+copy of the test template; the editor script, its `.uasm` and its results
+are kept outside the repository, in the side session notes of the survey):
+
+- `.export` slots of type `SystemByteArray`, `SystemUInt16Array`,
+  `SystemSingleArray` and `SystemInt32Array`, set as public-variable
+  overrides of an UdonBehaviour with the `SetPublicVariable<T>` mechanism of
+  `GeneratedBindingFinalizer`, round-trip bit-exactly through a prefab save
+  and a load in a fresh Editor process (Odin's binary format). That holds
+  for float -0.0, the NaN payloads `0x7FC00001` and `0x7F800001`, +Inf and
+  subnormals, and for large arrays: `byte[1500000]`, `ushort[750000]`,
+  `float[375000]` and `int[375000]` all matched.
+- The editor Udon VM, given those public variables as its heap variables,
+  read every element correctly; an element write persisted within the
+  session, and the heap's array was the same object as the public
+  variable's.
+- Cost: the prefab with about 6 MB of arrays was 8008139 bytes; saving it
+  took 786 ms and loading it 63 ms.
+- Not confirmed: the path through a real UdonBehaviour in play mode.
+  `InitializeUdonContent` throws in batchmode outside play mode, so the
+  probe copied the public variables into the VM heap with
+  `SetHeapVariable`, as the EditMode lifecycle tests already do for the raw
+  heap.
+
+Decisions:
+
+- Q22, the format: one bytes resource per typed heap, `byte-heap.bytes`,
+  `int32-heap.bytes`, `single-heap.bytes` and `uint16-heap.bytes`, holding
+  the little-endian element data (the bits of each float). The manifest's
+  `program` gets the optional `typed_heap_initializers`, one entry per
+  heap: `{heap, slot, element_type, length, initializer}`, with
+  `initializer` the path of a resource named
+  `typed_heap_initializer_<heap>` (`byte`, `int32`, `single`, `uint16`) of
+  kind `bytes`, as `raw_heap_initializer` names the resource
+  `raw_heap_initializer`. `schema_version` stays 1: an absent field means
+  that no typed heap has an image, so earlier manifests stay valid.
+- Q23, the length: each image holds the whole array, its zeros included,
+  like the raw heap's; no zero tail is trimmed. On the external
+  initialization path the heap's slot becomes `.export` (public), and the
+  program neither creates nor copies it. The staged raw objects disappear,
+  and `raw-heap.bytes` and `raw_heap_words` shrink by their bytes. Every
+  typed heap the program uses gets an image on that path, also one of only
+  zeros, so every heap behaves the same.
+- Q24, the fallback: without the external initializer (the lit and codegen
+  tests and the other drivers, which `emitGlobalInitialization` serves) the
+  program keeps creating each typed heap with its `ctor` and then writes
+  its initial values with code directly into the typed array. Nothing is
+  staged in the raw heap any more, on either path.
+- Q25, the typed globals: the initial values of RaiseLLVMMemory's typed
+  globals in the banks `__vrc_global_bank_{i32,f32}` go into the bank's
+  image too, so the external path writes no element of them with code. The
+  fallback's element writes skipped every value whose `APFloat` is zero,
+  which turned a -0.0 into the +0.0 of the new array; that is fixed, with
+  a failing test first.
+- Q26, `unity/Packages`, changed for this work only:
+  `UdonclArtifactImporter` copies each typed heap image into `Sources/`
+  next to `raw-heap.bytes`; `ArtifactManifestValidator` checks each entry
+  (the heap is one of the four, the element type the heap's, the slot a
+  non-empty safe symbol, the length positive, the resource present with
+  kind `bytes` and the entry's path, and the file exactly `length` times
+  the element size bytes); `GeneratedBindingFinalizer` reads each file,
+  builds the typed array with `Buffer.BlockCopy` (never through float
+  arithmetic, so every bit survives) and sets it with
+  `SetPublicVariable<T>`. `lib/ABI/Manifest/BindingSource.cpp`, the HLSL
+  target, the word-texel emitter and `examples/water-md` are not touched.
+- Q27, the order of the commits, each test-first: this record; the Unity
+  side with EditMode tests (manifests without the field keep working); the
+  compiler's images, manifest field, public slots and report; the removal
+  of the staging on the external path; the fallback's direct writes; and
+  the costs and results here.
 
 ## Non-goals
 
