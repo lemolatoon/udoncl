@@ -11,12 +11,15 @@ Convert.ToByte(300) halts the VM, as it does on the editor VM) and rounds a
 double to the nearest float, and System.Single arithmetic rounds each
 result. SystemUInt32 values are non-negative; their division throws for a
 zero divisor. A SystemByteArray is a bytearray, a SystemSingleArray a
-SingleArray of floats, and Buffer.BlockCopy copies bytes between any two of
-them and a SystemInt32Array, little-endian, with memmove semantics.
-Buffer.SetByte writes one byte of any of them, Array.Clear zeroes elements
-(words of an int[], floats of a float[], bytes of a byte[]), and the
-five-argument Array.Copy copies elements between arrays of one element
-type, with memmove semantics within one array.
+SingleArray of floats, a SystemUInt16Array a UInt16Array of integers from 0
+to 65535, and Buffer.BlockCopy copies bytes between any two of them and a
+SystemInt32Array, little-endian, with memmove semantics. Buffer.SetByte
+writes one byte of any of them, Array.Clear zeroes elements (words of an
+int[], floats of a float[], 16-bit elements of a ushort[], bytes of a
+byte[]), and the five-argument Array.Copy copies elements between arrays of
+one element type, with memmove semantics within one array.
+Convert.ToUInt16(Int32) throws out of range (70000 or -1), and
+Convert.ToInt32(UInt16) is exact, as on the editor VM.
 """
 
 import math
@@ -55,7 +58,10 @@ def parse_value(kind, text):
             return False
         if kind in ('SystemSingle', 'SystemDouble'):
             return 0.0
-        return 0 if kind.startswith('SystemInt') or kind == 'SystemByte'             else None
+        if kind.startswith('SystemInt') or kind in ('SystemByte',
+                                                   'SystemUInt16'):
+            return 0
+        return None
     if kind == 'SystemBoolean':
         return text == 'true'
     if kind in ('SystemSingle', 'SystemDouble'):
@@ -183,13 +189,19 @@ class SingleArray(list):
     """A SystemSingleArray: its elements are floats."""
 
 
+class UInt16Array(list):
+    """A SystemUInt16Array: its elements are integers from 0 to 65535."""
+
+
 def array_bytes(array):
-    """The bytes of a SystemByteArray, SystemSingleArray or
-    SystemInt32Array."""
+    """The bytes of a SystemByteArray, SystemSingleArray, SystemUInt16Array
+    or SystemInt32Array."""
     if isinstance(array, bytearray):
         return bytes(array)
     if isinstance(array, SingleArray):
         return struct.pack(f'<{len(array)}f', *array)
+    if isinstance(array, UInt16Array):
+        return struct.pack(f'<{len(array)}H', *array)
     assert isinstance(array, list), f'unsupported Buffer array {array!r}'
     return struct.pack(f'<{len(array)}i', *array)
 
@@ -200,6 +212,8 @@ def store_bytes(array, data):
         array[:] = data
     elif isinstance(array, SingleArray):
         array[:] = struct.unpack(f'<{len(array)}f', data)
+    elif isinstance(array, UInt16Array):
+        array[:] = struct.unpack(f'<{len(array)}H', data)
     else:
         array[:] = struct.unpack(f'<{len(array)}i', data)
 
@@ -228,8 +242,9 @@ def set_byte(array, index, value):
 
 def array_clear(array, index, length):
     """System.Array.Clear: `length` elements from `index` become zero, words
-    of an int[], floats of a float[] and bytes of a byte[]. It throws for a
-    negative argument or a range outside the array."""
+    of an int[], floats of a float[], 16-bit elements of a ushort[] and
+    bytes of a byte[]. It throws for a negative argument or a range outside
+    the array."""
     if min(index, length) < 0 or index + length > len(array):
         raise IndexError(f'Array.Clear({index}, {length}) of {len(array)}')
     array[index:index + length] = (
@@ -243,6 +258,8 @@ def array_kind(array):
         return 'SystemByte'
     if isinstance(array, SingleArray):
         return 'SystemSingle'
+    if isinstance(array, UInt16Array):
+        return 'SystemUInt16'
     assert isinstance(array, list), f'unsupported array {array!r}'
     return 'SystemInt32'
 
@@ -270,6 +287,12 @@ def single_array(length):
     if length < 0:
         raise OverflowError(f'array length {length}')
     return SingleArray([0.0] * length)
+
+
+def uint16_array(length):
+    if length < 0:
+        raise OverflowError(f'array length {length}')
+    return UInt16Array([0] * length)
 
 
 # The static externs by type and method name; each takes the argument values
@@ -304,6 +327,10 @@ STATIC_EXTERNS = {
     'SystemSingleArray': {
         'ctor': single_array,
     },
+    # The Host UInt16 heap.
+    'SystemUInt16Array': {
+        'ctor': uint16_array,
+    },
     'SystemBuffer': {
         'BlockCopy': block_copy,
         'SetByte': set_byte,
@@ -332,6 +359,8 @@ CONVERSIONS = {
     ('SystemDouble', 'SystemSingle'): single,
     ('SystemByte', 'SystemInt32'): lambda a: a,
     ('SystemInt32', 'SystemByte'): lambda a: checked_unsigned(a, 8),
+    ('SystemUInt16', 'SystemInt32'): lambda a: a,
+    ('SystemInt32', 'SystemUInt16'): lambda a: checked_unsigned(a, 16),
 }
 # Instance externs; the instance is their first argument.
 INSTANCE_EXTERNS = {
@@ -342,6 +371,8 @@ INSTANCE_EXTERNS = {
     ('SystemByteArray', 'Set'): array_set,
     ('SystemSingleArray', 'Get'): array_get,
     ('SystemSingleArray', 'Set'): array_set,
+    ('SystemUInt16Array', 'Get'): array_get,
+    ('SystemUInt16Array', 'Set'): array_set,
 }
 
 
