@@ -329,7 +329,10 @@ stay in the investigation section.
   its unsigned bytes as a serialized `System.Int32[]` public-variable override
   for `__vrc_raw_heap`; the raw program does not expand every initializer byte
   into Udon instructions. The linked UdonBLAS fixture bound all 30,660 entries
-  with zero mismatches.
+  with zero mismatches. Each typed heap has its own image
+  (`byte-heap.bytes`, `int32-heap.bytes`, `single-heap.bytes`,
+  `uint16-heap.bytes`), bound the same way as a `byte[]`, `int[]`,
+  `float[]` or `ushort[]` override (host-typed-heaps.md, stage 8).
 
 ## Investigation log
 

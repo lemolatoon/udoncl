@@ -9,7 +9,7 @@ stage 4 (the Single heap and partial structs over the Int32, Single and
 Byte heaps), stage 5 (the UInt16 heap, and i1 bytes in the Byte heap) and
 stage 6 (once-allocations of a constant size as static objects) and stage 7
 (clones of out-of-line functions per combination of objects) done
-2026-11-30.
+2026-11-30; stage 8 (an initializer image per typed heap) done 2026-12-01.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -157,11 +157,12 @@ allocator and no heap growth.
   `program.async_commands.raw_heap_slot`, and the
   `GeneratedBindingFinalizer` that packs the image into the `int[]` public
   variable.
-- A new heap needs no manifest field and no binding change: its initial
-  image is staged in the raw heap image and copied into the heap by the
-  program itself (stage 2). Its own initializer image and manifest fields,
-  validated like the raw heap's by `ArtifactManifestValidator`, would
-  avoid the staging copy but need a `unity/Packages` change.
+- Each typed heap has an initializer image of its own (stage 8): the
+  manifest's optional `program.typed_heap_initializers` names the heap,
+  its public slot, element type, length and `<heap>-heap.bytes` resource,
+  which `ArtifactManifestValidator` checks like the raw heap's and
+  `GeneratedBindingFinalizer` sets as a typed public variable. Stages 2 to
+  7 staged the image in the raw heap image instead and copied it in.
 - `storage-report.json` records the placement of every object: its heap or
   heaps, the partial structs with their slot counts and base elements, and
   the reason of every raw object.
@@ -348,9 +349,10 @@ Done 2026-11-29.
   (3 EXTERNs). The interpreter of `tests/build/udon_uasm.py` implements
   these externs and `Buffer.BlockCopy`, including the halt of
   `Convert.ToByte` out of range.
-- Initial values: initialized objects are laid out first (after the
-  reserved element 0 since the comparison decision below), so the initial
-  image is one prefix of the heap. It is staged in the raw heap image
+- Initial values (replaced in stage 8 by an image of the heap's own):
+  initialized objects are laid out first (after the reserved element 0
+  since the comparison decision below), so the initial image is one prefix
+  of the heap. It is staged in the raw heap image
   (`raw-heap.bytes`, or the raw-heap start-up code without an external
   initializer) after every raw object, as the raw object
   `__vrc_byte_heap_image`, and copied into the Byte heap with one
@@ -628,8 +630,9 @@ Done 2026-11-30.
   that do not place objects, its `memref.alloca` arrays are one Udon array
   per alloca, and its globals initialize element by element; folding it
   into the placement is separate work.
-- Initial values: each heap's image is a prefix (the initialized layouts
-  and, within a layout, the initialized objects come first), staged in the
+- Initial values (replaced in stage 8): each heap's image is a prefix (the
+  initialized layouts and, within a layout, the initialized objects come
+  first), staged in the
   raw heap image after the Byte heap's as `__vrc_int32_heap_image` and
   `__vrc_single_heap_image` and copied into the bank with one
   `Buffer.BlockCopy` (int[] to int[], int[] to float[]) when an export
@@ -712,8 +715,7 @@ Remaining gaps:
 - The staged image doubles the memory of initialized tables in the Int32
   and Single heaps as in the Byte heap (Q19): the TinyLlama tokenizer's
   tables occupy about 1.5 MB in both the raw heap image and the Int32 heap.
-  A heap image of its own (a manifest field and a binding change) would
-  avoid it.
+  Done in stage 8: each heap has an image of its own.
 - Tests: `tests/lit/VRCToUdonHL/place-host-objects-split.mlir` (a struct of
   int, float and char split into three parts with constant and dynamic
   indices, a float array in the Single heap accessed through a loop
@@ -759,8 +761,9 @@ Done 2026-11-30.
   `Array.Clear` of the `ushort[]`. `Array.Copy` and `Array.Clear` of a
   `ushort[]` are the VM-verified `SystemArray` externs, not separately
   probed with a `ushort[]`.
-- Initial values: as for the Int32 and Single heaps, the image is a prefix
-  of the heap (`uint16` in `vrc.typed_heaps`, `initial_value` the 16 bits of
+- Initial values (replaced in stage 8): as for the Int32 and Single heaps,
+  the image is a prefix of the heap (`uint16` in `vrc.typed_heaps`,
+  `initial_value` the 16 bits of
   each element), staged in the raw heap image after the Int32 and Single
   images as `__vrc_uint16_heap_image` (2 bytes per element) and copied in
   with one `Buffer.BlockCopy` from the `int[]` to the `ushort[]` (verified in
@@ -993,7 +996,8 @@ Remaining gaps:
   `UDONLIBC_HEAP_BYTES`. An allocation the arena could not hold succeeds as
   a static object, a refinement C allows.
 - The initialized static object of a constructor is staged in the raw heap
-  image like every initialized table (Q19).
+  image like every initialized table (Q19; an image of the heap's own since
+  stage 8).
 - Tests: `tests/lit/LLVMToHighLevel/normalize-host-global-address-spaces.mlir`,
   `tests/lit/VRCToUdonHL/replace-once-host-allocations.mlir` (the
   constructor, its once-called helper and its loop; an export, an exported
@@ -1170,7 +1174,8 @@ Remaining gaps:
 - Compile time: the analysis and the placement decisions run once more for
   every Host, and for a Host with candidates on two or more copies of the
   module, once more per pruning try.
-- How large initialized tables are placed is unchanged (Q19).
+- How large initialized tables are placed is unchanged (Q19; stage 8
+  stores them once).
 - Tests: the `udonhl.call` case of `tests/lit/Analysis/host-points-to.mlir`
   (the normal and the may-suspend policy),
   `tests/lit/VRCToUdonHL/specialize-host-object-arguments.mlir` (two
@@ -1184,7 +1189,7 @@ Remaining gaps:
 
 ### Stage 8: an initializer image per typed heap
 
-Decided 2026-12-01 (Q22 to Q27); in progress.
+Decided 2026-12-01 (Q22 to Q27); done 2026-12-01.
 
 Until stage 7 the initial values of every typed heap were staged in the raw
 heap image as the raw objects `__vrc_byte_heap_image`,
@@ -1266,6 +1271,118 @@ Decisions:
   of the staging on the external path; the fallback's direct writes; and
   the costs and results here.
 
+Implementation:
+
+- Lowering (`LowerScalar.cpp`). With `vrc.external_raw_heap_initialization`
+  (the `vrccl` Unity library), the module attribute
+  `udonasm.typed_heap_initializers` lists one entry per typed heap the
+  program uses, Byte, Int32, Single (in bank order) and UInt16: `heap`,
+  `slot`, `element_type`, `length`, `initializer` (the file name) and
+  `image`, the little-endian bytes of the whole array. A bank's image holds
+  the placed parts' initial words and then the initial elements of
+  RaiseLLVMMemory's typed globals, as bits, so a -0.0 keeps 0x80000000.
+  The heap slots are `.export`; no export creates, copies or writes a typed
+  heap, the length slots `__vrc_byte_heap_length` and
+  `__vrc_uint16_heap_length` are gone, and a program whose only array was
+  a typed heap needs no global initialization at all. Nothing is staged in
+  the raw heap.
+- A bank of typed globals alone (no placed part) is reported as the Int32
+  or Single heap too and gets its image: the packaged onnx-mnist and
+  water-md examples, which placed no initialized object, now ship
+  `int32-heap.bytes` (and water-md `single-heap.bytes`) instead of
+  writing their typed globals element by element.
+- Without an external initializer (`emitTypedHeapCreation`), an export
+  creates every typed heap and writes each initial element that is not all
+  zero bits with a literal index and value: a byte through the checked
+  `Convert.ToByte`, a UInt16 element through `Convert.ToUInt16`, a word
+  directly and a float through `BitConverter.Int32BitsToSingle`, so -0.0
+  and NaN payloads keep their bits. The fallback skipped every value whose
+  `APFloat` was zero before, which wrote nothing for a -0.0 and left the
+  new array's +0.0; a value is skipped now only when its bits are zero.
+- `vrccl` writes each image as `<heap>-heap.bytes` (`byte`, `int32`,
+  `single`, `uint16`), with a resource `typed_heap_initializer_<heap>` of
+  kind `bytes` and the entry in `program.typed_heap_initializers`.
+- `storage-report.json`: each `typed_heaps` entry names its `initializer`
+  file on the external path; `image_base` and the raw objects
+  `__vrc_*_heap_image` are gone.
+- Unity (`unity/Packages`): `ArtifactManifestValidator` checks each entry:
+  a known heap at most once, its element type (`SystemByte`,
+  `SystemUInt16`, `SystemInt32`, `SystemSingle`), a unique safe slot, a
+  positive length, `initializer` the heap's fixed file name, and the
+  resource `typed_heap_initializer_<heap>` of kind `bytes` at that path,
+  whose recorded `bytes` and file are exactly `length` times the element
+  size. Equality, not at most: the image is the whole array by Q23, and a
+  shorter file would leave the array's length to the binding.
+  `UdonclArtifactImporter` copies each image to `Sources/` under its fixed
+  name next to `raw-heap.bytes`. `GeneratedBindingFinalizer` reads it,
+  builds the `byte[]`, `ushort[]`, `int[]` or `float[]` with
+  `Buffer.BlockCopy` (`TypedHeapImages.Decode`, little-endian hosts only)
+  and sets it with `SetPublicVariable<T>`. A manifest without the field
+  binds nothing more.
+- Interpreter: `Program` of `tests/build/udon_uasm.py` takes the
+  `typed_heaps` images (`typed_heap_images(artifact, manifest)`) and sets
+  each slot to a fresh array of them, as the binding does.
+
+Costs, from the `vrccl` artifacts before and after the stage (raw heap
+image bytes, the typed heap images, and the `.uasm` instructions, EXTERNs
+and data slots):
+
+| Host | `raw_heap_bytes` | Typed heap images | `.uasm` instructions | EXTERNs | Data slots |
+| --- | --- | --- | --- | --- | --- |
+| saxpy (packaged) | 15165 to 15152 | Byte 13, Int32 176 | 10976 to 10844 | 1871 to 1847 | 273 to 263 |
+| onnx-mnist (packaged) | 16212 (unchanged) | Int32 252 | 36513 to 36417 | 6339 to 6323 | 366 to 358 |
+| water-md (packaged) | 159568 (unchanged) | Int32 2252, Single 80 | 120549 to 112224 | 20321 to 18431 | 1006 to 998 |
+| TinyLlama tokenizer (`cmake-package-consumer`) | 2124332 to 577296 | Byte 13, Int32 1547044, UInt16 24 | not compared | not compared | 260 to 247 |
+| lfm2-chat (`lfm2-chat-unity-library`) | 4335684 to 4335288 | Byte 97, Int32 2100 | not compared | not compared | 3762 to 3752 |
+
+The packaged archives shrink with the code that wrote typed globals
+(saxpy 634516 to 628806 bytes, onnx-mnist 1893789 to 1889704, water-md
+6021030 to 5624218), well within the 16 MB extraction limit. The
+TinyLlama tokenizer's token tables are now stored once, in
+`int32-heap.bytes`; its raw heap image keeps 577296 bytes of raw objects.
+The cost moves to the prefab: the binding serializes each image as a
+public-variable override (Odin binary, about 1.3 times the array bytes in
+the probe), like the raw heap's.
+
+Tests:
+
+- `tests/lit/UdonHLToUdonAsm/typed-heap-initializers.mlir` (the external
+  path: the four images with the placed values, a typed global's -0.0 and
+  zeros, public slots, no creation, no length slot, no raw heap, the
+  report) and `typed-heap-initializers-fallback.mlir` (the fallback's
+  creation and literal writes of a byte, two UInt16 elements, a word, a
+  -0.0 and a 1.5, and no staging), `typed-global-initializers.mlir` (the
+  -0.0 of a typed global, test-first), and the updated `byte-heap.mlir`,
+  `byte-heap-memory.mlir`, `typed-heaps.mlir` and `uint16-heap.mlir`.
+- The `host-byte-heap` and `host-typed-heaps` build tests read the images
+  from the artifact (whole heaps, the placed values first, nothing staged)
+  and run with them through the interpreter, as do the other Host build
+  tests; `host-typed-heaps` checks the manifest entries against the report
+  and that the program creates no typed heap.
+- EditMode: `ArtifactManifestValidatorTests` (a manifest without the
+  field, two valid entries, twelve malformed entries, a missing resource,
+  a heap named twice, and the importer's copies to `Sources/`),
+  `GeneratedBindingFinalizerTests` (bit-exact decoding of all four element
+  types, including -0.0, a quiet NaN with a payload, a signalling NaN, +Inf
+  and a subnormal, wrong lengths, and the four typed public variables the
+  finalizer binds), and the SDK VM lifecycle tests, which set the typed
+  heap images next to the raw heap (`SetTypedHeapImages`); the MNIST
+  binding prefab test compares the Host's typed heaps with the images bit
+  for bit, and the TinyLlama tokenizer test runs its binding prefab, whose
+  token tables are now an `int[]` public variable, in play mode.
+
+Remaining gaps:
+
+- The path through a real UdonBehaviour in play mode is covered by the
+  TinyLlama tokenizer lifecycle test of the validation service, not by the
+  probe.
+- Each image is the whole heap, zeros included (Q23); a heap with a long
+  zero tail (a large zero-initialized buffer) serializes its zeros in the
+  prefab.
+- The fallback writes every nonzero element with literal code, which for a
+  large table is far larger than the image; only the lit and codegen tests
+  and the drivers without a binding use it.
+
 ## Non-goals
 
 Run-time pointer translation or address-range tables, a typed allocator,
@@ -1274,8 +1391,6 @@ checks only).
 
 ## Open follow-ups
 
-- The manifest field names and the binding finalizer of the new heap
-  images.
 - Which code counts as "executed at most once": decided in stage 6 (the
   static constructor and null guards); an export that U# calls only once by
   convention is not established by anything and stays out.
@@ -1297,11 +1412,6 @@ checks only).
   heap, and asynchronous transfers staged with `BlockCopy`.
 - Context sensitivity of placement: done in stage 7 for the functions kept
   out of line, by cloning them; see its remaining gaps.
-- The staged initial image doubles the memory of initialized byte tables.
-  Decided 2026-11-29 (Q19): it stays as it is. A heap image of its own
-  (a manifest field, the `unity/Packages` manifest validation and a binding
-  finalizer change) is separate work, revisited only if the doubled bytes
-  become a problem.
 - Context sensitivity: the string sinks of every export flow into one
   `vfprintf`, which merges their objects in a context-insensitive analysis;
   stage 7 does not clone it beyond its growth limit.

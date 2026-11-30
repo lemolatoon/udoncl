@@ -114,7 +114,7 @@ Gates and evidence are recorded in [validation.md](../validation.md).
 - `udoncl-translate --emit-fragment-hlsl`: the fragment HLSL of every
   lowered `vrcgpu.kernel`, for FileCheck tests of the HLSL emitters.
 - `vrc-raise-llvm-memory` / `vrc-raise-llvm-to-scalar` MLIR Passes and the `vrc-recover-high-level` pipeline: proven fixed local arrays, scalar/CFG conversion and upstream SCF structuring.
-- Host storage other than promoted variables and typed banks lives in the Int32 raw heap; the planned typed heaps are designed in [host-typed-heaps.md](host-typed-heaps.md).
+- Host storage other than promoted variables lives in the Int32 raw heap or, for statically typed objects, in the typed heaps of [host-typed-heaps.md](host-typed-heaps.md), each initialized from an image of its own.
 
 Known limits of the Host C the static lowering accepts (each is a compile
 error, not a silent fallback):
