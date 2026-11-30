@@ -3710,6 +3710,53 @@ int main(int argc, char **argv) {
           {"bytes", static_cast<int64_t>(bytes.size())},
       });
     }
+    // The image of each typed heap, which the binding sets as the heap's
+    // public slot (docs/architecture/host-typed-heaps.md, stage 8).
+    if (auto initializers = physicalModule->getAttrOfType<ArrayAttr>(
+            "udonasm.typed_heap_initializers")) {
+      json::Array entries;
+      json::Array *resources = manifest.getArray("resources");
+      if (!resources) {
+        manifest["resources"] = json::Array();
+        resources = manifest.getArray("resources");
+      }
+      for (mlir::Attribute attribute : initializers) {
+        auto entry = dyn_cast<DictionaryAttr>(attribute);
+        auto heap = entry ? entry.getAs<StringAttr>("heap") : StringAttr();
+        auto slot = entry ? entry.getAs<StringAttr>("slot") : StringAttr();
+        auto elementType =
+            entry ? entry.getAs<StringAttr>("element_type") : StringAttr();
+        auto length =
+            entry ? entry.getAs<IntegerAttr>("length") : IntegerAttr();
+        auto path =
+            entry ? entry.getAs<StringAttr>("initializer") : StringAttr();
+        auto image =
+            entry ? entry.getAs<DenseI8ArrayAttr>("image") : DenseI8ArrayAttr();
+        if (!heap || !slot || !elementType || !length || !path || !image ||
+            length.getInt() <= 0 || image.empty()) {
+          errs() << "typed heap initializer metadata is malformed\n";
+          return 1;
+        }
+        ArrayRef<int8_t> bytes = image.asArrayRef();
+        files[path.str()] = std::string(
+            reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        entries.push_back(json::Object{
+            {"heap", heap.str()},
+            {"slot", slot.str()},
+            {"element_type", elementType.str()},
+            {"length", length.getInt()},
+            {"initializer", path.str()},
+        });
+        resources->push_back(json::Object{
+            {"name", "typed_heap_initializer_" + heap.getValue().lower()},
+            {"kind", "bytes"},
+            {"path", path.str()},
+            {"bytes", static_cast<int64_t>(bytes.size())},
+        });
+      }
+      (*manifest["program"].getAsObject())["typed_heap_initializers"] =
+          std::move(entries);
+    }
     if (ArrayAttr tensors = unityStaticTensors) {
       phase("static-tensor-packaging");
       if (auto data =

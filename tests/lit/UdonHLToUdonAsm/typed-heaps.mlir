@@ -3,45 +3,27 @@
 // The Int32 and Single typed heaps (vrc-place-host-objects) are the typed
 // global banks of the program, the SystemInt32Array __vrc_global_bank_i32
 // and the SystemSingleArray __vrc_global_bank_f32, with the placed parts at
-// their first elements. An export creates them with the other arrays the
-// program allocates itself. The initial image of each, a prefix of the heap,
-// is staged in the raw heap image after every raw object and the Byte heap
-// image, and copied in with one Buffer.BlockCopy (int[] to int[] and int[]
-// to float[]). An element is one Get or Set of the array, with no bit
+// their first elements. With an external initializer each is a public slot
+// the binding sets from its image (`int32-heap.bytes`, `single-heap.bytes`):
+// the whole heap, its initial elements first, the bits of floats in the
+// Single heap. An element is one Get or Set of the array, with no bit
 // conversion: a float in the Single heap is a float. A copy of elements is
 // one Array.Copy, which has memmove semantics within one array, and a clear
 // one Array.Clear.
 
-// CHECK-DAG: {initial = "null", name = "__vrc_global_bank_i32", type = "SystemInt32Array"}
-// CHECK-DAG: {initial = "null", name = "__vrc_global_bank_f32", type = "SystemSingleArray"}
-// CHECK-DAG: {initial = "8", name = "[[INT32_IMAGE:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "12", name = "[[INT32_BYTES:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "20", name = "[[SINGLE_IMAGE:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "4", name = "[[SINGLE_BYTES:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "0", name = "[[ZERO:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// The raw heap holds the raw global @word at bytes 4..7, the Int32 image
-// (0, 5, 7) at bytes 8..19 and the Single image (1.5) at bytes 20..23.
+// CHECK-DAG: {initial = "null", name = "__vrc_global_bank_i32", public, type = "SystemInt32Array"}
+// CHECK-DAG: {initial = "null", name = "__vrc_global_bank_f32", public, type = "SystemSingleArray"}
+// CHECK-DAG: udonasm.typed_heap_initializers = [{element_type = "SystemInt32", heap = "Int32", image = array<i8: 0, 0, 0, 0, 5, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>, initializer = "int32-heap.bytes", length = 6 : i64, slot = "__vrc_global_bank_i32"}, {element_type = "SystemSingle", heap = "Single", image = array<i8: 0, 0, -64, 63, 0, 0, 0, 0, 0, 0, 0, 0>, initializer = "single-heap.bytes", length = 3 : i64, slot = "__vrc_global_bank_f32"}]
+// The raw heap holds the raw global @word at bytes 4..7 and, still staged,
+// the Int32 image (0, 5, 7) at bytes 8..19 and the Single image (1.5) at
+// bytes 20..23.
 // CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 7, 0, 0, 0, 0, 0, -64, 63>
 // CHECK-DAG: {alignment = 4 : i64, base = 8 : i64, bytes = 12 : i64, kind = "typed_heap_image", name = "__vrc_int32_heap_image", reason = "typed_heap_initial_image"}
 // CHECK-DAG: {alignment = 4 : i64, base = 20 : i64, bytes = 4 : i64, kind = "typed_heap_image", name = "__vrc_single_heap_image", reason = "typed_heap_initial_image"}
 // CHECK-DAG: typed_heap_objects = [{bytes = 24 : i64, kind = "global", logical_base = 8 : i64, name = "pairs", parts = [{base = 0 : i64, fields = [0], heap = "Int32", length = 3 : i64}, {base = 0 : i64, fields = [4], heap = "Single", length = 3 : i64}], stride = 8 : i64}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemInt32", heap = "Int32", image_base = 8 : i64, initialized_length = 3 : i64, length = 6 : i64, slot = "__vrc_global_bank_i32"}, {element_type = "SystemSingle", heap = "Single", image_base = 20 : i64, initialized_length = 1 : i64, length = 3 : i64, slot = "__vrc_global_bank_f32"}]
-// CHECK: udonasm.push "__vrc_global_bank_i32"
-// CHECK-NEXT: udonasm.extern "SystemInt32Array.__ctor__SystemInt32__SystemInt32Array"
-// CHECK-NEXT: udonasm.push "__vrc_raw_heap"
-// CHECK-NEXT: udonasm.push "[[INT32_IMAGE]]"
-// CHECK-NEXT: udonasm.push "__vrc_global_bank_i32"
-// CHECK-NEXT: udonasm.push "[[ZERO]]"
-// CHECK-NEXT: udonasm.push "[[INT32_BYTES]]"
-// CHECK-NEXT: udonasm.extern "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_SystemInt32_SystemInt32__SystemVoid"
-// CHECK: udonasm.push "__vrc_global_bank_f32"
-// CHECK-NEXT: udonasm.extern "SystemSingleArray.__ctor__SystemInt32__SystemSingleArray"
-// CHECK-NEXT: udonasm.push "__vrc_raw_heap"
-// CHECK-NEXT: udonasm.push "[[SINGLE_IMAGE]]"
-// CHECK-NEXT: udonasm.push "__vrc_global_bank_f32"
-// CHECK-NEXT: udonasm.push "[[ZERO]]"
-// CHECK-NEXT: udonasm.push "[[SINGLE_BYTES]]"
-// CHECK-NEXT: udonasm.extern "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_SystemInt32_SystemInt32__SystemVoid"
+// CHECK-DAG: typed_heaps = [{element_type = "SystemInt32", heap = "Int32", image_base = 8 : i64, initialized_length = 3 : i64, initializer = "int32-heap.bytes", length = 6 : i64, slot = "__vrc_global_bank_i32"}, {element_type = "SystemSingle", heap = "Single", image_base = 20 : i64, initialized_length = 1 : i64, initializer = "single-heap.bytes", length = 3 : i64, slot = "__vrc_global_bank_f32"}]
+// CHECK-NOT: Array.__ctor__
+// CHECK-NOT: SystemBuffer.__BlockCopy
 // CHECK: udonasm.push "__vrc_global_bank_f32"
 // CHECK-NEXT: udonasm.push "__0_arg0__param"
 // CHECK-NEXT: udonasm.push "[[FLOAT:[^"]+]]"

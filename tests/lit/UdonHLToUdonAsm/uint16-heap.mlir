@@ -1,38 +1,27 @@
 // RUN: %vrc-opt --split-input-file --verify-diagnostics --vrc-lower-udonhl-to-udonasm %s | %FileCheck %s
 
 // The UInt16 heap (vrc-place-host-objects) is the SystemUInt16Array
-// __vrc_uint16_heap of the length `vrc.typed_heaps.uint16.length`, created by
-// an export with the other arrays the program allocates itself. Its initial
-// image, the 16 bits of its first elements, is staged in the raw heap image
-// after the other heaps' images and copied in with one Buffer.BlockCopy
-// (int[] to ushort[], 2 bytes per element). An element is one Get and a
-// ToInt32(UInt16): the i16 value is zero-extended in its SystemInt32 slot,
-// like a raw i16 load. A store masks the value to 16 bits before the checked
-// ToUInt16(Int32), which halts the VM out of range, and the Set. A copy of
-// elements is one Array.Copy and a clear one Array.Clear.
+// __vrc_uint16_heap of the length `vrc.typed_heaps.uint16.length`. With an
+// external initializer it is a public slot the binding sets from its image,
+// `uint16-heap.bytes`: the 16 bits of every element, its initial elements
+// first. An element is one Get and a ToInt32(UInt16): the i16 value is
+// zero-extended in its SystemInt32 slot, like a raw i16 load. A store masks
+// the value to 16 bits before the checked ToUInt16(Int32), which halts the
+// VM out of range, and the Set. A copy of elements is one Array.Copy and a
+// clear one Array.Clear.
 
-// CHECK-DAG: {initial = "null", name = "__vrc_uint16_heap", type = "SystemUInt16Array"}
-// CHECK-DAG: {initial = "6", name = "__vrc_uint16_heap_length", type = "SystemInt32"}
+// CHECK-DAG: {initial = "null", name = "__vrc_uint16_heap", public, type = "SystemUInt16Array"}
 // CHECK-DAG: {initial = "null", name = "__vrc_uint16_heap_value", type = "SystemUInt16"}
-// CHECK-DAG: {initial = "8", name = "[[IMAGE:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "6", name = "[[BYTES:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "0", name = "[[ZERO:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
 // CHECK-DAG: {initial = "65535", name = "[[MASK:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// The raw heap holds the raw global @word at bytes 4..7 and the UInt16 image
-// (1, -2 as 0xFFFE, 3) at bytes 8..13.
+// CHECK-DAG: udonasm.typed_heap_initializers = [{element_type = "SystemUInt16", heap = "UInt16", image = array<i8: 1, 0, -2, -1, 3, 0, 0, 0, 0, 0, 0, 0>, initializer = "uint16-heap.bytes", length = 6 : i64, slot = "__vrc_uint16_heap"}]
+// The raw heap holds the raw global @word at bytes 4..7 and, still staged,
+// the UInt16 image (1, -2 as 0xFFFE, 3) at bytes 8..13.
 // CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, -2, -1, 3, 0>
 // CHECK-DAG: {alignment = 4 : i64, base = 8 : i64, bytes = 6 : i64, kind = "typed_heap_image", name = "__vrc_uint16_heap_image", reason = "typed_heap_initial_image"}
 // CHECK-DAG: typed_heap_objects = [{bytes = 12 : i64, kind = "global", logical_base = 2 : i64, name = "halves", parts = [{base = 0 : i64, fields = [0], heap = "UInt16", length = 6 : i64}], stride = 2 : i64}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemUInt16", heap = "UInt16", image_base = 8 : i64, initialized_length = 3 : i64, length = 6 : i64, slot = "__vrc_uint16_heap"}]
-// CHECK: udonasm.push "__vrc_uint16_heap_length"
-// CHECK-NEXT: udonasm.push "__vrc_uint16_heap"
-// CHECK-NEXT: udonasm.extern "SystemUInt16Array.__ctor__SystemInt32__SystemUInt16Array"
-// CHECK-NEXT: udonasm.push "__vrc_raw_heap"
-// CHECK-NEXT: udonasm.push "[[IMAGE]]"
-// CHECK-NEXT: udonasm.push "__vrc_uint16_heap"
-// CHECK-NEXT: udonasm.push "[[ZERO]]"
-// CHECK-NEXT: udonasm.push "[[BYTES]]"
-// CHECK-NEXT: udonasm.extern "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_SystemInt32_SystemInt32__SystemVoid"
+// CHECK-DAG: typed_heaps = [{element_type = "SystemUInt16", heap = "UInt16", image_base = 8 : i64, initialized_length = 3 : i64, initializer = "uint16-heap.bytes", length = 6 : i64, slot = "__vrc_uint16_heap"}]
+// CHECK-NOT: SystemUInt16Array.__ctor__
+// CHECK-NOT: SystemBuffer.__BlockCopy
 // CHECK: udonasm.push "__vrc_uint16_heap"
 // CHECK-NEXT: udonasm.push "__0_arg0__param"
 // CHECK-NEXT: udonasm.push "__vrc_uint16_heap_value"

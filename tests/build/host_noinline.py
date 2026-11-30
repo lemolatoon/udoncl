@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed
+from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
 
 HOST = '''\
 #include <stdarg.h>
@@ -205,7 +205,8 @@ def compile_program(args, output, name, text, link_libraries=()):
     initializer = manifest['program'].get('raw_heap_initializer')
     program = Program(
         assembly, manifest['program'].get('raw_heap_slot'),
-        (artifact / initializer).read_bytes() if initializer else b'')
+        (artifact / initializer).read_bytes() if initializer else b'',
+        typed_heap_images(artifact, manifest))
     return program, manifest, assembly
 
 

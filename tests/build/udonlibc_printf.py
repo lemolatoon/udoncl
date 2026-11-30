@@ -26,7 +26,7 @@ import shutil
 import struct
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed
+from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
 
 # Each export formats into `out` with one call of the family. The engine
 # (__udonlibc_string_vfprintf) is UDONCL_NOINLINE, so the program holds one
@@ -455,7 +455,8 @@ def compile_program(args, output, name, text, definitions=(), flags=GENERIC):
     initializer = manifest['program'].get('raw_heap_initializer')
     program = Program(
         assembly, manifest['program'].get('raw_heap_slot'),
-        (artifact / initializer).read_bytes() if initializer else b'')
+        (artifact / initializer).read_bytes() if initializer else b'',
+        typed_heap_images(artifact, manifest))
     return program, manifest, assembly
 
 

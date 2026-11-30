@@ -31,7 +31,7 @@ import shutil
 import struct
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed
+from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
 
 # The data and its accessors, common to every Host.
 PRELUDE = '''\
@@ -286,7 +286,8 @@ def compile_program(args, output, name, text):
     initializer = manifest['program'].get('raw_heap_initializer')
     program = Program(
         assembly, manifest['program'].get('raw_heap_slot'),
-        (artifact / initializer).read_bytes() if initializer else b'')
+        (artifact / initializer).read_bytes() if initializer else b'',
+        typed_heap_images(artifact, manifest))
     return program, manifest, artifact
 
 

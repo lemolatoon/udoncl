@@ -1,38 +1,25 @@
 // RUN: %vrc-opt --split-input-file --verify-diagnostics --vrc-lower-udonhl-to-udonasm %s | %FileCheck %s
 
 // The Byte heap (vrc-place-host-objects) is one SystemByteArray variable of
-// the length `vrc.byte_heap.bytes`, separate from the raw heap. An export
-// creates it with the other arrays the program allocates itself. Its initial
-// image is staged in the raw heap image, after every raw object, and copied
-// in with one Buffer.BlockCopy. A byte is one __Get and a ToInt32; a store
-// masks the value to 8 bits before the checked ToByte and the __Set, since
-// Convert.ToByte halts the VM out of range.
+// the length `vrc.byte_heap.bytes`, separate from the raw heap. With an
+// external initializer it is a public slot the binding sets from its image,
+// `byte-heap.bytes`: the whole heap, its initial bytes first. A byte is one
+// __Get and a ToInt32; a store masks the value to 8 bits before the checked
+// ToByte and the __Set, since Convert.ToByte halts the VM out of range.
 
-// CHECK-DAG: {initial = "null", name = "__vrc_byte_heap", type = "SystemByteArray"}
-// CHECK-DAG: {initial = "8", name = "__vrc_byte_heap_length", type = "SystemInt32"}
+// CHECK-DAG: {initial = "null", name = "__vrc_byte_heap", public, type = "SystemByteArray"}
 // CHECK-DAG: {initial = "null", name = "__vrc_byte_heap_byte", type = "SystemByte"}
-// The image is the 3 bytes at raw byte 8, copied to Byte heap index 0, and
-// a store masks with 255.
-// CHECK-DAG: {initial = "8", name = "[[IMAGE:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "0", name = "[[ZERO:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// CHECK-DAG: {initial = "3", name = "[[COUNT:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
 // CHECK-DAG: {initial = "255", name = "[[MASK:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
-// The raw heap holds the raw global @word at bytes 4..7 and the staged image
-// at bytes 8..10.
+// CHECK-DAG: udonasm.typed_heap_initializers = [{element_type = "SystemByte", heap = "Byte", image = array<i8: 7, 8, 9, 0, 0, 0, 0, 0>, initializer = "byte-heap.bytes", length = 8 : i64, slot = "__vrc_byte_heap"}]
+// The raw heap holds the raw global @word at bytes 4..7 and, still staged,
+// the image at bytes 8..10.
 // CHECK-DAG: udonasm.raw_heap_initializer = array<i8: 0, 0, 0, 0, 1, 0, 0, 0, 7, 8, 9>
 // CHECK-DAG: {alignment = 4 : i64, base = 8 : i64, bytes = 3 : i64, kind = "byte_heap_image", name = "__vrc_byte_heap_image", reason = "byte_heap_initial_image"}
 // CHECK-DAG: {alignment = 4 : i64, base = 4 : i64, bytes = 4 : i64, kind = "global", name = "word", reason = "{{[a-z_]+}}", typed_heap_reason = "non_byte_access"}
 // CHECK-DAG: typed_heap_objects = [{bytes = 3 : i64, kind = "global", name = "table", parts = [{base = 0 : i64, heap = "Byte", length = 3 : i64}]}, {bytes = 5 : i64, kind = "alloca", name = "copy:alloca0", parts = [{base = 3 : i64, heap = "Byte", length = 5 : i64}]}]
-// CHECK-DAG: typed_heaps = [{element_type = "SystemByte", heap = "Byte", image_base = 8 : i64, initialized_length = 3 : i64, length = 8 : i64, slot = "__vrc_byte_heap"}]
-// CHECK: udonasm.push "__vrc_byte_heap_length"
-// CHECK-NEXT: udonasm.push "__vrc_byte_heap"
-// CHECK-NEXT: udonasm.extern "SystemByteArray.__ctor__SystemInt32__SystemByteArray"
-// CHECK-NEXT: udonasm.push "__vrc_raw_heap"
-// CHECK-NEXT: udonasm.push "[[IMAGE]]"
-// CHECK-NEXT: udonasm.push "__vrc_byte_heap"
-// CHECK-NEXT: udonasm.push "[[ZERO]]"
-// CHECK-NEXT: udonasm.push "[[COUNT]]"
-// CHECK-NEXT: udonasm.extern "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_SystemArray_SystemInt32_SystemInt32__SystemVoid"
+// CHECK-DAG: typed_heaps = [{element_type = "SystemByte", heap = "Byte", image_base = 8 : i64, initialized_length = 3 : i64, initializer = "byte-heap.bytes", length = 8 : i64, slot = "__vrc_byte_heap"}]
+// CHECK-NOT: SystemByteArray.__ctor__
+// CHECK-NOT: SystemBuffer.__BlockCopy
 // CHECK: udonasm.push "__vrc_byte_heap"
 // CHECK-NEXT: udonasm.push "{{[^"]+}}"
 // CHECK-NEXT: udonasm.push "__vrc_byte_heap_byte"

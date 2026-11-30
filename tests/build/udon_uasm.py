@@ -19,7 +19,9 @@ int[], floats of a float[], 16-bit elements of a ushort[], bytes of a
 byte[]), and the five-argument Array.Copy copies elements between arrays of
 one element type, with memmove semantics within one array.
 Convert.ToUInt16(Int32) throws out of range (70000 or -1), and
-Convert.ToInt32(UInt16) is exact, as on the editor VM.
+Convert.ToInt32(UInt16) is exact, as on the editor VM. Like the binding, a
+Program sets the raw heap and every typed heap the manifest names from their
+images (typed_heap_images).
 """
 
 import math
@@ -376,17 +378,43 @@ INSTANCE_EXTERNS = {
 }
 
 
+# The array of a typed heap image by its element type.
+TYPED_HEAP_ARRAYS = {
+    'SystemByte': (1, byte_array),
+    'SystemUInt16': (2, uint16_array),
+    'SystemInt32': (4, lambda length: [0] * length),
+    'SystemSingle': (4, single_array),
+}
+
+
+def typed_heap_images(artifact, manifest):
+    """The (slot, element type, bytes) of every typed heap image of the
+    manifest's program.typed_heap_initializers, as the binding sets them."""
+    images = []
+    for entry in manifest['program'].get('typed_heap_initializers', []):
+        data = (artifact / entry['initializer']).read_bytes()
+        size, _ = TYPED_HEAP_ARRAYS[entry['element_type']]
+        assert len(data) == size * entry['length'], entry
+        images.append((entry['slot'], entry['element_type'], data))
+    return images
+
+
 class Program:
     """The data and code sections of Udon assembly."""
 
-    def __init__(self, text, raw_heap_slot=None, raw_heap=b''):
+    def __init__(self, text, raw_heap_slot=None, raw_heap=b'',
+                 typed_heaps=()):
         """`raw_heap` initializes the SystemInt32Array `raw_heap_slot` (the
         manifest's raw heap initializer, raw-heap.bytes). Like the binding,
-        the last word is padded with zero bytes."""
+        the last word is padded with zero bytes. `typed_heaps` are the
+        (slot, element type, bytes) of the typed heap images
+        (typed_heap_images), each the little-endian elements of the whole
+        array."""
         self.raw_heap_slot = raw_heap_slot
         raw_heap += bytes(-len(raw_heap) % 4)
         self.raw_heap = list(struct.unpack(f'<{len(raw_heap) // 4}i',
                                            raw_heap))
+        self.typed_heaps = list(typed_heaps)
         self.data = {}
         self.code = []
         self.labels = {}
@@ -423,6 +451,11 @@ class Program:
         heap = dict(self.data)
         if self.raw_heap_slot:
             heap[self.raw_heap_slot] = list(self.raw_heap)
+        for slot, element_type, data in self.typed_heaps:
+            size, create = TYPED_HEAP_ARRAYS[element_type]
+            array = create(len(data) // size)
+            store_bytes(array, data)
+            heap[slot] = array
         return heap
 
     def run(self, event, heap, limit=100000):

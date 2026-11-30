@@ -14,7 +14,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, quotient, signed
+from udon_uasm import (HOST_FLAGS, Program, quotient, signed,
+                       typed_heap_images)
 
 # The narrow helpers are not inlined by Clang (-fno-inline), so their
 # arithmetic stays i8/i16 and the exports zero- or sign-extend the result.
@@ -210,9 +211,10 @@ def main():
     ], text=True, capture_output=True)
     assert result.returncode == 0, (result.stdout, result.stderr)
 
-    program = Program((artifact / 'host.uasm').read_text(encoding='utf-8'))
     manifest = json.loads((artifact / 'manifest.json').read_text(
         encoding='utf-8'))
+    program = Program((artifact / 'host.uasm').read_text(encoding='utf-8'),
+                      typed_heaps=typed_heap_images(artifact, manifest))
     exports = {export['c_symbol']: export for export in manifest['exports']}
     assert set(exports) == set(EXPECTED), sorted(exports)
     failures = []

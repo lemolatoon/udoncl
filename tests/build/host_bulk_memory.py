@@ -20,7 +20,7 @@ import shutil
 import struct
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed
+from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
 
 HOST = '''\
 #include <udoncl/export.h>
@@ -233,7 +233,7 @@ def main():
     initializer = manifest['program'].get('raw_heap_initializer')
     raw_heap = (artifact / initializer).read_bytes() if initializer else b''
     program = Program(assembly, manifest['program'].get('raw_heap_slot'),
-                      raw_heap)
+                      raw_heap, typed_heap_images(artifact, manifest))
 
     failures = []
 

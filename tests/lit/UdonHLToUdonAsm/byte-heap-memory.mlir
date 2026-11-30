@@ -4,10 +4,12 @@
 // Buffer.BlockCopy: Byte heap addresses are element indices of the
 // SystemByteArray, which are its byte offsets, and raw pointers are byte
 // offsets of the SystemInt32Array. BlockCopy copies between a byte[] and an
-// int[] little-endian, with memmove semantics within one array.
+// int[] little-endian, with memmove semantics within one array. With an
+// external initializer the binding sets the Byte heap (a public slot), and
+// the program does not create it.
 
-// CHECK-DAG: {initial = "null", name = "__vrc_byte_heap", type = "SystemByteArray"}
-// CHECK: udonasm.extern "SystemByteArray.__ctor__SystemInt32__SystemByteArray"
+// CHECK-DAG: {initial = "null", name = "__vrc_byte_heap", public, type = "SystemByteArray"}
+// CHECK-NOT: SystemByteArray.__ctor__
 // CHECK: udonasm.push "__vrc_byte_heap"
 // CHECK-NEXT: udonasm.push "[[SOURCE:[^"]+]]"
 // CHECK-NEXT: udonasm.push "__vrc_byte_heap"

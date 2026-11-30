@@ -27,7 +27,7 @@ import shutil
 import struct
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed, single
+from udon_uasm import HOST_FLAGS, Program, signed, single, typed_heap_images
 
 HOST = '''\
 #include <udoncl/export.h>
@@ -350,7 +350,7 @@ def main():
     initializer = manifest['program'].get('raw_heap_initializer')
     raw_heap = (artifact / initializer).read_bytes() if initializer else b''
     program = Program(assembly, manifest['program'].get('raw_heap_slot'),
-                      raw_heap)
+                      raw_heap, typed_heap_images(artifact, manifest))
 
     # The placement: s and copy are one layout of three parts, copy's after
     # s's in each heap; w is one Single part; the local array is an Int32
@@ -457,13 +457,24 @@ def main():
         'SystemInt32_SystemInt32__SystemVoid',
         'SystemArray.__Clear__SystemArray_SystemInt32_SystemInt32__'
         'SystemVoid',
-        'SystemUInt16Array.__ctor__SystemInt32__SystemUInt16Array',
         'SystemUInt16Array.__Get__SystemInt32__SystemUInt16',
         'SystemUInt16Array.__Set__SystemInt32_SystemUInt16__SystemVoid',
         'SystemConvert.__ToInt32__SystemUInt16__SystemInt32',
         'SystemConvert.__ToUInt16__SystemInt32__SystemUInt16',
     ]:
         assert f'EXTERN, "{extern}"' in lines, extern
+    # The binding sets every typed heap from an image of the whole heap, so
+    # the program creates none of them.
+    images = {entry['heap']: entry for entry in
+              manifest['program']['typed_heap_initializers']}
+    assert sorted(images) == sorted(heaps), (images, heaps)
+    for heap, entry in images.items():
+        assert entry['slot'] == heaps[heap]['slot'], (entry, heaps[heap])
+        assert entry['length'] == heaps[heap]['length'], (entry, heaps[heap])
+        assert entry['initializer'] == heaps[heap]['initializer'], entry
+    for array in ('SystemByteArray', 'SystemUInt16Array', 'SystemSingleArray'):
+        assert not any(line.startswith(f'EXTERN, "{array}.__ctor__')
+                       for line in lines), array
 
     exports = Exports(program, manifest)
 

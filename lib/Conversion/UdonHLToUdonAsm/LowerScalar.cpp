@@ -611,9 +611,12 @@ public:
         addSlot(slot,
                 type.getElementType().isF32() ? "SystemSingleArray"
                                               : "SystemInt32Array",
-                "null", false);
+                "null", externalRawHeapInitialization);
         globalBanks.push_back(
             GlobalBankPlan{std::move(slot), type.getElementType()});
+        // A bank of typed globals alone is the Int32 or Single heap too.
+        globalBanks.back().heap =
+            type.getElementType().isF32() ? "Single" : "Int32";
         globalBankIndices.try_emplace(storageKey, bankIndex);
       } else {
         bankIndex = bank->second;
@@ -716,6 +719,12 @@ public:
       }
       module->setAttr("udonasm.raw_heap_initializer",
                       DenseI8ArrayAttr::get(module.getContext(), image));
+    }
+    if (externalRawHeapInitialization) {
+      SmallVector<Attribute> initializers = typedHeapInitializers();
+      if (!initializers.empty())
+        module->setAttr("udonasm.typed_heap_initializers",
+                        ArrayAttr::get(module.getContext(), initializers));
     }
     bool hasAsyncTransfers = false;
     module.walk([&](Operation *operation) {
@@ -1019,12 +1028,86 @@ private:
   }
 
   /// Whether an export first creates the arrays the program allocates
-  /// itself: the typed global banks, the raw heap unless the binding
-  /// initializes it, the va stack, the Byte heap and the UInt16 heap.
+  /// itself: the va stack, and unless the binding initializes them, the raw
+  /// heap and the typed heaps (the typed global banks, the Byte heap and the
+  /// UInt16 heap).
   bool needsGlobalInitialization() const {
-    return !globalBanks.empty() ||
-           (rawHeapBytes && !externalRawHeapInitialization) || vaStackWords ||
-           byteHeapBytes || uint16HeapLength;
+    bool typedHeaps = !globalBanks.empty() || byteHeapBytes || uint16HeapLength;
+    return ((rawHeapBytes || typedHeaps) && !externalRawHeapInitialization) ||
+           vaStackWords;
+  }
+
+  /// The bits of an initial element of a typed global.
+  static uint32_t initialElementBits(Attribute value) {
+    if (auto integer = dyn_cast<IntegerAttr>(value))
+      return static_cast<uint32_t>(integer.getInt());
+    if (auto floating = dyn_cast<FloatAttr>(value))
+      return static_cast<uint32_t>(
+          floating.getValue().bitcastToAPInt().getZExtValue());
+    return 0;
+  }
+
+  /// The file of the initializer image of a typed heap, such as
+  /// `byte-heap.bytes`.
+  static std::string typedHeapInitializerPath(StringRef heap) {
+    return heap.lower() + "-heap.bytes";
+  }
+
+  /// With an external initializer, the binding sets every typed heap from an
+  /// image of its own (docs/architecture/host-typed-heaps.md, stage 8): the
+  /// little-endian elements of the whole array, the initial values of the
+  /// placed objects and of the typed globals of each bank, zeros elsewhere.
+  /// The Byte heap, the Int32 and Single heaps in bank order, then the
+  /// UInt16 heap.
+  SmallVector<Attribute> typedHeapInitializers() {
+    SmallVector<Attribute> initializers;
+    auto add = [&](StringRef heap, StringRef slot, StringRef elementType,
+                   uint64_t length, ArrayRef<int8_t> image) {
+      initializers.push_back(builder.getDictionaryAttr(
+          {builder.getNamedAttr("heap", builder.getStringAttr(heap)),
+           builder.getNamedAttr("slot", builder.getStringAttr(slot)),
+           builder.getNamedAttr("element_type",
+                                builder.getStringAttr(elementType)),
+           builder.getNamedAttr("length", builder.getI64IntegerAttr(
+                                              static_cast<int64_t>(length))),
+           builder.getNamedAttr(
+               "initializer",
+               builder.getStringAttr(typedHeapInitializerPath(heap))),
+           builder.getNamedAttr(
+               "image", DenseI8ArrayAttr::get(module.getContext(), image))}));
+    };
+    if (byteHeapBytes) {
+      SmallVector<int8_t> image(byteHeapBytes, 0);
+      if (byteHeapImage)
+        llvm::copy(byteHeapImage.asArrayRef(), image.begin());
+      add("Byte", byteHeapSlot, "SystemByte", byteHeapBytes, image);
+    }
+    for (const GlobalBankPlan &bank : globalBanks) {
+      SmallVector<int8_t> image(4 * bank.length, 0);
+      auto write = [&](uint64_t index, uint32_t bits) {
+        for (unsigned byte = 0; byte < 4; ++byte)
+          image[4 * index + byte] =
+              static_cast<int8_t>((bits >> (byte * 8)) & 0xff);
+      };
+      if (bank.image)
+        for (auto [index, word] : llvm::enumerate(bank.image.asArrayRef()))
+          write(index, static_cast<uint32_t>(word));
+      for (auto [base, initializer] : bank.initializers) {
+        uint64_t index = base;
+        for (Attribute value : initializer.getValues<Attribute>())
+          write(index++, initialElementBits(value));
+      }
+      add(bank.heap, bank.slot,
+          bank.elementType.isF32() ? "SystemSingle" : "SystemInt32",
+          bank.length, image);
+    }
+    if (uint16HeapLength) {
+      SmallVector<int8_t> image(2 * uint16HeapLength, 0);
+      if (uint16HeapImage)
+        llvm::copy(uint16HeapImageBytes(), image.begin());
+      add("UInt16", uint16HeapSlot, "SystemUInt16", uint16HeapLength, image);
+    }
+    return initializers;
   }
 
   /// The little-endian bytes of the initial image of a typed heap.
@@ -1090,7 +1173,7 @@ private:
       std::string storageKey = single ? "f32" : "i32";
       std::string slot = "__vrc_global_bank_" + storageKey;
       addSlot(slot, single ? "SystemSingleArray" : "SystemInt32Array", "null",
-              false);
+              externalRawHeapInitialization);
       GlobalBankPlan bank{std::move(slot), single ? Type(builder.getF32Type())
                                                   : Type(builder.getI32Type())};
       bank.length = static_cast<uint64_t>(length.getInt());
@@ -1112,9 +1195,11 @@ private:
       uint16HeapLength = static_cast<uint64_t>(length.getInt());
       if (!image.empty())
         uint16HeapImage = image;
-      addSlot(uint16HeapSlot, "SystemUInt16Array", "null", false);
-      addSlot(uint16HeapLengthSlot, "SystemInt32",
-              std::to_string(uint16HeapLength), false);
+      addSlot(uint16HeapSlot, "SystemUInt16Array", "null",
+              externalRawHeapInitialization);
+      if (!externalRawHeapInitialization)
+        addSlot(uint16HeapLengthSlot, "SystemInt32",
+                std::to_string(uint16HeapLength), false);
     } else if (Operation *access = accesses.lookup("UInt16")) {
       return access->emitError()
              << "a typed heap access requires the UInt16 heap of the "
@@ -1169,9 +1254,11 @@ private:
     if (!image.empty())
       byteHeapImage = image;
     byteHeapObjects = objects;
-    addSlot(byteHeapSlot, "SystemByteArray", "null", false);
-    addSlot(byteHeapLengthSlot, "SystemInt32", std::to_string(byteHeapBytes),
-            false);
+    addSlot(byteHeapSlot, "SystemByteArray", "null",
+            externalRawHeapInitialization);
+    if (!externalRawHeapInitialization)
+      addSlot(byteHeapLengthSlot, "SystemInt32", std::to_string(byteHeapBytes),
+              false);
     return success();
   }
 
@@ -1930,14 +2017,22 @@ private:
     // each as its parts: one range of elements per heap.
     SmallVector<Attribute> typedHeaps;
     SmallVector<Attribute> typedHeapObjects;
+    // With an external initializer, each heap names the file of its image.
+    auto typedHeap = [&](SmallVector<NamedAttribute> fields, StringRef heap) {
+      if (externalRawHeapInitialization)
+        fields.push_back(
+            stringField("initializer", typedHeapInitializerPath(heap)));
+      return entry(fields);
+    };
     if (byteHeapBytes) {
-      typedHeaps.push_back(
-          entry({stringField("heap", "Byte"), stringField("slot", byteHeapSlot),
-                 stringField("element_type", "SystemByte"),
-                 integerField("length", byteHeapBytes),
-                 integerField("initialized_length",
-                              byteHeapImage ? byteHeapImage.size() : 0),
-                 integerField("image_base", byteHeapImageBase)}));
+      typedHeaps.push_back(typedHeap(
+          {stringField("heap", "Byte"), stringField("slot", byteHeapSlot),
+           stringField("element_type", "SystemByte"),
+           integerField("length", byteHeapBytes),
+           integerField("initialized_length",
+                        byteHeapImage ? byteHeapImage.size() : 0),
+           integerField("image_base", byteHeapImageBase)},
+          "Byte"));
       for (Attribute attribute : byteHeapObjects) {
         auto object = dyn_cast<DictionaryAttr>(attribute);
         auto name = object ? object.getAs<StringAttr>("name") : StringAttr();
@@ -1959,24 +2054,25 @@ private:
       }
     }
     for (const GlobalBankPlan &bank : globalBanks)
-      if (!bank.heap.empty())
-        typedHeaps.push_back(entry(
-            {stringField("heap", bank.heap), stringField("slot", bank.slot),
-             stringField("element_type", bank.elementType.isF32()
-                                             ? "SystemSingle"
-                                             : "SystemInt32"),
-             integerField("length", bank.length),
-             integerField("initialized_length",
-                          bank.image ? bank.image.size() : 0),
-             integerField("image_base", bank.imageBase)}));
+      typedHeaps.push_back(typedHeap(
+          {stringField("heap", bank.heap), stringField("slot", bank.slot),
+           stringField("element_type", bank.elementType.isF32()
+                                           ? "SystemSingle"
+                                           : "SystemInt32"),
+           integerField("length", bank.length),
+           integerField("initialized_length",
+                        bank.image ? bank.image.size() : 0),
+           integerField("image_base", bank.imageBase)},
+          bank.heap));
     if (uint16HeapLength)
-      typedHeaps.push_back(entry(
+      typedHeaps.push_back(typedHeap(
           {stringField("heap", "UInt16"), stringField("slot", uint16HeapSlot),
            stringField("element_type", "SystemUInt16"),
            integerField("length", uint16HeapLength),
            integerField("initialized_length",
                         uint16HeapImage ? uint16HeapImage.size() : 0),
-           integerField("image_base", uint16HeapImageBase)}));
+           integerField("image_base", uint16HeapImageBase)},
+          "UInt16"));
     // A split object lists its parts as the placement recorded them.
     if (splitObjects)
       llvm::append_range(typedHeapObjects, splitObjects);
@@ -7462,6 +7558,108 @@ private:
     patchJump(empty);
   }
 
+  /// Creates the typed heaps (the Byte heap, the UInt16 heap and the typed
+  /// global banks) and writes their initial values.
+  void emitTypedHeapCreation(Location location) {
+    // The raw heap holds the image of the Byte heap by now.
+    if (byteHeapBytes) {
+      emitPush(location, byteHeapLengthSlot);
+      emitPush(location, byteHeapSlot);
+      emitExtern(location,
+                 "SystemByteArray.__ctor__SystemInt32__SystemByteArray");
+    }
+    if (byteHeapImage) {
+      emitPush(location, rawHeapSlot);
+      emitPush(location,
+               immutableSlot("SystemInt32", std::to_string(byteHeapImageBase)));
+      emitPush(location, byteHeapSlot);
+      emitPush(location, immutableSlot("SystemInt32", "0"));
+      emitPush(location, immutableSlot("SystemInt32",
+                                       std::to_string(byteHeapImage.size())));
+      emitExtern(location, "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_"
+                           "SystemArray_SystemInt32_SystemInt32__SystemVoid");
+    }
+    // And the UInt16 heap's: 2 bytes per element, int[] to ushort[].
+    if (uint16HeapLength) {
+      emitPush(location, uint16HeapLengthSlot);
+      emitPush(location, uint16HeapSlot);
+      emitExtern(location,
+                 "SystemUInt16Array.__ctor__SystemInt32__SystemUInt16Array");
+    }
+    if (uint16HeapImage)
+      emitBlockCopy(
+          location, rawHeapSlot,
+          immutableSlot("SystemInt32", std::to_string(uint16HeapImageBase)),
+          uint16HeapSlot, immutableSlot("SystemInt32", "0"),
+          immutableSlot("SystemInt32",
+                        std::to_string(2 * uint16HeapImage.size())));
+    constexpr StringLiteral globalLengthSlot = "__vrc_global_init_length";
+    constexpr StringLiteral globalIndexSlot = "__vrc_global_init_index";
+    constexpr StringLiteral globalIntValueSlot = "__vrc_global_init_int_value";
+    constexpr StringLiteral globalFloatBitsSlot =
+        "__vrc_global_init_float_bits";
+    constexpr StringLiteral globalFloatValueSlot =
+        "__vrc_global_init_float_value";
+    addSlot(globalLengthSlot, "SystemInt32", "0", false);
+    addSlot(globalIndexSlot, "SystemInt32", "0", false);
+    addSlot(globalIntValueSlot, "SystemInt32", "0", false);
+    addSlot(globalFloatBitsSlot, "SystemInt32", "0", false);
+    addSlot(globalFloatValueSlot, "SystemSingle", "0", false);
+    for (const GlobalBankPlan &bank : globalBanks) {
+      emitI32Literal(location, bank.length, globalLengthSlot);
+      emitPush(location, globalLengthSlot);
+      emitPush(location, bank.slot);
+      emitExtern(
+          location,
+          bank.elementType.isF32()
+              ? "SystemSingleArray.__ctor__SystemInt32__SystemSingleArray"
+              : "SystemInt32Array.__ctor__SystemInt32__SystemInt32Array");
+      // The raw heap holds the typed heap's image by now: its first
+      // elements, the bits of floats in the Single heap.
+      if (bank.image)
+        emitBlockCopy(
+            location, rawHeapSlot,
+            immutableSlot("SystemInt32", std::to_string(bank.imageBase)),
+            bank.slot, immutableSlot("SystemInt32", "0"),
+            immutableSlot("SystemInt32",
+                          std::to_string(4 * bank.image.size())));
+      for (auto [base, initializer] : bank.initializers) {
+        uint64_t index = base;
+        for (Attribute value : initializer.getValues<Attribute>()) {
+          bool floatingValue = isa<FloatAttr>(value);
+          uint32_t bits = initialElementBits(value);
+          // The new array holds zero bits; -0.0 is not zero bits.
+          if (bits != 0) {
+            emitI32Literal(location, index, globalIndexSlot);
+            StringRef valueSlot = globalIntValueSlot;
+            if (floatingValue) {
+              emitI32Literal(location, bits, globalFloatBitsSlot);
+              emitPush(location, globalFloatBitsSlot);
+              emitPush(location, globalFloatValueSlot);
+              emitExtern(location,
+                         "SystemBitConverter.__Int32BitsToSingle__SystemInt32__"
+                         "SystemSingle");
+              valueSlot = globalFloatValueSlot;
+            } else {
+              emitI32Literal(location, bits, globalIntValueSlot);
+            }
+            emitPush(location, bank.slot);
+            emitPush(location, globalIndexSlot);
+            emitPush(location, valueSlot);
+            emitExtern(
+                location,
+                bank.elementType.isF32()
+                    ? "SystemSingleArray.__Set__SystemInt32_SystemSingle__"
+                      "SystemVoid"
+                    : "SystemInt32Array.__Set__SystemInt32_SystemInt32__"
+                      "SystemVoid");
+          }
+          ++index;
+        }
+      }
+    }
+  }
+
   void emitGlobalInitialization(Location location) {
     emitPush(location, globalInitializedSlot);
     emitPush(location, globalOneSlot);
@@ -7528,110 +7726,10 @@ private:
       if (uint16HeapImage)
         emitRawImage(uint16HeapImageBase, uint16HeapImageBytes());
     }
-    // The raw heap holds the image of the Byte heap by now.
-    if (byteHeapBytes) {
-      emitPush(location, byteHeapLengthSlot);
-      emitPush(location, byteHeapSlot);
-      emitExtern(location,
-                 "SystemByteArray.__ctor__SystemInt32__SystemByteArray");
-    }
-    if (byteHeapImage) {
-      emitPush(location, rawHeapSlot);
-      emitPush(location,
-               immutableSlot("SystemInt32", std::to_string(byteHeapImageBase)));
-      emitPush(location, byteHeapSlot);
-      emitPush(location, immutableSlot("SystemInt32", "0"));
-      emitPush(location, immutableSlot("SystemInt32",
-                                       std::to_string(byteHeapImage.size())));
-      emitExtern(location, "SystemBuffer.__BlockCopy__SystemArray_SystemInt32_"
-                           "SystemArray_SystemInt32_SystemInt32__SystemVoid");
-    }
-    // And the UInt16 heap's: 2 bytes per element, int[] to ushort[].
-    if (uint16HeapLength) {
-      emitPush(location, uint16HeapLengthSlot);
-      emitPush(location, uint16HeapSlot);
-      emitExtern(location,
-                 "SystemUInt16Array.__ctor__SystemInt32__SystemUInt16Array");
-    }
-    if (uint16HeapImage)
-      emitBlockCopy(
-          location, rawHeapSlot,
-          immutableSlot("SystemInt32", std::to_string(uint16HeapImageBase)),
-          uint16HeapSlot, immutableSlot("SystemInt32", "0"),
-          immutableSlot("SystemInt32",
-                        std::to_string(2 * uint16HeapImage.size())));
-    constexpr StringLiteral globalLengthSlot = "__vrc_global_init_length";
-    constexpr StringLiteral globalIndexSlot = "__vrc_global_init_index";
-    constexpr StringLiteral globalIntValueSlot = "__vrc_global_init_int_value";
-    constexpr StringLiteral globalFloatBitsSlot =
-        "__vrc_global_init_float_bits";
-    constexpr StringLiteral globalFloatValueSlot =
-        "__vrc_global_init_float_value";
-    addSlot(globalLengthSlot, "SystemInt32", "0", false);
-    addSlot(globalIndexSlot, "SystemInt32", "0", false);
-    addSlot(globalIntValueSlot, "SystemInt32", "0", false);
-    addSlot(globalFloatBitsSlot, "SystemInt32", "0", false);
-    addSlot(globalFloatValueSlot, "SystemSingle", "0", false);
-    for (const GlobalBankPlan &bank : globalBanks) {
-      emitI32Literal(location, bank.length, globalLengthSlot);
-      emitPush(location, globalLengthSlot);
-      emitPush(location, bank.slot);
-      emitExtern(
-          location,
-          bank.elementType.isF32()
-              ? "SystemSingleArray.__ctor__SystemInt32__SystemSingleArray"
-              : "SystemInt32Array.__ctor__SystemInt32__SystemInt32Array");
-      // The raw heap holds the typed heap's image by now: its first
-      // elements, the bits of floats in the Single heap.
-      if (bank.image)
-        emitBlockCopy(
-            location, rawHeapSlot,
-            immutableSlot("SystemInt32", std::to_string(bank.imageBase)),
-            bank.slot, immutableSlot("SystemInt32", "0"),
-            immutableSlot("SystemInt32",
-                          std::to_string(4 * bank.image.size())));
-      for (auto [base, initializer] : bank.initializers) {
-        uint64_t index = base;
-        for (Attribute value : initializer.getValues<Attribute>()) {
-          bool floatingValue = false;
-          uint32_t bits = 0;
-          if (auto integer = dyn_cast<IntegerAttr>(value)) {
-            bits = static_cast<uint32_t>(integer.getInt());
-          } else if (auto floating = dyn_cast<FloatAttr>(value)) {
-            floatingValue = true;
-            bits = static_cast<uint32_t>(
-                floating.getValue().bitcastToAPInt().getZExtValue());
-          }
-          // The new array holds zero bits; -0.0 is not zero bits.
-          if (bits != 0) {
-            emitI32Literal(location, index, globalIndexSlot);
-            StringRef valueSlot = globalIntValueSlot;
-            if (floatingValue) {
-              emitI32Literal(location, bits, globalFloatBitsSlot);
-              emitPush(location, globalFloatBitsSlot);
-              emitPush(location, globalFloatValueSlot);
-              emitExtern(location,
-                         "SystemBitConverter.__Int32BitsToSingle__SystemInt32__"
-                         "SystemSingle");
-              valueSlot = globalFloatValueSlot;
-            } else {
-              emitI32Literal(location, bits, globalIntValueSlot);
-            }
-            emitPush(location, bank.slot);
-            emitPush(location, globalIndexSlot);
-            emitPush(location, valueSlot);
-            emitExtern(
-                location,
-                bank.elementType.isF32()
-                    ? "SystemSingleArray.__Set__SystemInt32_SystemSingle__"
-                      "SystemVoid"
-                    : "SystemInt32Array.__Set__SystemInt32_SystemInt32__"
-                      "SystemVoid");
-          }
-          ++index;
-        }
-      }
-    }
+    // With an external initializer the binding has set every typed heap
+    // from its image already.
+    if (!externalRawHeapInitialization)
+      emitTypedHeapCreation(location);
     emitCopy(location, globalOneSlot, globalInitializedSlot);
     initialize->setAttr("target", builder.getI64IntegerAttr(
                                       static_cast<int64_t>(initializeAddress)));

@@ -24,7 +24,7 @@ import shutil
 import struct
 import subprocess
 
-from udon_uasm import HOST_FLAGS, Program, signed, single
+from udon_uasm import HOST_FLAGS, Program, signed, single, typed_heap_images
 
 HOST = '''\
 #include <stdarg.h>
@@ -377,7 +377,8 @@ def compile_program(compiler, clang, include, output, name, text):
     initializer = manifest['program'].get('raw_heap_initializer')
     program = Program(
         assembly, manifest['program'].get('raw_heap_slot'),
-        (artifact / initializer).read_bytes() if initializer else b'')
+        (artifact / initializer).read_bytes() if initializer else b'',
+        typed_heap_images(artifact, manifest))
     return program, manifest, assembly
 
 
