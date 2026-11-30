@@ -1208,6 +1208,15 @@ add_test(NAME host-bulk-memory
     --output "${PROJECT_BINARY_DIR}/tests/host-bulk-memory"
 )
 set_tests_properties(host-bulk-memory PROPERTIES TIMEOUT 120)
+add_test(NAME host-typed-heaps
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_typed_heaps.py"
+    --compiler $<TARGET_FILE:vrccl>
+    --clang "${VRC_TEST_CLANG}"
+    --include "${PROJECT_SOURCE_DIR}/include"
+    --output "${PROJECT_BINARY_DIR}/tests/host-typed-heaps"
+)
+set_tests_properties(host-typed-heaps PROPERTIES TIMEOUT 300)
 add_test(NAME host-variadics
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_variadics.py"
