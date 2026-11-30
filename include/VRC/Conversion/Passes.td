@@ -925,6 +925,50 @@ def PromoteHostGlobalsToUdonVariablesPass : Pass<"vrc-promote-host-globals-to-ud
     Statistic<"numAccessesRewritten", "num-accesses-rewritten", "Loads and stores rewritten to variable accesses">
   ];
 }
+def ReplaceOnceHostAllocationsPass
+    : Pass<"vrc-replace-once-host-allocations", "mlir::ModuleOp"> {
+  let summary = "Replace once-allocations of a constant size with static objects";
+  let description = [{
+    Runs on a linked UdonHL Host before its static constructor is evaluated
+    and before the whole-program inliner (docs/architecture/host-typed-heaps.md,
+    stage 6). A `func.call` of `malloc` or `calloc` outside the allocator
+    functions becomes the address of a new internal global of its size, zero
+    as nano-malloc's arena (and calloc) leaves it, aligned to 8 and marked
+    `vrc.host_allocation`, only when all hold:
+
+    1. the size is a positive compile-time constant;
+    2. the call runs at most once in the whole program: it is in a block
+       that no cycle contains of the static constructor that is not an
+       export (`vrc.internal_static_constructor`, run once at build time),
+       or of a private function whose one reference is a call in such a
+       block of a function that runs at most once; or it is guarded by a
+       null test of an internal pointer global that starts null and that
+       only the guarded store of the call's result writes, with nothing
+       that may have an effect between the test and the store
+       (`if (!p) p = malloc(n);`). The guard global then holds a flag
+       instead of the address: the guarded store writes 1, a comparison of
+       a loaded value with null stays, and every other use of a loaded
+       value must dereference it (an access, an offset or a free), which is
+       undefined for null and becomes the static address;
+    3. the static object meets the eligibility rule of the typed heaps
+       (every use of an address traced and typed), no `realloc` may receive
+       it, and every `free` that may receive it can receive nothing else
+       but null; such a `free` is erased, as a static object is never
+       freed.
+
+    Every other call stays a call of nano-malloc. The module attribute
+    `vrc.host_allocations` lists every call with its `site`
+    (`<function>:<kind><n>`), `function`, `kind`, constant `bytes`, and
+    either the `object` and how it runs `once` (`static_constructor` or
+    `null_guard`) or the `reason` it stays: `malloc_dynamic_size`,
+    `malloc_size_out_of_range`, `malloc_not_once`, `malloc_guard_pointer_use`,
+    `malloc_realloc_use`, `malloc_freed_with_other_memory`, or the reason the
+    typed-heap placement would keep the object raw.
+  }];
+  let dependentDialects = ["::vrc::udonhl::UdonHLDialect",
+                           "mlir::arith::ArithDialect",
+                           "mlir::LLVM::LLVMDialect"];
+}
 def PlaceHostObjectsPass : Pass<"vrc-place-host-objects", "mlir::ModuleOp"> {
   let summary = "Move Host objects whose every access is typed out of the raw heap";
   let description = [{

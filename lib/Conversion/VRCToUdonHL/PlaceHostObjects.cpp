@@ -46,6 +46,7 @@
 // instead. A whole-record memcpy, memmove or memset becomes one copy or
 // clear per part.
 #include "VRC/Analysis/HostPointsTo.h"
+#include "VRC/Conversion/HostObjectEligibility.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1325,4 +1326,15 @@ struct PlaceHostObjectsPass
 };
 
 } // namespace
+
+std::string hostObjectUseReason(const HostMemoryObject &object) {
+  return PlaceHostObjectsPass::useReason(object);
+}
+
+std::string hostObjectAccessReason(const HostPointsTo &analysis,
+                                   const HostMemoryObject &object,
+                                   uint64_t bytes) {
+  std::optional<Layout> layout;
+  return accessReason(analysis, object, bytes, layout);
+}
 } // namespace vrc
