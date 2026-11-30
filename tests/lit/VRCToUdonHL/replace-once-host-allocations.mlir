@@ -283,3 +283,70 @@ module {
     return
   }
 }
+
+// -----
+
+// The frees are checked as if every free of a static object were already
+// gone: nano-malloc's free list would otherwise carry the static object into
+// every block malloc returns, and every other free would seem to free it
+// too. Here the free of the static object is erased, and the free of a
+// block of the allocator, whose malloc returns the arena or the free list,
+// stays.
+
+// CHECK-LABEL: module attributes {vrc.host_allocations = [{bytes = 4096 : i64, function = "guarded", kind = "malloc", object = "guarded.malloc0", once = "null_guard", site = "guarded:malloc0"}, {function = "scratch", kind = "malloc", reason = "malloc_dynamic_size", site = "scratch:malloc0"}]
+// CHECK-LABEL: func.func @release(
+// CHECK-NOT: call @free
+// CHECK-LABEL: func.func @scratch(
+// CHECK: %[[BLOCK:.+]] = call @malloc(
+// CHECK: call @free(%[[BLOCK]])
+module {
+  "udonhl.global"() <{sym_name = "table", storage_type = !udonhl.ptr<0>, initial_value = 0 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "free_list", storage_type = !udonhl.ptr<0>, initial_value = 0 : i32, linkage = "internal", address_space = 0 : i32, alignment = 4 : i64}> : () -> ()
+  "udonhl.global"() <{sym_name = "arena", storage_type = !llvm.array<64 x i8>, linkage = "internal", address_space = 0 : i32, alignment = 8 : i64}> : () -> ()
+  func.func private @malloc(%bytes: i32) -> !udonhl.ptr<0> {
+    %zero = arith.constant 0 : i32
+    %list = udonhl.address_of @free_list : <0>
+    %free = "udonhl.load"(%list) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> !udonhl.ptr<0>
+    %arena = udonhl.address_of @arena : <0>
+    %empty = arith.cmpi eq, %bytes, %zero : i32
+    %block = arith.select %empty, %free, %arena : !udonhl.ptr<0>
+    return %block : !udonhl.ptr<0>
+  }
+  func.func private @free(%block: !udonhl.ptr<0>) {
+    %list = udonhl.address_of @free_list : <0>
+    "udonhl.store"(%block, %list) <{alignment = 4 : i64}> : (!udonhl.ptr<0>, !udonhl.ptr<0>) -> ()
+    return
+  }
+  func.func @guarded(%index: i32) -> i32 attributes {vrc.export_id = 1 : i32} {
+    %zero = arith.constant 0 : i32
+    %bytes = arith.constant 4096 : i32
+    %four = arith.constant 4 : i32
+    %cell = udonhl.address_of @table : <0>
+    %loaded = "udonhl.load"(%cell) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> !udonhl.ptr<0>
+    %bits = "udonhl.ptrtoint"(%loaded) : (!udonhl.ptr<0>) -> i32
+    %empty = arith.cmpi eq, %bits, %zero : i32
+    cf.cond_br %empty, ^bb1, ^bb2
+  ^bb1:
+    %block = call @malloc(%bytes) : (i32) -> !udonhl.ptr<0>
+    "udonhl.store"(%block, %cell) <{alignment = 4 : i64}> : (!udonhl.ptr<0>, !udonhl.ptr<0>) -> ()
+    cf.br ^bb2
+  ^bb2:
+    %table = "udonhl.load"(%cell) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> !udonhl.ptr<0>
+    %offset = arith.muli %index, %four : i32
+    %slot = "udonhl.ptr_add"(%table, %offset) : (!udonhl.ptr<0>, i32) -> !udonhl.ptr<0>
+    %value = "udonhl.load"(%slot) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> i32
+    return %value : i32
+  }
+  func.func @release() attributes {vrc.export_id = 2 : i32} {
+    %cell = udonhl.address_of @table : <0>
+    %table = "udonhl.load"(%cell) <{alignment = 4 : i64}> : (!udonhl.ptr<0>) -> !udonhl.ptr<0>
+    call @free(%table) : (!udonhl.ptr<0>) -> ()
+    return
+  }
+  func.func @scratch(%bytes: i32, %value: i32) attributes {vrc.export_id = 3 : i32} {
+    %block = call @malloc(%bytes) : (i32) -> !udonhl.ptr<0>
+    "udonhl.store"(%value, %block) <{alignment = 4 : i64}> : (i32, !udonhl.ptr<0>) -> ()
+    call @free(%block) : (!udonhl.ptr<0>) -> ()
+    return
+  }
+}

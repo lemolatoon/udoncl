@@ -545,30 +545,49 @@ struct ReplaceOnceHostAllocationsPass
       return objects;
     };
 
+    // The chosen objects `pointer` may address, and whether it may address
+    // anything else but null.
+    auto reached =
+        [&](const HostPointsTo &analysis,
+            const llvm::DenseMap<HostMemoryObject *, unsigned> &objects,
+            Value pointer, bool &other) {
+          SmallVector<unsigned> indices;
+          const HostPointsToSet &info = analysis.pointsTo(pointer);
+          other = info.unknown;
+          for (const auto &[object, offset] : info.targets) {
+            if (!object)
+              continue;
+            if (auto found = objects.find(object); found != objects.end())
+              indices.push_back(found->second);
+            else
+              other = true;
+          }
+          return indices;
+        };
+
+    // What every free receives, with the frees handed null meanwhile:
+    // nano-malloc's free list would otherwise carry a static object into
+    // every block malloc returns.
+    SmallVector<func::CallOp> frees = callsOf(*copy, "free");
+    SmallVector<Value> freed;
+    OpBuilder builder(module.getContext());
+    for (func::CallOp call : frees) {
+      freed.push_back(call.getOperand(0));
+      builder.setInsertionPoint(call);
+      Value zero = arith::ConstantOp::create(builder, call.getLoc(),
+                                             builder.getI32IntegerAttr(0));
+      call->setOperand(0,
+                       host::IntToPtrOp::create(
+                           builder, call.getLoc(),
+                           host::PtrType::get(module.getContext(), 0), zero));
+    }
     HostPointsTo flows(*copy);
     flows.run();
     llvm::DenseMap<HostMemoryObject *, unsigned> objects = objectsOf(flows);
-    // The chosen objects `pointer` may address, and whether it may address
-    // anything else but null.
-    auto reached = [&](Value pointer, bool &other) {
-      SmallVector<unsigned> indices;
-      const HostPointsToSet &info = flows.pointsTo(pointer);
-      other = info.unknown;
-      for (const auto &[object, offset] : info.targets) {
-        if (!object)
-          continue;
-        if (auto found = objects.find(object); found != objects.end())
-          indices.push_back(found->second);
-        else
-          other = true;
-      }
-      return indices;
-    };
-    SmallVector<func::CallOp> frees = callsOf(*copy, "free");
     SmallVector<unsigned> erasable;
-    for (auto [index, call] : llvm::enumerate(frees)) {
+    for (auto [index, pointer] : llvm::enumerate(freed)) {
       bool other;
-      SmallVector<unsigned> indices = reached(call.getOperand(0), other);
+      SmallVector<unsigned> indices = reached(flows, objects, pointer, other);
       if (indices.empty())
         continue;
       if (!other) {
@@ -580,17 +599,32 @@ struct ReplaceOnceHostAllocationsPass
     }
     for (func::CallOp call : callsOf(*copy, "realloc")) {
       bool other;
-      for (unsigned site : reached(call.getOperand(0), other))
+      for (unsigned site : reached(flows, objects, call.getOperand(0), other))
         rejected.try_emplace(site, "malloc_realloc_use");
     }
     if (!rejected.empty())
       return failure();
 
-    for (unsigned index : erasable)
-      frees[index].erase();
+    // The program as it would be: the frees of static objects erased, every
+    // other free handed what it frees.
+    for (auto [index, call] : llvm::enumerate(frees)) {
+      if (llvm::is_contained(erasable, index))
+        call.erase();
+      else
+        call->setOperand(0, freed[index]);
+    }
     HostPointsTo analysis(*copy);
     analysis.run();
-    for (auto [object, index] : objectsOf(analysis)) {
+    objects = objectsOf(analysis);
+    for (auto [index, call] : llvm::enumerate(frees)) {
+      if (llvm::is_contained(erasable, index))
+        continue;
+      bool other;
+      for (unsigned site :
+           reached(analysis, objects, call.getOperand(0), other))
+        rejected.try_emplace(site, "malloc_freed_with_other_memory");
+    }
+    for (auto [object, index] : objects) {
       std::string reason = hostObjectUseReason(*object);
       if (reason.empty())
         reason = hostObjectAccessReason(analysis, *object, *sites[index].bytes);
