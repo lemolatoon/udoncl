@@ -6,7 +6,8 @@ placement pass and the Byte heap), stage 3 (`memcpy`, `memmove` and
 `memset` as `Buffer.BlockCopy` and `Array.Clear`) and the comparisons and
 differences of addresses within one Byte heap object done 2026-11-29;
 stage 4 (the Single heap and partial structs over the Int32, Single and
-Byte heaps) done 2026-11-30; the other stages not implemented.
+Byte heaps) and stage 5 (the UInt16 heap, and i1 bytes in the Byte heap)
+done 2026-11-30; the other stages not implemented.
 
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
@@ -247,7 +248,7 @@ fine-grained commits. Checks are functional; no performance measurement.
    Done; see below.
 4. The Single heap, and partial structs over the Int32, Single and Byte
    heaps. Done; see below.
-5. The UInt16 heap.
+5. The UInt16 heap. Done; see below.
 6. One-shot constant-size `malloc` calls as static typed slots.
 7. Functions that receive both raw and Byte heap pointers (`strlen`,
    `memcpy` and the other libc string functions called on many buffers)
@@ -317,7 +318,8 @@ Done 2026-11-29.
   `address_exposed`, `unaccessed`, `bulk_memory_operation` (a
   constant-size memory operation, stage 3), `variable_size_memory_operation`,
   `out_of_bounds_access`, `reinterpreted_access`, `non_byte_access` (a
-  typed object of another heap, stages 4 and 5; `_Bool` too for now),
+  typed object of another heap, until stages 4 and 5; an i1 too until stage
+  5),
   `relocated_initializer`, `shared_with_raw_memory`, `symbol_referenced`,
   `address_in_scalar_initializer`, `dynamic_size`, `unserializable_initializer`
   or `unsized_storage`.
@@ -691,7 +693,8 @@ Remaining gaps:
   division and the multiplication by the fields of a record); a loop that
   carries the element index instead of the pointer is not derived.
 - i16 fields wait for the UInt16 heap (stage 5), i64 fields for a decision
-  on two Int32 slots, and `_Bool` fields for i1 in the Byte heap.
+  on two Int32 slots, and `_Bool` fields for i1 in the Byte heap (i16 and
+  i1 done in stage 5).
 - A split global with a relocation (a table of pointers, or a struct with a
   pointer field initialized to an address) stays raw.
 - The layout is derived from the accesses alone: a whole-object copy of an
@@ -716,6 +719,126 @@ Remaining gaps:
   `memset`, a local struct array, and the raw union and short-field
   structs through the interpreter, and checks the parts and the staged
   images of `storage-report.json`.
+
+### Stage 5: the UInt16 heap
+
+Done 2026-11-30.
+
+- Layout (`vrc-place-host-objects`): an i16 field is a field of the UInt16
+  part, an array of structures in the UInt16 heap like the Int32 and Single
+  parts. An array of `short` or `unsigned short` is one UInt16 part of
+  stride 2 and one field; `struct { int a; short h; char c; float f;
+  unsigned short u; } m[N]` (stride 16) is four parts: Int32 `[a]`, Single
+  `[f]`, Byte `[c]` and UInt16 `[h, u]` (two fields per record). The parts
+  of a split object are listed Int32, Single, Byte, UInt16. `int16_field` is
+  gone; i64 fields stay raw as `int64_field`.
+- i16 values: the IR's i16 is sign-agnostic, and an i16 in a Udon slot is
+  its 16 bits zero-extended (a SystemInt32 from 0 to 65535), as after a raw
+  i16 load. A UInt16 heap load gives exactly that, so the extensions the
+  host legalization (`LegalizeHostArith`, before placement) put after the
+  load stay as they are: `zext` is a copy, and `sext`, which the Udon
+  lowering has no extern for, is the legalized `xor 0x8000` and
+  `- 0x8000`. Nothing differs from the raw heap but the load and the store.
+- Ops and lowering: `udonhl.typed_heap_load`, `typed_heap_store`,
+  `typed_heap_copy` and `typed_heap_clear` take the heap `"UInt16"`, which
+  holds i16 elements. The heap is the `SystemUInt16Array`
+  `__vrc_uint16_heap`, which an export creates with the other arrays (it is
+  not a typed global bank). A load is `SystemUInt16Array.Get` and
+  `Convert.ToInt32(UInt16)`; a store masks the value with `& 0xFFFF` before
+  the checked `Convert.ToUInt16(Int32)` (out of range halts the VM, stage 0)
+  and `SystemUInt16Array.Set`; a copy is `Array.Copy` and a clear
+  `Array.Clear` of the `ushort[]`. `Array.Copy` and `Array.Clear` of a
+  `ushort[]` are the VM-verified `SystemArray` externs, not separately
+  probed with a `ushort[]`.
+- Initial values: as for the Int32 and Single heaps, the image is a prefix
+  of the heap (`uint16` in `vrc.typed_heaps`, `initial_value` the 16 bits of
+  each element), staged in the raw heap image after the Int32 and Single
+  images as `__vrc_uint16_heap_image` (2 bytes per element) and copied in
+  with one `Buffer.BlockCopy` from the `int[]` to the `ushort[]` (verified in
+  stage 0).
+- `_Bool`: LLVM's global optimization shrinks a `_Bool` (or a two-valued)
+  global to an i1 global with i1 loads and stores (onnx-user-kernel's
+  `initialized`); a `_Bool` field is otherwise an i8 byte in the IR. An i1
+  load or store is now a byte access with the raw heap's semantics: the
+  byte 0 or 1. An object of i1 and i8 accesses moves to the Byte heap as a
+  whole, and an i1 field is a field of the Byte part; `udonhl.byte_heap_load`
+  and `byte_heap_store` take i1. A load is `Get`, `ToInt32` and `!= 0`
+  (3 EXTERNs), a store a conditional copy of 1 or 0, `ToByte` and `Set` (2
+  EXTERNs). An i1 and an i8 access of one byte are still a
+  `reinterpreted_access`. `bool_field` is gone.
+- Report: `typed_heaps` adds the UInt16 heap (`slot` `__vrc_uint16_heap`,
+  `element_type` `SystemUInt16`, `length`, `initialized_length` and
+  `image_base`), and the parts of `typed_heap_objects` name it as `UInt16`.
+- Interpreter: `tests/build/udon_uasm.py` implements `SystemUInt16Array`
+  (`ctor`, `Get`, `Set`), `Buffer.BlockCopy` and `SetByte` with a
+  `ushort[]`, `Array.Clear` and `Array.Copy` of a `ushort[]`,
+  `Convert.ToInt32(UInt16)` and the checked `Convert.ToUInt16(Int32)`,
+  which throws for 70000 and -1.
+
+EXTERNs per access, counted from the `.uasm` of the `host-typed-heaps`
+build test and of a probe Host that keeps the same arrays raw (their
+addresses observed as integers), excluding the export's initialization and
+the `i & 7` of the C source:
+
+| Access | Raw heap | Stage 5 |
+| --- | --- | --- |
+| `unsigned short` element `uh[i]` load | 17 | 2 (`Get`, `ToInt32`), 3 with the add of a part base not 0 |
+| `short` element `sh[i]` load | 19 | 4 (`Get`, `ToInt32`, sign extension 2) |
+| `short` element store `sh[i] = (short)v` | 29 | 4 (the C truncation's and, and, `ToUInt16`, `Set`) |
+| `short` field `m[i].h`, 2 UInt16 fields per record | 20 | 6 (multiply, add, `Get`, `ToInt32`, sign extension 2) |
+| `unsigned short` field `m[i].u` | 18 | 4 (multiply, add, `Get`, `ToInt32`) |
+| `short` field store | 30 | 6 (truncation and, multiply, add, and, `ToUInt16`, `Set`) |
+| struct assignment, one UInt16 part | 1 `BlockCopy`, 4 index operations | 1 `Array.Copy`, 4 index operations |
+| struct assignment `mcopy[i] = m[j]` (4 parts) | 1 `BlockCopy` | 4 copies (3 `Array.Copy`, 1 `BlockCopy`) and 10 index operations |
+| `memset(mcopy, 0, sizeof mcopy)` (4 parts) | 1 `Array.Clear` | 4 `Array.Clear` |
+
+The truncation `and` of `(short)v` is the C source's; the store masks again
+because a value reaching a store need not be held in 16 bits.
+
+Example Hosts (placed objects per heap, and the most frequent remaining
+raw reasons of their globals and allocas):
+
+| Host | Byte heap objects | Split objects (Int32, Single, Byte, UInt16 parts) | Raw | Most frequent raw reasons |
+| --- | --- | --- | --- | --- |
+| saxpy (packaged) | 2 | 5 (5, 0, 0, 0) | 17 | `unaccessed` 5, `reinterpreted_access` 5, `pointer_compare` 4, `unmodeled_operation` 2 |
+| onnx-mnist (packaged) | 0 | 22 (22, 0, 0, 0) | 50 | `unaccessed` 34, `address_exposed` 8, `pointer_compare` 4, `int64_field` 2 |
+| water-md (packaged) | 0 | 5 (5, 0, 0, 0) | 88 | `unmodeled_operation` 44, `pointer_compare` 29, `int64_field` 8, `escape_to_extern` 3 |
+| lfm2-chat (`lfm2-chat-unity-library`) | 24 | 96 (96, 0, 0, 0) | 304 | `address_exposed` 141, `unaccessed` 74, `pointer_compare` 62, `unmodeled_operation` 20 |
+| TinyLlama tokenizer (`cmake-package-consumer`) | 3 | 19 (18, 0, 0, 1) | 9 | `unaccessed` 8, `partial_record_memory_operation` 1 |
+
+The three packaged examples and lfm2-chat have no i16 or i1 object, and
+their output and the packaged archives are unchanged. The TinyLlama
+tokenizer's one `int16_field` object, the UTF-16 code units of its added
+token (`tinyllama_tokenizer_added_token_code_units`, 12 elements), is now a
+UInt16 part. Outside the table, UdonHostUtils' UTF test Host places its
+`units` array in the UInt16 heap, and onnx-user-kernel's i1 global
+`initialized` (`bool_field` in stage 4) is a Byte heap object.
+
+Remaining gaps:
+
+- i64 fields stay raw (`int64_field`, 2 to 8 objects in onnx-mnist,
+  water-md and lfm2-chat), waiting for the decision on two Int32 slots.
+- `udonhl.string_from_utf16` still reads UTF-16 units from the raw heap
+  (`raw_heap_contract`); a UInt16 heap source would need its own lowering.
+- An i16 store masks even a value the legalization knows is held in 16
+  bits (a truncation just before it); the mask could be dropped there.
+- A short field of a part with two or more fields per record, accessed
+  through a pointer advanced in a loop, divides the address by the stride
+  as in stage 4.
+- Tests: `tests/lit/VRCToUdonHL/place-host-objects-uint16.mlir` (a short
+  array with the legalized signed and unsigned extensions, a struct of int,
+  short, char and float split into four parts with dynamic and constant
+  indices, per-part `memcpy` and `memset`, and i1 accesses of a Byte heap
+  object and of a Byte part), `tests/lit/UdonHLToUdonAsm/uint16-heap.mlir`
+  (the UInt16 heap ops, the mask before `ToUInt16`, the staged image, the i1
+  Byte heap load and store, and the verifier), and the `host-typed-heaps`
+  build test, which runs arrays of `short` and `unsigned short` (negative
+  values, values of 32768 and above, stores outside 16 bits, signed and
+  unsigned read-back), a short array searched with `p != end`, `p < end`,
+  NULL and `p - begin`, a struct with a `short` and an `unsigned short`
+  field assigned, copied and cleared, and the struct `{short; int}` of
+  stage 4, through the interpreter, and checks the UInt16 parts and the
+  staged 16-bit image of `storage-report.json`.
 
 ## Non-goals
 
@@ -749,7 +872,6 @@ checks only).
   and a Byte heap address (a libc string function called on many buffers)
   makes every object it reaches `shared_with_raw_memory`; cloning such
   functions per heap combination is stage 7 (Q18).
-- `_Bool` (i1) parts in the Byte heap are not placed yet.
 - The staged initial image doubles the memory of initialized byte tables.
   Decided 2026-11-29 (Q19): it stays as it is. A heap image of its own
   (a manifest field, the `unity/Packages` manifest validation and a binding
