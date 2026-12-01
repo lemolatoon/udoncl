@@ -5,11 +5,12 @@ It drives `UdonclWaterMdBinding`, the generated U# binding of the water MD
 example
 ([`examples/water-md`](https://github.com/lemolatoon/udoncl/tree/master/examples/water-md)):
 the mW model of Molinero and Moore, simulated on the GPU in a closed
-56 × 112 × 56 Å box. A Langevin bath pulls every molecule toward the target
+108 × 112 × 72 Å box. A Langevin bath pulls every molecule toward the target
 temperature of its cell of an 8 × 8 × 8 grid. Cells near a hand get a hot
 target and melt; the rest stay at 200 K, which holds the ice. The sample
-leaves gravity and friction at the Host's defaults, under which the melted
-water slumps and spreads over the floor.
+leaves gravity and friction at the Host's defaults. A short-range effective
+wetting attraction helps the melted water spread across the floor in warm
+cells and is absent at cold targets.
 
 | File | Contents |
 | --- | --- |
@@ -45,11 +46,14 @@ water slumps and spreads over the floor.
   molecules count as liquid at 200 K.
 - **Heating.** The owner of the behaviour maps the hands of every player
   (`GetBonePosition` of both hands), every **Heater** transform, and any
-  **Heat** button pulse into the grid. The button heats a spot near a corner
-  of the ice for six seconds by default, using the same radius and
-  temperature as a hand. Every cell within **Heat Radius** of a heat source
-  gets **Heat Temperature** (450 K by default); the others get **Base
-  Temperature** (200 K). The grid
+  **Heat** button press into the grid. With no **Desktop Heater** assigned,
+  the button heats the whole block at **Heat Temperature** (450 K by
+  default) for 500 simulation steps, then holds the tray at 300 K for the
+  rest of the run so the melt can spread. When **Desktop Heater** is
+  assigned, the button heats that spot for six seconds by default.
+  Hands and local heaters set cells within **Heat Radius** to
+  **Heat Temperature**. The remaining cells use **Base Temperature**
+  (200 K) before the whole-block preset and 300 K after it. The grid
   is in 0.1 K units, the unit of `set_temperature_grid`. When the grid
   changes, the owner syncs it, and every player uploads it with
   `StartSetTemperatureGrid`, only on a change, and retries while the binding
@@ -62,8 +66,8 @@ water slumps and spreads over the floor.
   then `StartSetTemperatureGrid` with the synced grid, then
   `StartInitializeFromLiquidFraction` with the synced fraction. That restarts
   from the ice block and pre-melts every cell above 500 per mille for 5 ps.
-  The melted cells come back liquid, but the shape the water flowed into
-  does not.
+  When the desktop preset has been used, the whole block is pre-melted.
+  The joining player sees an independently evolving melt.
 - **End.** **Stop** and disabling the behaviour call `TryDispose` once no
   command is in flight: Stop for every player, disabling only for the
   player whose behaviour it disables.
@@ -71,7 +75,8 @@ water slumps and spreads over the floor.
 The behaviour uses `BehaviourSyncMode.Manual` and syncs the run state
 (`running` and `runId`, which every Start increments), the grid
 (`syncedGrid`, 512 ints), the last measured fraction (`syncedFraction`, 512
-ints) and whether one was measured. Each player runs their own dynamics;
+ints), whether one was measured, and whether the whole-block preset was used.
+Each player runs their own dynamics;
 the 4096 molecules are never synced, so the molecules of two players differ
 while the melted cells agree.
 
@@ -83,8 +88,8 @@ while the melted cells agree.
    Import Artifacts...**. Choose **Add after Compile** to place the
    `UdonclWaterMdBinding` prefab in the scene.
 2. Create an empty GameObject where the box should start; the box spans
-   1.12 × 2.24 × 1.12 m along its +x, +y and +z axes with the default
-   **Metres Per Angstrom** of 0.02. Add a `MeshFilter`, a `MeshRenderer` with
+   1.08 × 1.12 × 0.72 m along its +x, +y and +z axes with the default
+   **Metres Per Angstrom** of 0.01. Add a `MeshFilter`, a `MeshRenderer` with
    the `WaterMdParticles` material, and `WaterMd`. UdonSharp adds a behaviour
    only through the program asset of its script: keep `WaterMd.asset` next to
    `WaterMd.cs`. If you copy the script elsewhere, create an UdonSharp
@@ -99,8 +104,9 @@ while the melted cells agree.
    active so it can receive the control events while the exhibit is idle.
 5. Enter Play Mode and press **Start**. The ice appears at the bottom of
    the box. Press **Heat**, or move a tracked hand into the ice. Within a few
-   seconds, cells around the heat source melt and their molecules turn blue
-   after the next measurement. Stop and start again to check that the ice
+   seconds, the heated ice melts and its molecules turn blue after the next
+   measurement. In the whole-block preset, the liquid continues to spread
+   along the floor. Stop and start again to check that the ice
    resets.
 
 Real multi-player sync is checked by hand only: build and test the world

@@ -338,16 +338,20 @@ def compare_state(name, actual, expected):
 def check_drift(device):
     state, force = integrator_inputs(10)
     gravity = 1e-4
+    grid = temperature_grid(np.resize([200.0, 275.0, 300.0, 450.0], ref.CELLS))
     device.load("state_a", state.view(np.float32))
     device.load("force", force)
-    device.dispatch("water_drift", "state_b", ["state_a", "force"], [DT, gravity])
+    device.load("temperature", grid)
+    device.dispatch("water_drift", "state_b", ["state_a", "force", "temperature"], [DT, gravity])
     readback = device.save("state_b")
     device.execute()
     actual = readback(np.float32).reshape(-1, ref.STATE_WORDS).astype(np.float64)
-    expected = ref.drift(state, force, DT, gravity)
+    expected = ref.drift(state, force, grid, DT, gravity)
     position_error, velocity_error = compare_state("drift", actual, expected)
     assert np.all(actual[:, 0:3] >= 0.0) and np.all(actual[:, 0:3] <= ref.BOX)
-    unbounded = state[:, 0:3] + DT * (state[:, 4:7] + 0.5 * DT * ref.acceleration(force, gravity))
+    unbounded = state[:, 0:3] + DT * (
+        state[:, 4:7] + 0.5 * DT * ref.acceleration(state[:, 0:3], force, gravity, grid)
+    )
     reflected = int(((unbounded < 0.0) | (unbounded > ref.BOX)).sum())
     assert reflected >= 150, reflected
     print(f"drift max_position_error={position_error:.2e} max_velocity_error={velocity_error:.2e} reflected={reflected}")
@@ -360,7 +364,7 @@ def temperature_grid(kelvin):
 
 def check_kick(device):
     state, force = integrator_inputs(11)
-    state = ref.drift(state, force, DT, 0.0).astype(np.float32)
+    state = ref.drift(state, force, temperature_grid(200.0), DT, 0.0).astype(np.float32)
     rng = np.random.default_rng(12)
     grid = temperature_grid(rng.uniform(0.0, 600.0, size=ref.CELLS))
     cases = {
@@ -444,7 +448,7 @@ def check_order(device):
 
 
 def check_liquid_fraction(device):
-    # A noisy block with a hot, disordered half (x < 28 A).
+    # A noisy block with a hot, disordered half (x < half the box width).
     state = ice_state(16)
     rng = np.random.default_rng(17)
     hot = state[:, 0] < 0.5 * ref.BOX[0]
@@ -516,7 +520,7 @@ class Simulation:
         for _ in range(steps):
             if self.step and self.step % REBUILD_INTERVAL == 0:
                 rebuild(device, "state_a")
-            device.dispatch("water_drift", "state_b", ["state_a", "force"], [self.dt, self.gravity])
+            device.dispatch("water_drift", "state_b", ["state_a", "force", "temperature"], [self.dt, self.gravity])
             device.dispatch("water_force", "force", ["state_b", "mutual"])
             device.dispatch(
                 "water_kick", "state_a", ["state_b", "force", "temperature"],
@@ -620,7 +624,7 @@ def check_langevin(device):
 
 def melting_readings(device, heated):
     """Queue an ice block run: 1000 steps at 250 K, then 2000 steps with the
-    cells of x < 28 A at 450 K (`heated`) or still at 250 K."""
+    cells in the left half at 450 K (`heated`) or still at 250 K."""
     cell_x = np.arange(ref.CELLS) % ref.GRID
     simulation = Simulation(device, ice_block_state(250.0, 5), 250.0, friction=0.01, seed=11)
     readings = [(0, simulation.order(), simulation.sample())]
@@ -635,7 +639,7 @@ def melting_readings(device, heated):
 
 def check_melting(device):
     """A 250 K grid keeps ice Ih (order stays high); heating the cells of
-    x < 28 A (ix < 4) to 450 K melts them by liquid fraction, while the
+    x < half the box width (ix < 4) to 450 K melts them by liquid fraction, while the
     250 K cells stay as ice as in the unheated run (surface premelting of
     the free block faces is the same in both)."""
     cell_x = np.arange(ref.CELLS) % ref.GRID
@@ -669,9 +673,10 @@ def check_melting(device):
     # Both runs are the same trajectory until the grid changes.
     assert np.array_equal(summary["250K", 1000]["state"], summary["heated", 1000]["state"])
     control, heated = summary["250K", 3000], summary["heated", 3000]
-    # 250 K keeps ice Ih.
+    # 250 K keeps ice Ih. The cold cell band used for the local comparison
+    # below mostly contains surface molecules at this box width.
     assert control["q"].mean() > 0.88, control["q"].mean()
-    assert max(control["aggregate"].values()) < 0.2, control["aggregate"]
+    assert (control["q"] < ref.LIQUID_ORDER).mean() < 0.2
     # The heated cells melt ...
     hot_cells = heated["fraction"][heated["regions"]["hot"]]
     assert heated["q"][heated["hot"]].mean() < 0.75

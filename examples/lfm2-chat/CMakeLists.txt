@@ -22,6 +22,8 @@ set(UDONCL_LFM2_CONTEXT_CAPACITY 32768 CACHE STRING
   "Tokens one conversation holds")
 set(UDONCL_LFM2_MAX_NEW_TOKENS 32 CACHE STRING
   "Most tokens of one reply")
+set(UDONCL_LFM2_CAPTURE_DISPATCH_SITES "" CACHE STRING
+  "Optional semicolon-separated Host dispatch sites to capture")
 foreach(variable UDONCL_LFM2_ONNX_MODEL UDONCL_LFM2_TOKENIZER_DIRECTORY)
   if(NOT ${variable} OR NOT EXISTS "${${variable}}")
     message(FATAL_ERROR "Set ${variable} to an existing path")
@@ -76,6 +78,7 @@ udoncl_add_device_library(lfm2_argmax argmax.cl)
 # four words per RGBA32 float texel.
 udoncl_add_unity_library(lfm2-chat
   DEVICE_TEXEL_FORMAT rgba32_float
+  CAPTURE_DISPATCH_SITES ${UDONCL_LFM2_CAPTURE_DISPATCH_SITES}
   OMIT_INTERMEDIATE_IR
   HOST_LIBRARIES
     lfm2_model

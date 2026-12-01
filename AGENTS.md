@@ -2,13 +2,37 @@
 
 These rules apply to the entire repository.
 
+## Blender MCP
+
+- Use Blender MCP by default for Blender scene inspection and renders. Keep
+  repeatable workflows under `scripts/blender/`. Each script's module
+  docstring must cover its purpose, prerequisites, instance selection, usage
+  examples, effects, readiness, and errors.
+- Use `scripts/blender/mcp_render.py` for saved-file inspection and model
+  renders. Set the Blender executable, source directory, and separate output
+  directory explicitly. The local stdio server launches its own headless
+  Blender process for each request. Use a dedicated output directory for each
+  review or concurrent job.
+- Check the intended Blend file and mesh names before rendering. Preserve the
+  saved source and inspect the returned manifest and images. Keep interactive
+  sessions with unsaved work outside the automation.
+
 ## Unity MCP
 
+- Use MCP for Unity by default for Unity Editor operations. Keep frequently
+  repeated workflows as Python scripts under `scripts/unity/` that call MCP.
+  Give each script a module docstring that covers its purpose, prerequisites,
+  instance selection, usage examples, effects, readiness, and errors.
 - Route every direct MCP for Unity operation through a dedicated Unity
   subagent: either the `gpt-6-luna` model with `xhigh` reasoning effort or a
   Claude Sonnet subagent. The subagent must follow the
   `unity-mcp-orchestrator` skill and report readiness, tests, console, and
   cleanup results. The primary agent owns repository edits.
+- Include relevant `scripts/unity/` entry points and the intended Editor
+  instance in the Unity subagent handoff. The direct-operation rule also
+  applies when a script calls MCP. Use `scripts/unity/editor.py` to discover
+  instances, inspect readiness, and read the console. See its docstring or
+  `--help` for setup and examples.
 - There are two routine exceptions. First, the background commit validation
   service: the primary agent may start, inspect, and enqueue work for the
   service because each worker executes the fixed repository-owned Unity MCP

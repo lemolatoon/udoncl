@@ -386,6 +386,9 @@ cl::opt<std::string> deviceWorkBudget(
     cl::desc("Device work slice and frame budgets of a Unity library as "
              "comma-separated key=value pairs (device_cost, host_cost, "
              "fragment_weight, frame_microseconds, frame_continuations)"));
+cl::list<int64_t> captureDispatchSites(
+    "capture-dispatch-sites", cl::CommaSeparated,
+    cl::desc("Per-site dispatch material indices with optional GPU capture"));
 
 /// Folds the Unity library command-line settings into `config`, the
 /// internal record of the library settings the compiler passes on.
@@ -2768,9 +2771,11 @@ int main(int argc, char **argv) {
   std::string unityTexelFormat = "rgba8_unorm";
   if (!emitUnityLibrary &&
       (!bindingNamespace.empty() || !bindingClass.empty() ||
-       !deviceTexelFormat.empty() || !deviceWorkBudget.empty())) {
+       !deviceTexelFormat.empty() || !deviceWorkBudget.empty() ||
+       !captureDispatchSites.empty())) {
     errs() << "--binding-namespace, --binding-class, --device-texel-format "
-              "and --device-work-budget require --emit-unity-library-bundle\n";
+              "--device-work-budget and --capture-dispatch-sites require "
+              "--emit-unity-library-bundle\n";
     return 1;
   }
   if (inputFilename.empty() && !emitUnityLibrary) {
@@ -3684,7 +3689,11 @@ int main(int argc, char **argv) {
     udon.addPass(::vrc::createPlaceHostObjectsPass());
     // One material per dispatch site, so the scalar lowering binds each
     // site's fixed arguments once.
-    udon.addPass(::vrc::createAssignUnityDispatchMaterialsPass());
+    ::vrc::AssignUnityDispatchMaterialsPassOptions dispatchMaterialOptions;
+    dispatchMaterialOptions.captureSites.assign(captureDispatchSites.begin(),
+                                                captureDispatchSites.end());
+    udon.addPass(
+        ::vrc::createAssignUnityDispatchMaterialsPass(dispatchMaterialOptions));
     ::vrc::buildUdonHostStorageFinalizationPipeline(udon);
     if (failed(udon.run(physicalModule)) || failed(verify(physicalModule)))
       return 1;

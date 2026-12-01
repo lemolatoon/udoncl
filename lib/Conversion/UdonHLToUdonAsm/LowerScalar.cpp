@@ -4240,6 +4240,9 @@ private:
               dispatch.getLoc(),
               "VRCSDKBaseVRCGraphics.__Blit__UnityEngineTexture_"
               "UnityEngineRenderTexture_UnityEngineMaterial__SystemVoid");
+          if (auto site = dispatch->getAttrOfType<IntegerAttr>(
+                  "vrc.unity_dispatch_capture_site"))
+            emitDispatchCapture(location, destination, site.getInt());
           addSlot("__udoncl_completed_event", "SystemInt32", "0", false);
           emitCopy(dispatch.getLoc(), "__udoncl_completed_event", event);
           for (Operation *jump : runtimeAliasExitJumps)
@@ -7818,6 +7821,31 @@ private:
   bool wordTexels() const {
     auto format = module->getAttrOfType<StringAttr>("vrc.texel_format");
     return format && format.getValue() != "rgba8_unorm";
+  }
+
+  /// Copies a dispatched output before subsequent Host work can reuse it.
+  /// The world supplies a capture shader and a separate target for each site.
+  void emitDispatchCapture(Location location, StringRef output, int64_t site) {
+    constexpr StringLiteral enabled = "__udoncl_capture_dispatch_enabled";
+    constexpr StringLiteral material = "__udoncl_capture_dispatch_material";
+    std::string target =
+        "__udoncl_capture_dispatch_target_" + std::to_string(site);
+    addSlot(enabled, "SystemBoolean", "null", true);
+    addSlot(material, "UnityEngineMaterial", "null", true);
+    addSlot(target, "UnityEngineRenderTexture", "null", true);
+    emitPush(location, enabled);
+    Operation *skip =
+        create(location, vm::JumpIfFalseOp::getOperationName(),
+               {builder.getNamedAttr("target", builder.getI64IntegerAttr(0))});
+    address += 8;
+    emitPush(location, output);
+    emitPush(location, target);
+    emitPush(location, material);
+    emitExtern(location,
+               "VRCSDKBaseVRCGraphics.__Blit__UnityEngineTexture_"
+               "UnityEngineRenderTexture_UnityEngineMaterial__SystemVoid");
+    skip->setAttr("target",
+                  builder.getI64IntegerAttr(static_cast<int64_t>(address)));
   }
 
   /// Blits with the transfer material; word-texel programs select the pass

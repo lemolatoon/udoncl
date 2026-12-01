@@ -257,9 +257,10 @@ static cl_int advance(int steps) {
     /* Half kick and drift, state A -> B. */
     SET_ARG(drift_kernel, 0, particles);
     SET_ARG(drift_kernel, 1, forces);
-    SET_ARG(drift_kernel, 2, drifted);
-    SET_ARG(drift_kernel, 3, dt);
-    SET_ARG(drift_kernel, 4, host_gravity);
+    SET_ARG(drift_kernel, 2, temperature);
+    SET_ARG(drift_kernel, 3, drifted);
+    SET_ARG(drift_kernel, 4, dt);
+    SET_ARG(drift_kernel, 5, host_gravity);
     LAUNCH_ROWS(drift_kernel, 4);
     /* The forces of the drifted positions; the kick keeps them, so they are
      * also the forces of state A after it. */

@@ -21,7 +21,7 @@ if(UDONCL_OMIT_INTERMEDIATE_IR)
 endif()
 set(_library_arguments)
 foreach(_setting IN ITEMS BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT
-                          DEVICE_WORK_BUDGET)
+                          DEVICE_WORK_BUDGET CAPTURE_DISPATCH_SITES)
   if(DEFINED UDONCL_${_setting} AND NOT "${UDONCL_${_setting}}" STREQUAL "")
     string(TOLOWER "${_setting}" _option)
     string(REPLACE "_" "-" _option "${_option}")

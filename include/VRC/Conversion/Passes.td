@@ -1126,7 +1126,9 @@ def AssignUnityDispatchMaterialsPass : Pass<"vrc-assign-unity-dispatch-materials
   }];
   let options = [
     Option<"maxMaterials", "max-materials", "int64_t", /*default=*/"0",
-           "Upper bound of per-site materials (0: one material per site)">
+           "Upper bound of per-site materials (0: one material per site)">,
+    ListOption<"captureSites", "capture-sites", "int64_t",
+               "Per-site material indices with optional output capture">
   ];
   let statistics = [
     Statistic<"numSiteMaterials", "num-site-materials", "Dispatch sites given their own material">,
