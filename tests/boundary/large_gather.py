@@ -75,7 +75,8 @@ assert [argument["required_bytes"] for argument in kernel["args"][:2]] == [
     43200,
 ]
 hlsl = (bundle / "kernels/kernel_20.hlsl").read_text()
-assert "uint(position.x)" in hlsl and "%" in hlsl and "/" in hlsl
+# A remainder is written out as a - (a / b) * b (an FXC miscompile).
+assert "uint(position.x)" in hlsl and " - ((" in hlsl and "/" in hlsl
 
 math_source = output / "math.cl"
 math_source.write_text(
@@ -196,7 +197,7 @@ tile_hlsl = (tile_bundle / "kernels/kernel_24.hlsl").read_text()
 assert "uint(position.x)" in tile_hlsl
 assert "uint(position.y)" in tile_hlsl
 assert "_VRC_Input.Load(int3(" in tile_hlsl
-assert "%" in tile_hlsl and "/" in tile_hlsl
+assert " - ((" in tile_hlsl and "/" in tile_hlsl
 
 multi_source = output / "multi-input.cl"
 multi_source.write_text(

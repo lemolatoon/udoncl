@@ -791,6 +791,11 @@ struct Emitter {
     std::string a = operands[0];
     if (name == "arith.shrsi")
       a = "asint(" + a + ")";
+    // D3DCompile (FXC) miscompiles `(x % 64u) / 2u` into a 6-bit field
+    // extract at bit 7; written out, the remainder compiles as written.
+    if (name == "arith.remui")
+      return "(" + a + " - ((" + a + " / " + operands[1] + ") * " +
+             operands[1] + "))";
     return "(" + a + " " + sign + " " + operands[1] + ")";
   }
 

@@ -345,7 +345,13 @@ struct Emitter {
       auto a = get(op->getOperand(0)), b = get(op->getOperand(1));
       if (name == "arith.shrsi")
         a = "asint(" + a + ")";
-      declare(op->getResult(0), "(" + a + " " + sign + " " + b + ")");
+      // D3DCompile (FXC) miscompiles `(x % 64u) / 2u` into a 6-bit field
+      // extract at bit 7; written out, the remainder compiles as written.
+      if (name == "arith.remui")
+        declare(op->getResult(0),
+                "(" + a + " - ((" + a + " / " + b + ") * " + b + "))");
+      else
+        declare(op->getResult(0), "(" + a + " " + sign + " " + b + ")");
     }
     return success(!invalid);
   }
