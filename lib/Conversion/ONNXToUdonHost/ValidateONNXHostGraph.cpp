@@ -53,6 +53,12 @@ std::optional<std::string> unsupportedOperatorContract(const GraphRecord &graph,
                                                        const NodeRecord &node) {
   if (node.operation == "LayerNormalization")
     return unsupportedLayerNorm(graph, node);
+  if (node.operation == "Resize") {
+    std::string reason;
+    if (failed(deviceResizeAxes(graph, node, &reason)))
+      return reason;
+    return std::nullopt;
+  }
   if (node.operation != "Conv")
     return std::nullopt;
   if (node.inputs.size() > 2 && node.inputs[2] >= 0)

@@ -323,6 +323,26 @@ deviceRowReductionRows(const GraphRecord &graph, const NodeRecord &node);
 /// The schedule of a Device row reduction; chunks 0 is the one-pass kernel.
 DeviceRowReduction deviceRowReductionSchedule(const GraphRecord &graph,
                                               const NodeRecord &node);
+/// How a nearest Resize maps an output coordinate o of one axis to an input
+/// coordinate: o (an axis it keeps), o / factor (an integer upsampling) or
+/// o * factor + offset (an integer downsampling).
+struct DeviceResizeAxis {
+  enum Kind { Identity, Upsample, Downsample };
+  Kind kind;
+  int64_t factor = 1;
+  int64_t offset = 0;
+};
+/// The axis maps of an ONNX Resize (opset 19) with mode nearest, or why it is
+/// not one the Device computes. The input coordinate of every output
+/// coordinate is evaluated at compile time with the ONNX definition of the
+/// coordinate transformation and nearest rounding, clamped to the input,
+/// and the Resize is accepted only when every axis is one of the maps of
+/// DeviceResizeAxis exactly. Scales or sizes are constants; antialias, axes,
+/// tf_crop_and_resize and a keep_aspect_ratio_policy other than stretch are
+/// rejected.
+llvm::FailureOr<llvm::SmallVector<DeviceResizeAxis>>
+deviceResizeAxes(const GraphRecord &graph, const NodeRecord &node,
+                 std::string *reason = nullptr);
 int64_t operatorScratchBytes(const GraphRecord &graph);
 bool needsQ4Surface(const GraphRecord &graph, unsigned tensorIndex);
 /// Bytes of the Device buffer that holds `tensorIndex`.

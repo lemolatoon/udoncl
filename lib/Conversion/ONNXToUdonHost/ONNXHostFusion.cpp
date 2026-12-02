@@ -71,6 +71,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Concat", DeviceFusionKind::Concat},
       {"Expand", DeviceFusionKind::Expand},
       {"Transpose", DeviceFusionKind::Transpose},
+      {"Resize", DeviceFusionKind::Resize},
       {"Softmax", DeviceFusionKind::Softmax},
       {"Conv", DeviceFusionKind::Conv},
       {"LayerNormalization", DeviceFusionKind::LayerNorm},
@@ -107,6 +108,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     case DeviceFusionKind::Transpose:
     case DeviceFusionKind::Conv:
     case DeviceFusionKind::LayerNorm:
+    case DeviceFusionKind::Resize:
       // Their Device shape helpers have checked the shapes.
       break;
     default:

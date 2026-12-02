@@ -14,6 +14,7 @@ cuDNN.
 | RMSNorm | ATen `rms_norm(input, normalized_shape, weight=None, eps=None)` and the fused CUDA layer-norm kernel | UdonATen | normalized shape and optional weight/epsilon semantics; no cuDNN alpha/beta |
 | LayerNorm (ONNX LayerNormalization; InstanceNormalization and exported GroupNorm after the frontend's canonicalization) | ATen `native_layer_norm(input, normalized_shape, weight, bias, eps)` and its CUDA kernel | UdonATen | normalized shape from `axis`, weight and bias, epsilon; ONNX scale and bias broadcast to the input |
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
+| Nearest resize (ONNX Resize, mode nearest) | ATen `upsample_nearest{1,2,3}d` (`UpSampleNearest*.cu`) | UdonATen | ONNX Resize 19 attributes; integer up- or downsampling per axis only |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
 | ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
 
@@ -140,6 +141,17 @@ whose statistics pass writes the sum and the squared deviations of each
 chunk and whose elementwise pass combines the chunks (Chan et al.). Only
 float32 statistics (`stash_type` 1) with a bias input are implemented;
 other variants and the optional Mean/InvStdDev outputs are rejected.
+
+ONNX `Resize` with mode nearest maps to UdonATen `udonatenUpsampleNearest`
+(ATen `upsample_nearest*d`, `aten/src/ATen/native/cuda/UpSampleNearest2d.cu`),
+not to cuDNN. It is a re-indexing node of the synthesized kernels, a private
+schedule that fuses into its readers. The frontend upgrades the Resize of
+opsets 13 and 18 to opset 19. At compile time the input coordinate of every
+output coordinate of an axis is evaluated with the ONNX definition of the
+coordinate transformation and nearest rounding, clamped to the input, and
+the Resize is accepted only when every axis is kept, upsampled by an integer
+(`o / k`) or downsampled by one (`o * k + offset`) exactly; other mappings,
+other modes, `antialias`, `axes` and `tf_crop_and_resize` are rejected.
 
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation

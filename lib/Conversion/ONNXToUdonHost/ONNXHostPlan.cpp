@@ -8,6 +8,7 @@
 #include "llvm/ADT/SetVector.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <numeric>
 
@@ -1282,6 +1283,146 @@ DeviceRowReduction deviceRowReductionSchedule(const GraphRecord &graph,
   return deviceSoftmaxSchedule(graph, node);
 }
 
+namespace {
+std::string stringAttribute(const NodeRecord &node, StringRef name,
+                            StringRef fallback) {
+  if (node.attributes)
+    if (auto value = node.attributes.getAs<StringAttr>(name))
+      return value.str();
+  return fallback.str();
+}
+
+/// The input coordinate ONNX Resize (opset 19, mode nearest) reads for
+/// output coordinate `x` of an axis, before clamping.
+std::optional<int64_t> nearestSource(StringRef transform, StringRef rounding,
+                                     int64_t x, int64_t in, int64_t out,
+                                     double scale) {
+  double original;
+  if (transform == "half_pixel")
+    original = (x + 0.5) / scale - 0.5;
+  else if (transform == "half_pixel_symmetric") {
+    double adjustment = out / (scale * in);
+    double center = in / 2.0;
+    double offset = center * (1 - adjustment);
+    original = offset + (x + 0.5) / scale - 0.5;
+  } else if (transform == "pytorch_half_pixel")
+    original = out > 1 ? (x + 0.5) / scale - 0.5 : 0.0;
+  else if (transform == "align_corners")
+    original = out == 1 ? 0.0 : x * (in - 1) / static_cast<double>(out - 1);
+  else if (transform == "asymmetric")
+    original = x / scale;
+  else
+    return std::nullopt;
+  double whole = std::floor(original);
+  double fraction = original - whole;
+  if (rounding == "floor")
+    return static_cast<int64_t>(whole);
+  if (rounding == "ceil")
+    return static_cast<int64_t>(std::ceil(original));
+  if (rounding == "round_prefer_floor")
+    return static_cast<int64_t>(fraction <= 0.5 ? whole : whole + 1);
+  if (rounding == "round_prefer_ceil")
+    return static_cast<int64_t>(fraction < 0.5 ? whole : whole + 1);
+  return std::nullopt;
+}
+} // namespace
+
+FailureOr<SmallVector<DeviceResizeAxis>>
+deviceResizeAxes(const GraphRecord &graph, const NodeRecord &node,
+                 std::string *reason) {
+  auto reject =
+      [&](const Twine &why) -> FailureOr<SmallVector<DeviceResizeAxis>> {
+    if (reason)
+      *reason = ("ONNX Resize " + why).str();
+    return failure();
+  };
+  if (node.operation != "Resize" || node.inputs.size() != 4 ||
+      node.inputs[0] < 0)
+    return reject("needs its input");
+  std::string mode = stringAttribute(node, "mode", "nearest");
+  if (mode != "nearest")
+    return reject("with mode " + mode + " is not supported");
+  if (integerAttribute(node, "antialias", 0) != 0)
+    return reject("with antialias is not supported");
+  if (node.attributes && node.attributes.get("axes"))
+    return reject("with axes is not supported");
+  std::string transform =
+      stringAttribute(node, "coordinate_transformation_mode", "half_pixel");
+  if (transform == "tf_crop_and_resize")
+    return reject("with tf_crop_and_resize is not supported");
+  std::string rounding =
+      stringAttribute(node, "nearest_mode", "round_prefer_floor");
+  if (stringAttribute(node, "keep_aspect_ratio_policy", "stretch") != "stretch")
+    return reject("with a keep_aspect_ratio_policy other than stretch is not "
+                  "supported");
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  if (!input.hasStaticShape() || !output.hasStaticShape() ||
+      input.getRank() != output.getRank() || input.getNumElements() < 1)
+    return reject("needs static shapes");
+  int64_t rank = input.getRank();
+  SmallVector<double> scales;
+  if (node.inputs[2] >= 0) {
+    const TensorRecord &tensor = graph.tensors[node.inputs[2]];
+    if (!tensor.initialValue || !tensor.type.getElementType().isF32() ||
+        tensor.type.getNumElements() != rank)
+      return reject("needs constant scales or sizes");
+    for (APFloat value : tensor.initialValue.getValues<APFloat>())
+      scales.push_back(value.convertToFloat());
+  } else if (node.inputs[3] >= 0) {
+    std::optional<SmallVector<int64_t>> sizes =
+        staticI64Values(graph.tensors[node.inputs[3]]);
+    if (!sizes || static_cast<int64_t>(sizes->size()) != rank)
+      return reject("needs constant scales or sizes");
+    for (int64_t axis = 0; axis < rank; ++axis)
+      scales.push_back(static_cast<double>((*sizes)[axis]) /
+                       input.getDimSize(axis));
+  } else {
+    return reject("needs constant scales or sizes");
+  }
+  SmallVector<DeviceResizeAxis> axes;
+  for (int64_t axis = 0; axis < rank; ++axis) {
+    int64_t in = input.getDimSize(axis), out = output.getDimSize(axis);
+    if (out < 1 || scales[axis] <= 0)
+      return reject("needs a positive scale and output extent");
+    SmallVector<int64_t> sources;
+    for (int64_t x = 0; x < out; ++x) {
+      std::optional<int64_t> source =
+          nearestSource(transform, rounding, x, in, out, scales[axis]);
+      if (!source)
+        return reject("with coordinate_transformation_mode " + transform +
+                      " or nearest_mode " + rounding + " is not supported");
+      sources.push_back(std::clamp<int64_t>(*source, 0, in - 1));
+    }
+    auto matches = [&](DeviceResizeAxis map) {
+      for (int64_t x = 0; x < out; ++x) {
+        int64_t expected = map.kind == DeviceResizeAxis::Identity ? x
+                           : map.kind == DeviceResizeAxis::Upsample
+                               ? x / map.factor
+                               : x * map.factor + map.offset;
+        if (sources[x] != expected)
+          return false;
+      }
+      return true;
+    };
+    DeviceResizeAxis identity{DeviceResizeAxis::Identity};
+    DeviceResizeAxis upsample{DeviceResizeAxis::Upsample,
+                              in > 0 ? out / in : 1};
+    DeviceResizeAxis downsample{DeviceResizeAxis::Downsample,
+                                out > 0 ? in / out : 1, sources[0]};
+    if (in == out && matches(identity))
+      axes.push_back(identity);
+    else if (out % in == 0 && matches(upsample))
+      axes.push_back(upsample);
+    else if (in % out == 0 && downsample.factor > 0 && matches(downsample))
+      axes.push_back(downsample);
+    else
+      return reject("whose nearest mapping is not an integer up- or "
+                    "downsampling is not supported");
+  }
+  return axes;
+}
+
 static bool hasTwoPassRowReduction(const GraphRecord &graph) {
   return llvm::any_of(graph.nodes, [&](const NodeRecord &node) {
     return deviceRowReductionSchedule(graph, node).chunks > 0;
@@ -1407,6 +1548,12 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
                        : isDeviceConvolutionNode(graph, node);
   if (node.operation == "LayerNormalization")
     return synthesized && isDeviceLayerNormNode(graph, node);
+  if (node.operation == "Resize")
+    return synthesized && node.provider == "udonatenUpsampleNearest" &&
+           hasF32InputsAndOutput(1) &&
+           graph.tensors[node.output].type.getNumElements() <=
+               deviceSynthesizedSurfaceWords &&
+           succeeded(deviceResizeAxes(graph, node));
   if (node.operation == "Add")
     return node.provider == "udonatenAdd" && supportsLargePointwise();
   if (node.operation == "Mul")

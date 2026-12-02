@@ -45,6 +45,8 @@ enum class DeviceFusionKind {
   Concat,
   Expand,
   Transpose,
+  /// A nearest Resize by integer factors (deviceResizeAxes).
+  Resize,
   Alias,
   /// A reduction along one axis. It is only ever the root of a group: its
   /// kernel evaluates the operand expression at every element of the axis.

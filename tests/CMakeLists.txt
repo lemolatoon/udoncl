@@ -1768,6 +1768,16 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-normalization")
   set_tests_properties(onnx-normalization-execution PROPERTIES TIMEOUT 900)
+  # Nearest Resize by integer factors, up to the largest Device buffer,
+  # against ONNX Runtime, and the rejected variants.
+  add_test(NAME onnx-resize-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_resize.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-resize")
+  set_tests_properties(onnx-resize-execution PROPERTIES TIMEOUT 900)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

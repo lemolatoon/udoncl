@@ -104,6 +104,11 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
     os << '{' << concatAxis(graph, node) << '}';
   } else if (kind == DeviceFusionKind::Softmax) {
     os << '{' << softmaxAxis(graph, node) << '}';
+  } else if (kind == DeviceFusionKind::Resize) {
+    os << '{';
+    for (const DeviceResizeAxis &axis : *deviceResizeAxes(graph, node))
+      os << axis.kind << ':' << axis.factor << '+' << axis.offset << ',';
+    os << '}';
   } else if (kind == DeviceFusionKind::LayerNorm) {
     os << '{' << integerAttribute(node, "axis", -1) << ';'
        << llvm::bit_cast<uint32_t>(layerNormEpsilon(node)) << '}';
@@ -1241,6 +1246,30 @@ private:
         derivedMap.coordinates.emplace(input.size(), constant(0));
         for (auto [outputAxis, inputAxis] : llvm::enumerate(permutation))
           (*derivedMap.coordinates)[inputAxis] = coordinates[outputAxis];
+      });
+      result = emitOperand(nodeIndex, 0, source);
+      break;
+    }
+    case DeviceFusionKind::Resize: {
+      SmallVector<DeviceResizeAxis> axes = *deviceResizeAxes(graph, node);
+      std::string tag;
+      llvm::raw_string_ostream os(tag);
+      os << "resize";
+      for (const DeviceResizeAxis &axis : axes)
+        os << ',' << axis.kind << ':' << axis.factor << '+' << axis.offset;
+      IndexMap &source = derived(map, input, tag, [&](IndexMap &derivedMap) {
+        ArrayRef<Bounded> coordinates = coordinatesOf(map);
+        derivedMap.coordinates.emplace();
+        for (auto [axis, extent] : llvm::enumerate(input)) {
+          const DeviceResizeAxis &resize = axes[axis];
+          Bounded coordinate = coordinates[axis];
+          if (resize.kind == DeviceResizeAxis::Upsample)
+            coordinate = divide(coordinate, resize.factor);
+          else if (resize.kind == DeviceResizeAxis::Downsample)
+            coordinate = add(multiply(coordinate, resize.factor),
+                             constant(resize.offset));
+          derivedMap.coordinates->push_back(bound(coordinate, extent - 1));
+        }
       });
       result = emitOperand(nodeIndex, 0, source);
       break;
