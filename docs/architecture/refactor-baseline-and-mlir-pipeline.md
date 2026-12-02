@@ -236,6 +236,7 @@ repo-private udoncl-onnx-frontend
   ONNX protobuf -> ONNX dialect
   udoncl-type-onnx-contrib-results
   udoncl-specialize-onnx-inputs
+  udoncl-upgrade-onnx-resize
   udoncl-infer-onnx-shapes
   shape-inference
   simplify-shape-related-ops-onnx

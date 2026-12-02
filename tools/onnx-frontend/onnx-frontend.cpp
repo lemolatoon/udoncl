@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
   mlir::registerAllPasses();
   vrc::registerTypeONNXContribResultsPass();
   vrc::registerSpecializeONNXInputsPass();
+  vrc::registerUpgradeONNXResizePass();
   vrc::registerBoundONNXShapeOperandsPass();
   vrc::registerDecomposeONNXSplitPass();
   vrc::registerDecomposeONNXDepthwiseConvPass();

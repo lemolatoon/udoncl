@@ -40,9 +40,12 @@ def canonicalize(
             f'input-shapes={";".join(input_shapes)}')
         # The importer types a contrib-op result like its first input; the
         # module verifies only once those results have their contract types.
+        # ONNX-MLIR infers the shape of the opset 19 Resize only, so older
+        # ones are upgraded before shape inference.
         command = [
             frontend, model, '--udoncl-type-onnx-contrib-results',
-            specialization, '--udoncl-infer-onnx-shapes',
+            specialization, '--udoncl-upgrade-onnx-resize',
+            '--udoncl-infer-onnx-shapes',
             '--verify-each=false', '--shape-inference',
             '--simplify-shape-related-ops-onnx', '--constprop-onnx',
             '--standard-func-return', '--canonicalize',

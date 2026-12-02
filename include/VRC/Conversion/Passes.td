@@ -190,6 +190,23 @@ def DecomposeONNXGroupQueryAttentionPass : Pass<"udoncl-decompose-onnx-group-que
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def UpgradeONNXResizePass : Pass<"udoncl-upgrade-onnx-resize", "mlir::ModuleOp"> {
+  let summary = "Rewrite the Resize of opsets 13 and 18 as the opset 19 Resize";
+  let description = [{
+    ONNX-MLIR infers the shape of the opset 19 Resize (onnx.Resize) only;
+    the Resize of an opset 13 to 18 model imports as onnx.ResizeV13 or
+    onnx.ResizeV18 and keeps an unranked result. Each becomes onnx.Resize
+    with the same operands (X, roi, scales, sizes) and attributes. Resize 13
+    lacks antialias, axes and keep_aspect_ratio_policy; it gets antialias 0,
+    no axes and keep_aspect_ratio_policy "stretch", which is what it
+    computes. This is ONNX-MLIR's ResizeV13Pattern and ResizeV18Pattern
+    (Decompose.td), without the rest of its decomposition pass.
+
+    The Resize of opsets 10 and 11 stays: opset 11 has a coordinate
+    transformation mode opset 19 removed (tf_half_pixel_for_nn) and opset
+    10 has another signature. Runs before shape inference.
+  }];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

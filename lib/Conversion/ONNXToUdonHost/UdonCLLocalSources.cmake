@@ -20,5 +20,6 @@ set(VRC_ONNX_LOCAL_PASS_SOURCES
   "${CMAKE_CURRENT_LIST_DIR}/SimplifyONNXViews.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/SpecializeONNXInputs.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/TypeONNXContribResults.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/UpgradeONNXResize.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/ValidateONNXHostGraph.cpp"
 )

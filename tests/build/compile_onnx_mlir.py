@@ -72,6 +72,14 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertTrue(str(command[3]).startswith(
             '--udoncl-specialize-onnx-inputs='))
 
+    def test_resize_is_upgraded_before_shape_inference(self):
+        # ONNX-MLIR infers the shape of the opset 19 Resize only.
+        command = self.run_pipeline('onnx.Return\n')
+        self.assertLess(command.index('--udoncl-upgrade-onnx-resize'),
+                        command.index('--udoncl-infer-onnx-shapes'))
+        self.assertLess(command.index('--udoncl-upgrade-onnx-resize'),
+                        command.index('--shape-inference'))
+
     def test_shape_specialization_is_repo_owned(self):
         command = self.run_pipeline(
             'onnx.Return\n', dimensions=['batch_size=1'],
