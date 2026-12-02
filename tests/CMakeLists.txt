@@ -829,6 +829,13 @@ add_test(NAME onnx-oracle-sidecar
     "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_oracle_sidecar.py"
     "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/tests/onnx-oracle-sidecar"
 )
+# The generic ONNX operator cases operator tests build: every builder's
+# graph checks and its ONNX Runtime outputs match a NumPy evaluation.
+add_test(NAME onnx-op-cases-selftest
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_op_cases.py" --self-test
+    "${PROJECT_BINARY_DIR}/tests/onnx-op-cases"
+)
 add_test(NAME onnx-cpp-lowering
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_cpp_lowering.py"
