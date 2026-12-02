@@ -49,6 +49,8 @@ def canonicalize(
             # operand of unknown length.
             '--udoncl-check-onnx-reshape-shape-operands',
             '--udoncl-infer-onnx-shapes',
+            # ONNX-MLIR folds and infers from onnx.Constant only.
+            '--udoncl-raise-arith-constants-to-onnx',
             '--verify-each=false', '--shape-inference',
             # The shape simplification misreads negative Gather indices.
             '--udoncl-normalize-onnx-gather-indices',

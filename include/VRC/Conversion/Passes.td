@@ -238,6 +238,18 @@ def CheckONNXReshapeShapeOperandsPass : Pass<"udoncl-check-onnx-reshape-shape-op
     by other operations is left to shape inference.
   }];
 }
+def RaiseArithConstantsToONNXPass : Pass<"udoncl-raise-arith-constants-to-onnx", "mlir::ModuleOp"> {
+  let summary = "Turn tensor arith.constant operations into onnx.Constant";
+  let description = [{
+    udoncl-infer-onnx-shapes folds statically known values into
+    arith.constant. ONNX-MLIR's constant propagation and shape inference
+    read only onnx.Constant as a constant, so a Sqrt or Div of such a value
+    stayed in the graph and an Expand by such a shape kept a dynamic result.
+    Every arith.constant of a ranked tensor with dense elements becomes an
+    onnx.Constant of the same value and type; scalar constants stay. Runs
+    before ONNX-MLIR's shape inference and constant propagation.
+  }];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

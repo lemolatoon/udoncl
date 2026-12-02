@@ -89,6 +89,13 @@ class CompileONNXMLIRTests(unittest.TestCase):
             '--udoncl-specialize-onnx-inputs='))
         self.assertLess(check, command.index('--shape-inference'))
 
+    def test_folded_constants_are_raised_before_shape_inference(self):
+        # ONNX-MLIR folds and infers from onnx.Constant only.
+        command = self.run_pipeline('onnx.Return\n')
+        raised = command.index('--udoncl-raise-arith-constants-to-onnx')
+        self.assertEqual(command[raised - 1], '--udoncl-infer-onnx-shapes')
+        self.assertLess(raised, command.index('--shape-inference'))
+
     def test_gather_indices_are_normalized_before_shape_simplification(self):
         # simplify-shape-related-ops-onnx misreads negative Gather indices.
         command = self.run_pipeline('onnx.Return\n')
