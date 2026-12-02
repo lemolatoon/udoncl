@@ -48,6 +48,7 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   case DeviceFusionKind::Mul:
   case DeviceFusionKind::Concat:
   case DeviceFusionKind::Conv:
+  case DeviceFusionKind::MatMul:
     return 2;
   case DeviceFusionKind::LayerNorm:
     return 3;
@@ -75,6 +76,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Softmax", DeviceFusionKind::Softmax},
       {"Conv", DeviceFusionKind::Conv},
       {"LayerNormalization", DeviceFusionKind::LayerNorm},
+      {"MatMul", DeviceFusionKind::MatMul},
   };
   std::optional<DeviceFusionKind> kind;
   if (isMetadataOnlyAlias(node))
@@ -87,6 +89,11 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
   // synthesized kernel beyond them.
   if (!kind || !supportsDeviceNode(graph, node) ||
       !isStaticF32(graph, node.output))
+    return std::nullopt;
+  // A Conv or MatMul that its library kernel runs stays that kernel's
+  // dispatch; only one beyond it is a synthesized reduction.
+  if ((*kind == DeviceFusionKind::Conv || *kind == DeviceFusionKind::MatMul) &&
+      !isSynthesizedDeviceNode(graph, node))
     return std::nullopt;
   unsigned operands = deviceFusionValueOperands(*kind);
   if (node.inputs.size() < operands)
@@ -109,6 +116,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     case DeviceFusionKind::Conv:
     case DeviceFusionKind::LayerNorm:
     case DeviceFusionKind::Resize:
+    case DeviceFusionKind::MatMul:
       // Their Device shape helpers have checked the shapes.
       break;
     default:

@@ -153,6 +153,13 @@ the Resize is accepted only when every axis is kept, upsampled by an integer
 (`o / k`) or downsampled by one (`o * k + offset`) exactly; other mappings,
 other modes, `antialias`, `axes` and `tf_crop_and_resize` are rejected.
 
+A MatMul beyond the arena SGEMM kernels (more than 1048576 output words,
+more than 32768 products per output, or batch axes that broadcast in both
+operands) runs as a synthesized kernel of the ONNX Host: a private schedule
+of the same `udonblasSgemmStridedBatched` contract, not an API. One fragment
+per output word sums the products in ascending K order, with NumPy
+broadcasting of the batch axes.
+
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation
 with equal K, bits and block size, constant weights and no zero points,

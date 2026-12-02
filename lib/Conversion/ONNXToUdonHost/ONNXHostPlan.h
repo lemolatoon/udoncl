@@ -207,6 +207,11 @@ inline constexpr int64_t deviceLargeSgemmOutputWords = 131072;
 /// of a 32768-token context, scores and values.
 inline constexpr int64_t deviceWideSgemmOutputWords = 1048576;
 inline constexpr int64_t deviceDeepSgemmMaxK = 32768;
+/// An f32 MatMul of operands of rank at least two, with batch axes that
+/// broadcast (NumPy) to the output's, that a synthesized kernel computes: K
+/// at most deviceSynthesizedMaxReduction and the operands and the output
+/// within deviceSynthesizedSurfaceWords.
+bool isSynthesizedMatMulNode(const GraphRecord &graph, const NodeRecord &node);
 std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
                                                    const NodeRecord &node);
 /// The strided-batched SGEMM kernel that holds `shape`: the small one, else

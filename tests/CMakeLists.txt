@@ -1778,6 +1778,16 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-resize")
   set_tests_properties(onnx-resize-execution PROPERTIES TIMEOUT 900)
+  # MatMuls beyond the arena SGEMM kernels (outputs, K, broadcast batches)
+  # against ONNX Runtime.
+  add_test(NAME onnx-matmul-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_matmul.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-matmul")
+  set_tests_properties(onnx-matmul-execution PROPERTIES TIMEOUT 900)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

@@ -876,6 +876,42 @@ std::optional<DeviceMatMulShape> deviceMatMulShape(const GraphRecord &graph,
   return DeviceMatMulShape{m, n, k, leftBatches, rightBatches, outputBatches};
 }
 
+bool isSynthesizedMatMulNode(const GraphRecord &graph, const NodeRecord &node) {
+  if (node.operation != "MatMul" || node.provider != "udonblasSgemm" ||
+      node.inputs.size() != 2 || node.inputs[0] < 0 || node.inputs[1] < 0)
+    return false;
+  RankedTensorType left = graph.tensors[node.inputs[0]].type;
+  RankedTensorType right = graph.tensors[node.inputs[1]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  if (!left.getElementType().isF32() || !right.getElementType().isF32() ||
+      !output.getElementType().isF32() || !left.hasStaticShape() ||
+      !right.hasStaticShape() || !output.hasStaticShape() ||
+      left.getRank() < 2 || right.getRank() < 2 ||
+      output.getRank() != std::max(left.getRank(), right.getRank()))
+    return false;
+  int64_t rank = output.getRank();
+  int64_t k = left.getShape().back();
+  if (k < 1 || k > deviceSynthesizedMaxReduction ||
+      right.getDimSize(right.getRank() - 2) != k ||
+      output.getDimSize(rank - 2) != left.getDimSize(left.getRank() - 2) ||
+      output.getDimSize(rank - 1) != right.getShape().back() ||
+      left.getNumElements() > deviceSynthesizedSurfaceWords ||
+      right.getNumElements() > deviceSynthesizedSurfaceWords ||
+      output.getNumElements() < 1 ||
+      output.getNumElements() > deviceSynthesizedSurfaceWords)
+    return false;
+  // NumPy broadcasting of the batch axes of each operand to the output's.
+  for (RankedTensorType operand : {left, right}) {
+    int64_t offset = rank - operand.getRank();
+    for (int64_t axis = 0; axis + 2 < operand.getRank(); ++axis) {
+      int64_t extent = operand.getDimSize(axis);
+      if (extent != 1 && extent != output.getDimSize(axis + offset))
+        return false;
+    }
+  }
+  return true;
+}
+
 BatchedSgemmKernel batchedSgemmKernel(const DeviceMatMulShape &shape) {
   if (shape.k > deviceSgemmMaxK)
     return BatchedSgemmKernel::Deep;
@@ -1581,6 +1617,8 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
     return isDeviceExpandNode(graph, node, limits);
   if (node.operation == "Concat")
     return deviceConcatShape(graph, node, limits).has_value();
+  if (node.operation == "MatMul" && synthesized)
+    return isSynthesizedMatMulNode(graph, node);
   if (synthesized)
     return false;
   if (node.operation == "MatMulNBits")

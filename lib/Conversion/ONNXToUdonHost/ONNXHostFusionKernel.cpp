@@ -285,6 +285,8 @@ public:
                         : emitSoftmax(rootNode, map);
     if (kind == DeviceFusionKind::Conv)
       return emitConvolution(rootNode, map);
+    if (kind == DeviceFusionKind::MatMul)
+      return emitMatMul(rootNode, map);
     if (kind == DeviceFusionKind::LayerNorm)
       return statistics
                  ? emitLayerNormFromStatistics(rootNode, map, *statistics)
@@ -566,6 +568,53 @@ private:
     return {value, static_cast<unsigned>((maximum.second + denominator.second) *
                                          extent) +
                        own.loads};
+  }
+
+  /// Output element `map` of the MatMul root `rootNode`: the ascending sum
+  /// over k of left[batch, m, k] times right[batch, k, n], each operand's
+  /// batch axes broadcast to the output's.
+  Emitted emitMatMul(unsigned rootNode, IndexMap &map) {
+    const NodeRecord &node = graph.nodes[rootNode];
+    ArrayRef<int64_t> left = shapeOf(graph, node.inputs[0]);
+    ArrayRef<int64_t> right = shapeOf(graph, node.inputs[1]);
+    int64_t rank = map.shape.size();
+    int64_t k = left.back();
+    // Every fragment derives its coordinates before the loop.
+    ArrayRef<Bounded> output = coordinatesOf(map);
+    auto batchOf = [&](ArrayRef<int64_t> shape) {
+      SmallVector<Bounded> coordinates;
+      int64_t offset = rank - static_cast<int64_t>(shape.size());
+      for (int64_t axis = 0; axis + 2 < static_cast<int64_t>(shape.size());
+           ++axis)
+        coordinates.push_back(shape[axis] == 1 ? constant(0)
+                                               : output[axis + offset]);
+      return coordinates;
+    };
+    SmallVector<Bounded> leftBatch = batchOf(left);
+    SmallVector<Bounded> rightBatch = batchOf(right);
+    Bounded row = output[rank - 2];
+    Bounded column = output[rank - 1];
+    Value zero = i32Constant(0);
+    Value limit = i32Constant(k);
+    unsigned loads = 0;
+    Value sum = countedLoop(
+        zero, limit, f32Constant(0.0f), [&](Value counter, Value total) {
+          Bounded term{counter, k - 1, std::nullopt};
+          IndexMap &leftElement = newMap(left);
+          leftElement.coordinates = leftBatch;
+          leftElement.coordinates->append({row, term});
+          IndexMap &rightElement = newMap(right);
+          rightElement.coordinates = rightBatch;
+          rightElement.coordinates->append({term, column});
+          Emitted a = emitOperand(rootNode, 0, leftElement);
+          Emitted b = emitOperand(rootNode, 1, rightElement);
+          loads = a.loads + b.loads;
+          Value product =
+              arith::MulFOp::create(builder, location, a.value, b.value);
+          return Value(
+              arith::AddFOp::create(builder, location, total, product));
+        });
+    return {sum, static_cast<unsigned>(k * loads)};
   }
 
   /// Output element `map` of the Conv root `rootNode` (no bias, group 1):
@@ -1280,6 +1329,7 @@ private:
     case DeviceFusionKind::Softmax:
     case DeviceFusionKind::Conv:
     case DeviceFusionKind::LayerNorm:
+    case DeviceFusionKind::MatMul:
       llvm_unreachable("a reduction is only a group root");
     }
     values[key] = result.value;
