@@ -1,0 +1,56 @@
+# SD 1.5 VAE decoder
+
+The Stable Diffusion 1.5 VAE decoder (diffusers' `AutoencoderKL.decode`:
+`post_quant_conv` and the `Decoder`) in a VRChat world, written as one Host
+C file (`sd_vae.c`). UdonCL compiles the decoder graph and the Host into one
+Unity library whose U# binding is `UdonclSdVaeBinding`; every operator runs
+on the Device.
+
+## Build
+
+Download and verify the pinned weights, then configure this directory like
+any UdonCL CMake project:
+
+```sh
+python scripts/fetch_sd15_vae.py
+cmake -S examples/sd -B build-sd -G Ninja \
+  -DCMAKE_PREFIX_PATH=<UdonCL SDK> \
+  -DUDONCL_SD_VAE_WEIGHTS=<diffusion_pytorch_model.safetensors>
+cmake --build build-sd --target sd-vae
+```
+
+The fetch script prints the path of the fp32 VAE weights of
+`stable-diffusion-v1-5/stable-diffusion-v1-5` (pinned revision and SHA-256).
+At configure time `generate_vae_onnx.py` writes the decoder graph from them
+(opset 17, the operators PyTorch's export uses, without torch) and the fixed
+latent the Host writes (`sd_latent.h`). The artifact is
+`build-sd/udoncl/sd-vae/artifact`; import it with **Tools > udoncl > Import
+Artifacts...**, which installs the program under
+`Assets/udoncl-generated/sd_vae`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UDONCL_SD_VAE_WEIGHTS` | (required) | The VAE safetensors file |
+| `UDONCL_SD_LATENT_SIDE` | 64 | Latent extent; the image side is eight times larger |
+
+## Use
+
+| Export | Meaning |
+| --- | --- |
+| `initialize` | Creates the session, binds `latent` and `sample`, and writes the fixed latent |
+| `run` | Decodes `latent` into `sample`; returns once the run is enqueued |
+| `dispose` | Releases the session and the buffers |
+
+`latent` is `1 x 4 x side x side`: the latent already divided by the scaling
+factor 0.18215, as diffusers passes it to `vae.decode`. The fixed latent is
+N(0, 1) samples of a seeded splitmix64 stream (see `generate_vae_onnx.py`);
+`TryWriteLatent` replaces it before `run`. `sample` is the NCHW image
+`1 x 3 x 8 side x 8 side` in [-1, 1]. Read it with `StartReadSample`, or show
+it with a material of `display.shader` whose `_Sample` is
+`GetSampleTexture()`: the shader maps each channel to (x + 1) / 2.
+
+`GetSampleTexture()` is `SampleTextureWidth` texels wide with four words per
+texel, so word `w` is component `w % 4` of texel `w / 4`; the shader reads
+the width from the texture. At 512 x 512 the largest activation (256
+channels after the last upsampling) is 67108864 words and the weights are
+49.5 million words.

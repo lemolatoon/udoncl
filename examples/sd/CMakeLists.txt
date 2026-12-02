@@ -1,0 +1,71 @@
+cmake_minimum_required(VERSION 3.24)
+project(udoncl_sd LANGUAGES NONE)
+
+# The Stable Diffusion 1.5 VAE decoder in a VRChat world: one Host C file
+# (sd_vae.c) runs the decoder on a fixed latent. The decoder graph is
+# written at configure time from the pinned fp32 VAE weights that
+# scripts/fetch_sd15_vae.py downloads and verifies (generate_vae_onnx.py).
+find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+find_package(UdonCL 0.1 CONFIG REQUIRED)
+find_package(UdonBLAS 0.1 CONFIG REQUIRED)
+find_package(UdonDNN 0.1 CONFIG REQUIRED)
+find_package(UdonATen 0.1 CONFIG REQUIRED)
+find_package(UdonONNXOperators 0.1 CONFIG REQUIRED)
+find_package(UdonONNXRuntime 0.1 CONFIG REQUIRED)
+
+set(UDONCL_SD_VAE_WEIGHTS "" CACHE FILEPATH
+  "The SD 1.5 VAE safetensors file (scripts/fetch_sd15_vae.py)")
+set(UDONCL_SD_LATENT_SIDE 64 CACHE STRING
+  "Latent extent; the image is eight times larger (64: 512 x 512)")
+if(NOT UDONCL_SD_VAE_WEIGHTS OR NOT EXISTS "${UDONCL_SD_VAE_WEIGHTS}")
+  message(FATAL_ERROR "Set UDONCL_SD_VAE_WEIGHTS to an existing path")
+endif()
+if(NOT UDONCL_SD_LATENT_SIDE MATCHES "^[1-9][0-9]*$" OR
+   UDONCL_SD_LATENT_SIDE GREATER 64)
+  message(FATAL_ERROR "UDONCL_SD_LATENT_SIDE must be an integer from 1 to 64")
+endif()
+
+set(model "${CMAKE_CURRENT_BINARY_DIR}/sd_vae_decoder.onnx")
+set(latent "${CMAKE_CURRENT_BINARY_DIR}/sd_latent.h")
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/generate_vae_onnx.py"
+          "${UDONCL_SD_VAE_WEIGHTS}" -o "${model}"
+          --latent-side ${UDONCL_SD_LATENT_SIDE}
+          --latent-header "${latent}"
+          --latent-raw "${CMAKE_CURRENT_BINARY_DIR}/sd_latent.bin"
+  RESULT_VARIABLE result
+  OUTPUT_VARIABLE stdout
+  ERROR_VARIABLE stderr)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "SD VAE ONNX generation failed:\n${stdout}${stderr}")
+endif()
+
+udoncl_add_onnx_host_library(sd_vae_model MODEL "${model}")
+target_include_directories(sd_vae_model INTERFACE
+  "${UdonBLAS_INCLUDE_DIRS}"
+  "${UdonDNN_INCLUDE_DIRS}"
+  "${UdonATen_INCLUDE_DIRS}")
+
+udoncl_add_host_library(sd_vae_host sd_vae.c)
+target_include_directories(sd_vae_host INTERFACE
+  "${UdonONNXRuntime_INCLUDE_DIRS}"
+  "${CMAKE_CURRENT_BINARY_DIR}")
+math(EXPR image_side "${UDONCL_SD_LATENT_SIDE} * 8")
+target_compile_definitions(sd_vae_host INTERFACE
+  SD_LATENT_SIDE=${UDONCL_SD_LATENT_SIDE}
+  SD_IMAGE_SIDE=${image_side})
+
+# The Unity library. The decoder's Device buffers and weights are stored as
+# four words per RGBA32 float texel.
+udoncl_add_unity_library(sd-vae
+  DEVICE_TEXEL_FORMAT rgba32_float
+  OMIT_INTERMEDIATE_IR
+  HOST_LIBRARIES
+    sd_vae_model
+    sd_vae_host
+    UdonONNXRuntime::UdonONNXRuntime
+  LIBRARIES
+    UdonONNXOperators::UdonONNXOperators
+    UdonATen::UdonATen
+    UdonBLAS::UdonBLAS)
