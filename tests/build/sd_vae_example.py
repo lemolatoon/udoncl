@@ -1,9 +1,11 @@
-"""Tests of examples/sd/generate_vae_onnx.py that need no weights.
+"""Tests of examples/sd and its Unity gate that need no weights.
 
 The Host's fixed latent (sd_latent.h), the raw latent of the oracle and the
 README promise the same seeded stream; these pin its first values, the
 agreement of the header and raw outputs, and the checkpoint reader's
-contract.
+contract. The gate tests check the ORT oracle (tests/boundary/
+sd_vae_oracle.py) on a stand-in graph and that the Unity fixture uses the
+generated binding and is prepared and run by scripts/precommit.py.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "examples/sd"))
+sys.path.insert(0, str(ROOT / "runtime/onnx"))
 
 import generate_vae_onnx as generator  # noqa: E402
 
@@ -90,6 +93,88 @@ class OutputTests(unittest.TestCase):
             words = [int(item.strip().rstrip("u"), 16)
                      for item in text.split("{", 1)[1].split("}", 1)[0].split(",") if item.strip()]
             self.assertEqual(struct.pack(f"<{len(words)}I", *words), latent.tobytes())
+
+
+class GateTests(unittest.TestCase):
+    EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
+
+    def test_oracle_decodes_the_raw_latent(self):
+        import numpy as np
+        from onnx_builder import graph_proto, model_proto, node_proto, value_info_proto
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            # An Identity stand-in for the decoder checks the plumbing.
+            graph = graph_proto(
+                "stand_in",
+                [node_proto("Identity", ["latent"], ["sample"], "sample")],
+                [],
+                [value_info_proto("latent", [1, 4, 2, 2])],
+                [value_info_proto("sample", [1, 4, 2, 2])],
+            )
+            (directory / "m.onnx").write_bytes(model_proto(graph, opset=17))
+            latent = generator.fixed_latent(16)
+            generator.write_latent(latent, 2, raw=directory / "l.bin")
+            subprocess.run(
+                [sys.executable, ROOT / "tests/boundary/sd_vae_oracle.py",
+                 directory / "m.onnx", directory / "l.bin", directory / "o"],
+                check=True, capture_output=True,
+            )
+            oracle = json.loads((directory / "o/oracle.json").read_text(encoding="utf-8"))
+            self.assertEqual(oracle["schema"], "udoncl.onnx-oracle.v1")
+            self.assertEqual(oracle["latent_side"], 2)
+            self.assertEqual([item["name"] for item in oracle["inputs"]], ["latent"])
+            self.assertEqual(oracle["inputs"][0]["values"], latent.tolist())
+            self.assertEqual([item["name"] for item in oracle["outputs"]], ["sample"])
+            sample = np.fromfile(directory / "o/output-000.f32.bytes", dtype="<f4")
+            self.assertEqual(sample.tobytes(), latent.tobytes())
+
+    def test_controller_uses_the_generated_binding(self):
+        source = (self.EDITOR / "Examples/sd-vae-test-controller.cs.txt").read_text(encoding="utf-8")
+        self.assertIn("public sealed class UdonclSdVaeTestController", source)
+        for required in (
+            "UdonclSdVaeBinding binding", "StartInitialize(", "GetInitializeStatus(",
+            "TryGetInitializeResult(", "StartRun(", "GetRunStatus(", "TryGetRunResult(",
+            "StartReadSample(", "GetLastReadbackStatus(", "TryDispose(",
+            "UdonclSdVaeBinding.SampleElementCount",
+        ):
+            self.assertIn(required, source)
+        # The Host writes the fixed latent itself.
+        self.assertNotIn("TryWriteLatent", source)
+
+    def test_gate_prepares_and_runs_the_fixture(self):
+        test = (self.EDITOR / "Examples/sd-vae-lifecycle-test.cs.txt").read_text(encoding="utf-8")
+        for required in (
+            '"Assets/udoncl-generated/sd_vae"', '"UdonclSdVaeBinding"',
+            "UDONCL_PUBLIC_SD_VAE_UNITY_BUNDLE", "UDONCL_PUBLIC_SD_VAE_ORACLE",
+            "IEnumerator GeneratedUSharpBindingDecodesTheFixedLatent()",
+            '"udoncl sd_vae compare output=sample max_abs_error=',
+            "oracle.RequireFloat32Close(0, actual, AbsoluteTolerance, RelativeTolerance)",
+        ):
+            self.assertIn(required, test)
+        self.assertIn('InternalsVisibleTo("Udoncl.SdVae.Focused.Tests")',
+                      (self.EDITOR / "AssemblyInfo.cs").read_text(encoding="utf-8"))
+        importer = (self.EDITOR / "UdonclPackagedExampleImporter.cs").read_text(encoding="utf-8")
+        precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
+        for text in (importer, precommit):
+            self.assertIn("Prepare Public SD VAE Validation", text)
+        self.assertIn('"/Udoncl.SdVae.Focused.Tests.asmdef"', importer)
+        self.assertIn('manifest.program.name != "sd_vae"', importer)
+        self.assertIn('"Udoncl.SdVae.Focused.Tests"', precommit)
+        self.assertIn("PublicSdVaeLifecycleTests.", precommit)
+        self.assertIn("UDONCL_PUBLIC_SD_VAE_UNITY_BUNDLE", precommit)
+        for name in ("test-controller", "lifecycle-test"):
+            self.assertTrue((self.EDITOR / f"Examples/sd-vae-{name}.cs.txt.meta").is_file())
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import precommit as module
+        finally:
+            sys.path.pop(0)
+        import inspect
+
+        parameters = inspect.signature(module.run_unity_mcp_gate).parameters
+        self.assertIn("sd_vae_artifact", parameters)
+        self.assertIn("sd_vae_oracle", parameters)
 
 
 if __name__ == "__main__":

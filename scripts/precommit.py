@@ -850,6 +850,8 @@ def run_unity_mcp_gate(
     tinyllama_minimal_chat_oracle=None,
     lfm2_chat_artifact=None,
     lfm2_chat_oracle=None,
+    sd_vae_artifact=None,
+    sd_vae_oracle=None,
     prepare_standard_fixtures=True,
 ):
     require_unity_mcp(project)
@@ -1006,6 +1008,9 @@ def run_unity_mcp_gate(
     if lfm2_chat_artifact is not None:
         environment["UDONCL_PUBLIC_LFM2_CHAT_UNITY_BUNDLE"] = str(lfm2_chat_artifact)
         environment["UDONCL_PUBLIC_LFM2_CHAT_ORACLE"] = str(lfm2_chat_oracle)
+    if sd_vae_artifact is not None:
+        environment["UDONCL_PUBLIC_SD_VAE_UNITY_BUNDLE"] = str(sd_vae_artifact)
+        environment["UDONCL_PUBLIC_SD_VAE_ORACLE"] = str(sd_vae_oracle)
     if tinyllama_conversation_artifact is not None:
         environment["UDONCL_PUBLIC_TINYLLAMA_CONVERSATION_UNITY_BUNDLE"] = str(
             tinyllama_conversation_artifact
@@ -1246,6 +1251,29 @@ def run_unity_mcp_gate(
             if missing:
                 raise RuntimeError(
                     "LFM2 chat preparation did not complete: " + ", ".join(missing)
+                )
+        if sd_vae_artifact is not None:
+            execute_menu_after_reload(
+                client,
+                "Tools/udoncl/Internal/Prepare Public SD VAE Validation",
+                timeout=900,
+                reconnect_timeout=900,
+            )
+            focused_test = (
+                Path(project)
+                / "Assets/UdonclSampleValidation/Editor/PublicSdVaeLifecycleTests.cs"
+            )
+            imported_program = (
+                Path(project) / "Assets/udoncl-generated/sd_vae/Programs/host_program.asset"
+            )
+            missing = [
+                str(path)
+                for path in (focused_test, imported_program)
+                if not path.is_file()
+            ]
+            if missing:
+                raise RuntimeError(
+                    "SD VAE preparation did not complete: " + ", ".join(missing)
                 )
         for menu in final_preparation_menus(prepare_standard_fixtures):
             execute_menu_after_reload(client, menu)
@@ -1528,6 +1556,19 @@ def main():
         ),
     )
     parser.add_argument(
+        "--sd-vae-artifact",
+        type=Path,
+        help=(
+            "focused diagnosis only: run the Unity test of the examples/sd "
+            "VAE decoder artifact"
+        ),
+    )
+    parser.add_argument(
+        "--sd-vae-oracle",
+        type=Path,
+        help="oracle directory written by tests/boundary/sd_vae_oracle.py",
+    )
+    parser.add_argument(
         "--tinyllama-m1-step-oracles",
         type=Path,
         help="directory containing the ORT step-* sidecars for --tinyllama-m1-step-artifact",
@@ -1557,6 +1598,7 @@ def main():
                 args.tinyllama_chat_artifact,
                 args.tinyllama_minimal_chat_artifact,
                 args.lfm2_chat_artifact,
+                args.sd_vae_artifact,
             )
         )
         > 1
@@ -1573,6 +1615,8 @@ def main():
         )
     if bool(args.lfm2_chat_artifact) != bool(args.lfm2_chat_oracle):
         parser.error("--lfm2-chat-artifact and --lfm2-chat-oracle go together")
+    if bool(args.sd_vae_artifact) != bool(args.sd_vae_oracle):
+        parser.error("--sd-vae-artifact and --sd-vae-oracle go together")
     if bool(args.tinyllama_m1_step_artifact) != bool(args.tinyllama_m1_step_oracles):
         parser.error(
             "--tinyllama-m1-step-artifact and --tinyllama-m1-step-oracles go together"
@@ -1679,6 +1723,8 @@ def main():
     tinyllama_minimal_chat_oracle = None
     lfm2_chat_artifact = None
     lfm2_chat_oracle = None
+    sd_vae_artifact = None
+    sd_vae_oracle = None
     unity_tests = list(args.unity_test)
     unity_test_assemblies = [TEST_ASSEMBLY]
     if args.tinyllama_prefill:
@@ -1825,6 +1871,20 @@ def main():
                 "GeneratedUSharpBindingChatsAndMatchesOracleTokens"
             )
             unity_test_assemblies = ["Udoncl.Lfm2.Chat.Focused.Tests"]
+    if args.sd_vae_artifact:
+        sd_vae_artifact = args.sd_vae_artifact.resolve()
+        sd_vae_oracle = args.sd_vae_oracle.resolve()
+        if not (sd_vae_artifact / "manifest.json").is_file():
+            parser.error(f"SD VAE example artifact has no manifest: {sd_vae_artifact}")
+        if not (sd_vae_oracle / "oracle.json").is_file():
+            parser.error(f"SD VAE oracle is missing: {sd_vae_oracle}")
+        if not unity_tests:
+            unity_tests.append(
+                "Lemolatoon.Udoncl.Editor.Tests."
+                "PublicSdVaeLifecycleTests."
+                "GeneratedUSharpBindingDecodesTheFixedLatent"
+            )
+            unity_test_assemblies = ["Udoncl.SdVae.Focused.Tests"]
     run_unity_mcp_gate(
         root,
         unity,
@@ -1848,6 +1908,8 @@ def main():
         tinyllama_minimal_chat_oracle=tinyllama_minimal_chat_oracle,
         lfm2_chat_artifact=lfm2_chat_artifact,
         lfm2_chat_oracle=lfm2_chat_oracle,
+        sd_vae_artifact=sd_vae_artifact,
+        sd_vae_oracle=sd_vae_oracle,
         prepare_standard_fixtures=not args.minimal_unity_fixtures,
     )
     if args.unity_only:

@@ -1,0 +1,76 @@
+using UdonSharp;
+using UnityEngine;
+
+namespace Lemolatoon.Udoncl.Generated
+{
+    // Decodes the fixed latent of the examples/sd artifact once and reads
+    // the image: StartInitialize (the Host writes the fixed latent),
+    // StartRun, StartReadSample and TryDispose.
+    [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+    public sealed class UdonclSdVaeTestController : UdonSharpBehaviour
+    {
+        public UdonclSdVaeBinding binding;
+        public float[] sample;
+        public bool completed;
+        public int status;
+        public int libraryStatus;
+        public int phase;
+
+        public void Run()
+        {
+            completed = false;
+            status = UdonclSdVaeBinding.StatusSuccess;
+            libraryStatus = 0;
+            phase = 1;
+            if (
+                binding == null
+                || sample == null
+                || sample.Length != UdonclSdVaeBinding.SampleElementCount
+            )
+            {
+                status = UdonclSdVaeBinding.StatusInvalidArgument;
+                completed = true;
+                return;
+            }
+            status = binding.StartInitialize(this, nameof(OnInitializeComplete));
+            if (status != UdonclSdVaeBinding.StatusSuccess)
+                completed = true;
+        }
+
+        public void OnInitializeComplete()
+        {
+            phase = 2;
+            status = binding.GetInitializeStatus();
+            if (status == UdonclSdVaeBinding.StatusSuccess)
+                status = binding.TryGetInitializeResult(out libraryStatus);
+            if (status == UdonclSdVaeBinding.StatusSuccess && libraryStatus == 0)
+                status = binding.StartRun(this, nameof(OnRunComplete));
+            if (status != UdonclSdVaeBinding.StatusSuccess || libraryStatus != 0)
+                completed = true;
+        }
+
+        public void OnRunComplete()
+        {
+            phase = 3;
+            status = binding.GetRunStatus();
+            if (status == UdonclSdVaeBinding.StatusSuccess)
+                status = binding.TryGetRunResult(out libraryStatus);
+            if (status == UdonclSdVaeBinding.StatusSuccess && libraryStatus == 0)
+                status = binding.StartReadSample(sample, this, nameof(OnSampleComplete));
+            if (status != UdonclSdVaeBinding.StatusSuccess || libraryStatus != 0)
+                completed = true;
+        }
+
+        public void OnSampleComplete()
+        {
+            phase = 4;
+            status = binding.GetLastReadbackStatus();
+            if (status == UdonclSdVaeBinding.StatusSuccess)
+            {
+                phase = 5;
+                status = binding.TryDispose(out libraryStatus);
+            }
+            completed = true;
+        }
+    }
+}

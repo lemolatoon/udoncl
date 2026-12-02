@@ -38,6 +38,8 @@ namespace Lemolatoon.Udoncl.Editor
             "tinyllama-minimal-chat-lifecycle-test.cs.txt";
         private const string Lfm2ChatControllerTemplate = "lfm2-chat-test-controller.cs.txt";
         private const string Lfm2ChatLifecycleTestTemplate = "lfm2-chat-lifecycle-test.cs.txt";
+        private const string SdVaeControllerTemplate = "sd-vae-test-controller.cs.txt";
+        private const string SdVaeLifecycleTestTemplate = "sd-vae-lifecycle-test.cs.txt";
         private const string SampleValidationRoot = "Assets/UdonclSampleValidation";
         private const string TinyLlamaChatSample = "TinyLlama Chat";
         private const string Lfm2ChatSample = "LFM2 Chat";
@@ -607,6 +609,84 @@ namespace Lemolatoon.Udoncl.Editor
                 editorRoot + "/Udoncl.Lfm2.Chat.Focused.Tests.asmdef",
                 "{\n"
                     + "  \"name\": \"Udoncl.Lfm2.Chat.Focused.Tests\",\n"
+                    + "  \"references\": [\"Udoncl.Editor\", "
+                    + "\"VRC.Udon\", \"VRC.Udon.Editor\", \"UdonSharp.Runtime\"],\n"
+                    + "  \"includePlatforms\": [\"Editor\"],\n"
+                    + "  \"overrideReferences\": true,\n"
+                    + "  \"precompiledReferences\": [\"nunit.framework.dll\", "
+                    + "\"VRC.Udon.Common.dll\"],\n"
+                    + "  \"autoReferenced\": false,\n"
+                    + "  \"optionalUnityReferences\": [\"TestAssemblies\"]\n"
+                    + "}\n"
+            );
+            AssetDatabase.ImportAsset(
+                validationRoot,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate
+            );
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation();
+        }
+
+        // The artifact of examples/sd, program sd_vae.
+        [MenuItem("Tools/udoncl/Internal/Prepare Public SD VAE Validation")]
+        public static void PreparePublicSdVaeValidation()
+        {
+            string artifact = Environment.GetEnvironmentVariable(
+                "UDONCL_PUBLIC_SD_VAE_UNITY_BUNDLE"
+            );
+            if (string.IsNullOrWhiteSpace(artifact))
+                throw new InvalidOperationException(
+                    "UDONCL_PUBLIC_SD_VAE_UNITY_BUNDLE is required."
+                );
+            artifact = Path.GetFullPath(artifact);
+            if (!File.Exists(Path.Combine(artifact, "manifest.json")))
+                throw new FileNotFoundException(
+                    "The SD VAE example artifact is missing.",
+                    artifact
+                );
+            UdonclManifest manifest = JsonUtility.FromJson<UdonclManifest>(
+                File.ReadAllText(Path.Combine(artifact, "manifest.json"))
+            );
+            if (manifest == null || manifest.program == null || manifest.program.name != "sd_vae")
+                throw new InvalidDataException(
+                    "The SD VAE example artifact has an unexpected program."
+                );
+            const string root = "Assets/udoncl-generated/sd_vae";
+            AssetDatabase.DeleteAsset(root);
+            if (UdonclArtifactImporter.Import(artifact) != root)
+                throw new InvalidDataException(
+                    "SD VAE example validation imported to an unexpected path."
+                );
+            UnityEditor.PackageManager.PackageInfo package =
+                UnityEditor.PackageManager.PackageInfo.FindForAssembly(
+                    typeof(UdonclPackagedExampleImporter).Assembly
+                );
+            if (package == null || string.IsNullOrEmpty(package.resolvedPath))
+                throw new InvalidOperationException(
+                    "Could not resolve the installed UdonCL package."
+                );
+            const string validationRoot = "Assets/UdonclSampleValidation";
+            string editorRoot = validationRoot + "/Editor";
+            Directory.CreateDirectory(editorRoot);
+            File.Copy(
+                Path.Combine(package.resolvedPath, "Editor", "Examples", SdVaeControllerTemplate),
+                validationRoot + "/UdonclSdVaeTestController.cs",
+                true
+            );
+            File.Copy(
+                Path.Combine(
+                    package.resolvedPath,
+                    "Editor",
+                    "Examples",
+                    SdVaeLifecycleTestTemplate
+                ),
+                editorRoot + "/PublicSdVaeLifecycleTests.cs",
+                true
+            );
+            File.WriteAllText(
+                editorRoot + "/Udoncl.SdVae.Focused.Tests.asmdef",
+                "{\n"
+                    + "  \"name\": \"Udoncl.SdVae.Focused.Tests\",\n"
                     + "  \"references\": [\"Udoncl.Editor\", "
                     + "\"VRC.Udon\", \"VRC.Udon.Editor\", \"UdonSharp.Runtime\"],\n"
                     + "  \"includePlatforms\": [\"Editor\"],\n"
