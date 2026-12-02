@@ -154,6 +154,17 @@ bool isDeviceEqualNode(const GraphRecord &graph, const NodeRecord &node);
 bool isDeviceWhereNode(const GraphRecord &graph, const NodeRecord &node);
 std::optional<DeviceScatterNDShape>
 deviceScatterNDShape(const GraphRecord &graph, const NodeRecord &node);
+/// Words of the input and of the filter udondnn_large_convolution_forward
+/// addresses, words of its output surface (8192 x 2 fragments) and products
+/// it sums per output word.
+inline constexpr int64_t deviceConvolutionOperandWords = 16384;
+inline constexpr int64_t deviceConvolutionOutputWords = 16384;
+inline constexpr int64_t deviceConvolutionMaxReduction = 256;
+/// An f32 2D Conv (rank-4 NCHW input, filter and output) that
+/// udondnn_large_convolution_forward computes: no bias, group 1, explicit
+/// symmetric padding, every extent and attribute within 16 bits and the
+/// operands, output and reduction within the limits above.
+bool isDeviceConvolutionNode(const GraphRecord &graph, const NodeRecord &node);
 bool isDeviceRmsNormNode(const GraphRecord &graph, const NodeRecord &node);
 bool isDeviceSoftmaxNode(
     const GraphRecord &graph, const NodeRecord &node,

@@ -4,7 +4,9 @@ usage: onnx_conv.py COMPILER OPTIMIZER FRONTEND RUNNER OUTPUT [CASE...]
 
 Every case is one Conv node with random inputs and weights. A Conv that
 the Device convolution kernel (udondnn_large_convolution_forward) computes
-must match ONNX Runtime's CPU provider.
+must match ONNX Runtime's CPU provider. A Conv beyond the kernel's limits
+must not be planned on the Device: the graph becomes a Host fallback
+graph, whose UdonDNN call reports NOT_SUPPORTED for it.
 """
 
 from __future__ import annotations
@@ -115,6 +117,15 @@ def expect_match(name, model, rng, tolerance=(1e-5, 1e-5)):
     print(f"{name}: matches ONNX Runtime, worst error {float(error.max()):.3g}")
 
 
+def expect_host_fallback(name, model):
+    """`model` compiles, but not to a Device graph: its Conv is beyond the
+    Device kernel and runs through the Host UdonDNN call."""
+    host, result = compile_host(model, name)
+    assert result.returncode == 0, (name, result.stderr)
+    assert not is_device_graph(host), f"{name}: an out-of-range Conv was planned on the Device"
+    print(f"{name}: not planned on the Device")
+
+
 def weights(rng, *shape):
     return rng.standard_normal(shape).astype(np.float32)
 
@@ -133,6 +144,47 @@ def within_limits():
         "within_limits_strided",
         conv_model("within_limits_strided", [1, 4, 8, 8], weights(rng, 3, 4, 1, 1), strides=[2, 2]),
         rng,
+    )
+
+
+@case
+def large_input():
+    """20000 input words: beyond the 16384 words the kernel addresses."""
+    rng = np.random.default_rng(0xC1)
+    expect_host_fallback(
+        "large_input",
+        conv_model("large_input", [1, 2, 100, 100], weights(rng, 1, 2, 3, 3), pads=[1, 1, 1, 1], strides=[2, 2]),
+    )
+
+
+@case
+def large_output():
+    """32768 output words: beyond the 8192 x 2 words the kernel launches."""
+    rng = np.random.default_rng(0xC2)
+    expect_host_fallback(
+        "large_output",
+        conv_model("large_output", [1, 1, 64, 64], weights(rng, 8, 1, 3, 3), pads=[1, 1, 1, 1]),
+    )
+
+
+@case
+def large_filter():
+    """18432 filter words: beyond the 16384 words the kernel addresses."""
+    rng = np.random.default_rng(0xC3)
+    expect_host_fallback(
+        "large_filter",
+        conv_model("large_filter", [1, 16, 4, 4], weights(rng, 128, 16, 3, 3), pads=[1, 1, 1, 1]),
+    )
+
+
+@case
+def long_reduction():
+    """288 terms per output (32 channels x 3 x 3): beyond the 256 the
+    kernel sums."""
+    rng = np.random.default_rng(0xC4)
+    expect_host_fallback(
+        "long_reduction",
+        conv_model("long_reduction", [1, 32, 6, 6], weights(rng, 2, 32, 3, 3), pads=[1, 1, 1, 1]),
     )
 
 

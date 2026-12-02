@@ -662,6 +662,59 @@ deviceScatterNDShape(const GraphRecord &graph, const NodeRecord &node) {
                                                                           : 1};
 }
 
+bool isDeviceConvolutionNode(const GraphRecord &graph, const NodeRecord &node) {
+  if (node.provider != "udondnnConvolutionForward" || node.inputs.size() < 2 ||
+      node.inputs[0] < 0 || node.inputs[1] < 0)
+    return false;
+  // The kernel adds no bias and splits no channels into groups.
+  if ((node.inputs.size() > 2 && node.inputs[2] >= 0) ||
+      integerAttribute(node, "group", 1) != 1)
+    return false;
+  if (node.attributes)
+    if (auto autoPad = node.attributes.getAs<StringAttr>("auto_pad"))
+      if (autoPad.getValue() != "NOTSET" && autoPad.getValue() != "VALID")
+        return false;
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  RankedTensorType filter = graph.tensors[node.inputs[1]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  if (!input.getElementType().isF32() || !filter.getElementType().isF32() ||
+      !output.getElementType().isF32() || input.getRank() != 4 ||
+      filter.getRank() != 4 || output.getRank() != 4 ||
+      !input.hasStaticShape() || !filter.hasStaticShape() ||
+      !output.hasStaticShape() || input.getDimSize(0) != output.getDimSize(0) ||
+      filter.getDimSize(1) != input.getDimSize(1) ||
+      filter.getDimSize(0) != output.getDimSize(1))
+    return false;
+  SmallVector<int64_t> pads = integerArrayAttribute(node, "pads", {0, 0, 0, 0});
+  SmallVector<int64_t> strides = integerArrayAttribute(node, "strides", {1, 1});
+  SmallVector<int64_t> dilations =
+      integerArrayAttribute(node, "dilations", {1, 1});
+  if (pads.size() != 4 || pads[0] != pads[2] || pads[1] != pads[3] ||
+      strides.size() != 2 || dilations.size() != 2)
+    return false;
+  // udondnn_large_convolution_forward packs every extent and attribute into
+  // 16 bits, addresses at most deviceConvolutionOperandWords of its input
+  // and filter, sums at most deviceConvolutionMaxReduction products per
+  // output and launches deviceConvolutionOutputWords fragments.
+  auto packs = [](int64_t value, int64_t minimum) {
+    return value >= minimum && value <= 65535;
+  };
+  if (!llvm::all_of(input.getShape().drop_front(),
+                    [&](int64_t extent) { return packs(extent, 1); }) ||
+      !llvm::all_of(output.getShape().drop_front(),
+                    [&](int64_t extent) { return packs(extent, 1); }) ||
+      !packs(filter.getDimSize(2), 1) || !packs(filter.getDimSize(3), 1) ||
+      !packs(pads[0], 0) || !packs(pads[1], 0) || !packs(strides[0], 1) ||
+      !packs(strides[1], 1) || !packs(dilations[0], 1) ||
+      !packs(dilations[1], 1))
+    return false;
+  return input.getNumElements() <= deviceConvolutionOperandWords &&
+         filter.getNumElements() <= deviceConvolutionOperandWords &&
+         output.getNumElements() <= deviceConvolutionOutputWords &&
+         input.getDimSize(1) * filter.getDimSize(2) * filter.getDimSize(3) <=
+             deviceConvolutionMaxReduction;
+}
+
 bool isDeviceRmsNormNode(const GraphRecord &graph, const NodeRecord &node) {
   if (node.operation != "RmsNorm" || node.provider != "udonatenRmsNorm" ||
       node.inputs.size() != 3 || node.inputs[0] < 0 || node.inputs[1] < 0 ||
@@ -1229,8 +1282,7 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (isMetadataOnlyAlias(node))
     return !synthesized && isDeviceAlias(graph, node);
   if (node.operation == "Conv")
-    return !synthesized && node.provider == "udondnnConvolutionForward" &&
-           hasF32InputsAndOutput(2);
+    return !synthesized && isDeviceConvolutionNode(graph, node);
   if (node.operation == "Add")
     return node.provider == "udonatenAdd" && supportsLargePointwise();
   if (node.operation == "Mul")
