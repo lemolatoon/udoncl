@@ -126,6 +126,36 @@ assert command[3:] == [
     Path("o"), "--user", "こんにちは", "--next-user", "日本の首都はどこですか？",
     "--capacity", "32768",
 ], command
+# The SD 1.5 VAE example: a project of its own in a fourth tree without a
+# context capacity, gated against the ORT oracle of the graph and latent
+# that tree generated.
+assert gates.parse_targets("sd-vae,lfm2-chat") == ["lfm2-chat", "sd-vae"]
+assert "sd-vae" not in gates.DEFAULT_TARGETS
+assert gates.target_capacity("sd-vae", 512) is None
+assert gates.target_family("sd-vae") == "sd-vae"
+assert gates.TARGET_ORACLES["sd-vae"] == "sd-vae"
+gates.validate_build(["sd-vae"], 512)
+assert not gates.uses_tinyllama(["sd-vae"]) and not gates.uses_tinyllama(["sd-vae", "lfm2-chat"])
+assert gates.uses_tinyllama(["sd-vae", "chat"])
+assert gates.GATES["sdvae"] == (
+    "sd-vae",
+    "sd_vae",
+    "Udoncl.SdVae.Focused.Tests",
+    "PublicSdVaeLifecycleTests.GeneratedUSharpBindingDecodesTheFixedLatent",
+)
+assert "sdvae" not in gates.PACED_GATES and "sdvae-4k" not in gates.GATES
+assert gates.plan_sessions(["lfm2chat", "sdvae"]) == [["lfm2chat"], ["sdvae"]]
+command = gates.sd_example_configure_command(
+    Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("w.safetensors")
+)
+assert command[1:5] == ["-S", str(Path("s") / "examples/sd"), "-B", "e"], command
+assert "-DUDONCL_SD_VAE_WEIGHTS=w.safetensors" in command, command
+assert not any("TINYLLAMA" in item or "LFM2" in item for item in command), command
+command = gates.sd_vae_oracle_command(Path("s"), Path("e"), Path("o"))
+assert command[1:] == [
+    Path("s") / "tests/boundary/sd_vae_oracle.py",
+    Path("e") / "sd_vae_decoder.onnx", Path("e") / "sd_latent.bin", Path("o"),
+], command
 with contextlib.redirect_stderr(io.StringIO()) as stderr:
     code = gates.main(["build", "--commit", "HEAD", "--out", "x", "--targets", "decode"])
 assert code == 2 and "unknown build target" in stderr.getvalue(), stderr.getvalue()
@@ -206,6 +236,10 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates ") as temporary:
     keep_lfm2.mkdir(parents=True)
     (keep_lfm2 / "manifest.json").write_text("{}", encoding="utf-8")
     (build / "ex-lfm2" / "build.ninja").write_text("", encoding="utf-8")
+    keep_sd = build / "ex-sd" / "udoncl" / "sd-vae" / "artifact"
+    keep_sd.mkdir(parents=True)
+    (keep_sd / "manifest.json").write_text("{}", encoding="utf-8")
+    (build / "ex-sd" / "build.ninja").write_text("", encoding="utf-8")
     (build / "logs").mkdir()
     (build / "logs" / "build-chat.log").write_text("log", encoding="utf-8")
     gates.write_manifest(
@@ -216,12 +250,14 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates ") as temporary:
             "example": "ex",
             "example_chat": "ex-chat",
             "example_lfm2": "ex-lfm2",
+            "example_sd": "ex-sd",
             "targets": {
                 "chat": {"artifact": keep.relative_to(build).as_posix()},
                 "tinyllama-chat": {"artifact": keep_chat.relative_to(build).as_posix()},
                 "lfm2-chat": {"artifact": keep_lfm2.relative_to(build).as_posix()},
+                "sd-vae": {"artifact": keep_sd.relative_to(build).as_posix()},
             },
-            "heavy": ["src", "cb", "sdk", "ex", "ex-chat", "ex-lfm2"],
+            "heavy": ["src", "cb", "sdk", "ex", "ex-chat", "ex-lfm2", "ex-sd"],
         },
     )
     assert "outside" in refused(gates.remove_heavy, Path(".."), build)
@@ -236,12 +272,15 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates ") as temporary:
     assert not (build / "ex-chat" / "build.ninja").exists()
     assert (keep_lfm2 / "manifest.json").is_file()
     assert not (build / "ex-lfm2" / "build.ninja").exists()
+    assert (keep_sd / "manifest.json").is_file()
+    assert not (build / "ex-sd" / "build.ninja").exists()
     assert (build / "logs" / "build-chat.log").is_file()
     assert "cleaned" in gates.read_manifest(build)
     assert gates.main(["clean", "--out", str(build)]) == 0
     assert not (build / "ex").exists() and not source.exists()
     assert not (build / "ex-chat").exists()
     assert not (build / "ex-lfm2").exists()
+    assert not (build / "ex-sd").exists()
     assert (shared / "llvm23" / "keep.txt").is_file()
     with contextlib.redirect_stderr(io.StringIO()) as stderr:
         assert gates.main(["clean", "--out", str(temporary / "template")]) == 2
@@ -518,6 +557,26 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates run ") as temporary:
     }
     assert "no lfm2-chat artifact" in refused(
         gates.session_artifacts, build, build_manifest_chat, ["lfm2chat"]
+    )
+    # sdvae runs the SD VAE fixture on the examples/sd artifact and needs
+    # the oracle sidecar.
+    artifact_sd = build / "ex-sd" / "udoncl" / "sd-vae" / "artifact"
+    artifact_sd.mkdir(parents=True)
+    (artifact_sd / "manifest.json").write_text("{}", encoding="utf-8")
+    oracle_sd = build / "oracle" / "sd-vae"
+    oracle_sd.mkdir(parents=True)
+    build_manifest_sd = {
+        "targets": {"sd-vae": {"artifact": artifact_sd.relative_to(build).as_posix()}},
+        "oracles": {"sd-vae": "oracle/sd-vae"},
+    }
+    assert "oracle.json" in refused(gates.session_artifacts, build, build_manifest_sd, ["sdvae"])
+    (oracle_sd / "oracle.json").write_text("{}", encoding="utf-8")
+    assert gates.session_artifacts(build, build_manifest_sd, ["sdvae"]) == {
+        "sd_vae_artifact": str(artifact_sd),
+        "sd_vae_oracle": str(oracle_sd),
+    }
+    assert "no sd-vae artifact" in refused(
+        gates.session_artifacts, build, build_manifest_chat, ["sdvae"]
     )
     # A -4k gate runs its family's fixture on the -4k artifact and oracle.
     artifact_4k = build / "ex" / "udoncl" / "onnx-transformer-tiny-conversation-4k" / "artifact"

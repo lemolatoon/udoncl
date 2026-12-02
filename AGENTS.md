@@ -45,7 +45,9 @@ These rules apply to the entire repository.
   open-and-quit of a new project copy) in isolated copies of the
   Unity template. The exception also covers the script's LFM2 targets (the
   `lfm2-chat` build target and the `lfm2chat` gate of the real LFM2 chat
-  example), which run the same fixed workflow in the same isolated copies.
+  example) and its SD targets (the `sd-vae` build target and the `sdvae`
+  gate of the real SD 1.5 VAE decoder example), which run the same fixed
+  workflow in the same isolated copies.
   Do not edit it per run, wrap it in ad-hoc drivers, or point
   its output at the template or the validation service's directories.
 - Do not replace the service gate with direct Unity MCP calls or ad-hoc Unity

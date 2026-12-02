@@ -2,13 +2,15 @@
 """Fixed, repository-owned workflow for real-TinyLlama measurements.
 
 The same workflow gates the real LFM2.5-1.2B-JP chat example
-(examples/lfm2-chat): its build target lfm2-chat and its gate lfm2chat.
+(examples/lfm2-chat): its build target lfm2-chat and its gate lfm2chat; and
+the real Stable Diffusion 1.5 VAE decoder example (examples/sd): its build
+target sd-vae and its gate sdvae.
 
 Subcommands (every output lands below --out):
   build      export one exact commit, build the compiler/SDK and the requested
-             real TinyLlama and LFM2 artifacts, and regenerate their ONNX
-             Runtime oracles
-  run        run focused TinyLlama and LFM2 Unity gates (scripts/precommit.py,
+             real TinyLlama, LFM2 and SD artifacts, and regenerate their
+             ONNX Runtime oracles
+  run        run focused TinyLlama, LFM2 and SD Unity gates (scripts/precommit.py,
              Unity MCP) in an isolated copy of the read-only Unity template
              and write summary.json/summary.txt
   probe      GPU time per kernel configuration of one decode run (batchmode
@@ -51,7 +53,8 @@ PARALLEL = 4
 
 # Build target name -> examples/onnx-transformer-tiny CMake target, or the
 # examples/tinyllama-chat one for CHAT_EXAMPLE_TARGETS, or the
-# examples/lfm2-chat one for LFM2_TARGETS.
+# examples/lfm2-chat one for LFM2_TARGETS, or the examples/sd one for
+# SD_TARGETS.
 TARGETS = {
     "conversation": "onnx-transformer-tiny-conversation",
     "chat": "onnx-transformer-tiny-chat",
@@ -61,6 +64,7 @@ TARGETS = {
     "chat-4k": "onnx-transformer-tiny-chat-4k",
     "tinyllama-chat": "tinyllama-chat",
     "lfm2-chat": "lfm2-chat",
+    "sd-vae": "sd-vae",
 }
 # The default `build --targets`: every target at the build's --capacity.
 DEFAULT_TARGETS = ("conversation", "chat", "m1-step", "prefill")
@@ -77,6 +81,11 @@ CHAT_EXAMPLE_CAPACITY = 2048
 # model's 32768 positions.
 LFM2_TARGETS = ("lfm2-chat",)
 LFM2_CAPACITY = 32768
+# The SD 1.5 VAE decoder example (examples/sd) is a CMake project of its own
+# in a fourth example tree, at its default latent of 64 x 64 (a 512 x 512
+# image); it has no context capacity. Its oracle decodes the graph and the
+# fixed latent that the configured tree generated.
+SD_TARGETS = ("sd-vae",)
 # The oracle every target is checked against: "real" and "chat" at the
 # build's capacity (the M=1 step sidecars of tests/boundary/
 # tinyllama_real_onnx.py exist for the example's default capacity only), and
@@ -91,6 +100,7 @@ TARGET_ORACLES = {
     "chat-4k": "chat-4k",
     "tinyllama-chat": "chat-2k",
     "lfm2-chat": "lfm2-chat",
+    "sd-vae": "sd-vae",
 }
 ORACLE_CAPACITY = 512
 # The pinned two-turn chat oracle (TINYLLAMA_AOT_CONVERSATION_PLAN.md 6.11).
@@ -201,7 +211,9 @@ def target_family(name: str) -> str:
     return name[: -len("-4k")] if name in CONTEXT_4K_TARGETS else name
 
 
-def target_capacity(name: str, capacity: int) -> int:
+def target_capacity(name: str, capacity: int) -> int | None:
+    if name in SD_TARGETS:
+        return None
     if name in CHAT_EXAMPLE_TARGETS:
         return CHAT_EXAMPLE_CAPACITY
     if name in LFM2_TARGETS:
@@ -220,7 +232,7 @@ def validate_build(targets: list[str], capacity: int):
 
 def uses_tinyllama(targets: list[str]) -> bool:
     """Whether a build needs the TinyLlama model and tokenizer."""
-    return any(name not in LFM2_TARGETS for name in targets)
+    return any(name not in LFM2_TARGETS and name not in SD_TARGETS for name in targets)
 
 
 def required_build_gb(targets: list[str]) -> int:
@@ -571,6 +583,43 @@ def lfm2_example_configure_command(
     ]
 
 
+def sd_example_configure_command(
+    source: Path,
+    example: Path,
+    sdk: Path,
+    llvm: Path,
+    make_program: str,
+    weights: Path,
+) -> list[str]:
+    """Configures examples/sd at its default latent side."""
+    suffix = ".exe" if os.name == "nt" else ""
+    return [
+        "cmake",
+        "-S",
+        str(source / "examples/sd"),
+        "-B",
+        str(example),
+        "-G",
+        "Ninja",
+        f"-DCMAKE_MAKE_PROGRAM={make_program}",
+        f"-DCMAKE_PREFIX_PATH={sdk}",
+        f"-DUDONCLC_EXECUTABLE={sdk / 'bin' / ('udonclc' + suffix)}",
+        f"-DUDONCL_CLANG_EXECUTABLE={llvm / 'bin' / ('clang' + suffix)}",
+        f"-DUDONCL_LLVM_LINK_EXECUTABLE={llvm / 'bin' / ('llvm-link' + suffix)}",
+        f"-DUDONCL_ONNX_FRONTEND_EXECUTABLE={sdk / 'bin' / ('udoncl-onnx-frontend' + suffix)}",
+        f"-DUDONCL_SD_VAE_WEIGHTS={weights}",
+    ]
+
+
+def sd_vae_oracle_command(source: Path, example: Path, output: Path) -> list:
+    """The ORT oracle of the sd-vae target: the decoder graph and the raw
+    fixed latent of the configured example tree."""
+    return [
+        sys.executable, source / "tests/boundary/sd_vae_oracle.py",
+        example / "sd_vae_decoder.onnx", example / "sd_latent.bin", output,
+    ]
+
+
 def lfm2_chat_oracle_command(source: Path, output: Path) -> list:
     """The pinned two-turn ORT oracle of the lfm2-chat target."""
     return [
@@ -621,6 +670,7 @@ def build_main(args) -> int:
     source, compiler, sdk, example = out / "src", out / "cb", out / "sdk", out / "ex"
     example_chat = out / "ex-chat"
     example_lfm2 = out / "ex-lfm2"
+    example_sd = out / "ex-sd"
     oracles, logs = out / "oracle", out / "logs"
     previous = None
     if (out / MANIFEST).is_file():
@@ -640,9 +690,10 @@ def build_main(args) -> int:
         "example": "ex",
         "example_chat": "ex-chat",
         "example_lfm2": "ex-lfm2",
+        "example_sd": "ex-sd",
         "targets": dict((previous or {}).get("targets", {})),
         "oracles": dict((previous or {}).get("oracles", {})),
-        "heavy": ["src", "cb", "sdk", "ex", "ex-chat", "ex-lfm2"],
+        "heavy": ["src", "cb", "sdk", "ex", "ex-chat", "ex-lfm2", "ex-sd"],
         "started": now(),
     }
     with DirectoryLock(out, "build"):
@@ -705,7 +756,9 @@ def build_main(args) -> int:
             want_4k = any(name in CONTEXT_4K_TARGETS for name in targets)
             has_4k = configured and example_context_4k(example)
             want_tiny = any(
-                name not in CHAT_EXAMPLE_TARGETS and name not in LFM2_TARGETS
+                name not in CHAT_EXAMPLE_TARGETS
+                and name not in LFM2_TARGETS
+                and name not in SD_TARGETS
                 for name in targets
             )
             if want_tiny and (not configured or (want_4k and not has_4k)):
@@ -751,11 +804,29 @@ def build_main(args) -> int:
                     logs / "example-lfm2-configure.log", cwd=source, env=environment,
                     timeout=BUILD_STEP_TIMEOUT,
                 )
+            want_sd = any(name in SD_TARGETS for name in targets)
+            if want_sd and not (example_sd / "CMakeCache.txt").is_file():
+                # The pinned weights from the cache only; the gate never
+                # downloads them.
+                sd_weights = last_line(
+                    [sys.executable, source / "scripts/fetch_sd15_vae.py", "--offline"],
+                    cwd=source, env=environment,
+                )
+                run_logged(
+                    sd_example_configure_command(
+                        source, example_sd, sdk, llvm,
+                        cmake_cache_value(compiler, "CMAKE_MAKE_PROGRAM"),
+                        Path(sd_weights),
+                    ),
+                    logs / "example-sd-configure.log", cwd=source, env=environment,
+                    timeout=BUILD_STEP_TIMEOUT,
+                )
             for name in targets:
                 target = TARGETS[name]
                 tree = (
                     example_chat if name in CHAT_EXAMPLE_TARGETS
                     else example_lfm2 if name in LFM2_TARGETS
+                    else example_sd if name in SD_TARGETS
                     else example
                 )
                 started = time.monotonic()
@@ -862,6 +933,15 @@ def build_main(args) -> int:
                         timeout=ORACLE_TIMEOUT,
                     )
                 manifest["oracles"]["lfm2-chat"] = "oracle/lfm2-chat/chat-oracle.json"
+            if want_sd:
+                decoded = oracles / "sd-vae"
+                if not (decoded / "oracle.json").is_file():
+                    run_logged(
+                        sd_vae_oracle_command(source, example_sd, decoded),
+                        logs / "oracle-sd-vae.log", cwd=source, env=environment,
+                        timeout=ORACLE_TIMEOUT,
+                    )
+                manifest["oracles"]["sd-vae"] = "oracle/sd-vae"
             write_manifest(out, {**manifest, "state": "built", "finished": now()})
         except BaseException:
             write_manifest(out, {**manifest, "state": "failed", "finished": now()})
@@ -901,7 +981,7 @@ def clean_main(args) -> int:
             # Unity package), the artifacts and the oracles.
             trees = [
                 manifest.get(key)
-                for key in ("example", "example_chat", "example_lfm2")
+                for key in ("example", "example_chat", "example_lfm2", "example_sd")
                 if manifest.get(key)
             ]
             heavy = [item for item in heavy if item not in (*trees, manifest.get("source"))]
@@ -969,6 +1049,14 @@ GATES = {
         "lfm2_chat",
         "Udoncl.Lfm2.Chat.Focused.Tests",
         "PublicLfm2ChatLifecycleTests.GeneratedUSharpBindingChatsAndMatchesOracleTokens",
+    ),
+    # The SD 1.5 VAE decoder example: one decode of its fixed latent, the
+    # image checked against the ORT oracle of the same graph and latent.
+    "sdvae": (
+        "sd-vae",
+        "sd_vae",
+        "Udoncl.SdVae.Focused.Tests",
+        "PublicSdVaeLifecycleTests.GeneratedUSharpBindingDecodesTheFixedLatent",
     ),
 }
 # The 4096-token artifacts expose the same U# binding, so their gates run the
@@ -1128,6 +1216,9 @@ def session_artifacts(build: Path, manifest: dict, gates: list[str]) -> dict[str
             json.loads(Path(oracle).read_text(encoding="utf-8")).get("turns") or []
         ):
             raise GateError(f"{oracle} has no later turn for the lfm2chat gate")
+    elif target in SD_TARGETS:
+        result = {"sd_vae_artifact": artifact, "sd_vae_oracle": oracle}
+        required = oracle / "oracle.json"
     else:
         result = {"tinyllama_chat_artifact": artifact, "tinyllama_chat_oracle": oracle}
         required = oracle
