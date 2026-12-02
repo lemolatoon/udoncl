@@ -7,6 +7,9 @@
 using namespace mlir;
 
 namespace {
+/// Marks an onnx.DequantizeLinear whose integer constants were unsigned.
+constexpr StringLiteral unsignedValuesAttr = "udoncl.unsigned_values";
+
 DenseElementsAttr constantElements(Value value) {
   Operation *operation = value.getDefiningOp();
   if (!operation)
@@ -45,6 +48,14 @@ struct MaterializeONNXConstantsPass
       auto tensor = cast<RankedTensorType>(dense.getType());
       auto integer = dyn_cast<IntegerType>(tensor.getElementType());
       if (integer && integer.isUnsigned()) {
+        // A DequantizeLinear reads the values and zero point of its
+        // constants as unsigned; the signless type no longer says so.
+        for (OpOperand &use : op->getResult(0).getUses())
+          if (use.getOwner()->getName().getStringRef() ==
+                  "onnx.DequantizeLinear" &&
+              use.getOperandNumber() != 1)
+            use.getOwner()->setAttr(unsignedValuesAttr,
+                                    UnitAttr::get(op->getContext()));
         auto element = IntegerType::get(op->getContext(), integer.getWidth());
         auto type = RankedTensorType::get(tensor.getShape(), element,
                                           tensor.getEncoding());

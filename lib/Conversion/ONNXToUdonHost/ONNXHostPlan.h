@@ -348,6 +348,28 @@ struct DeviceResizeAxis {
 llvm::FailureOr<llvm::SmallVector<DeviceResizeAxis>>
 deviceResizeAxes(const GraphRecord &graph, const NodeRecord &node,
                  std::string *reason = nullptr);
+/// An ONNX DequantizeLinear the Device computes: (x - zero_point) * scale of
+/// a constant int8 or uint8 tensor x packed four bytes to a word, with one
+/// f32 scale (and zero point of x's type) for the tensor (axis -1) or one
+/// per index of `axis`; the scale repeats every `inner` elements of x.
+struct DeviceDequantize {
+  int64_t axis = -1;
+  int64_t channels = 1;
+  int64_t inner = 1;
+  bool isUnsigned = false;
+  bool hasZeroPoint = false;
+};
+/// The DequantizeLinear contract the Device implements (opsets 10 to 23
+/// without blocks), or why `node` is outside it: x is a constant int8 or
+/// uint8 tensor, the scale f32 with one element or one per index of the
+/// normalized axis, an optional zero point of x's type and the scale's
+/// shape, block_size 0 and an f32 result.
+llvm::FailureOr<DeviceDequantize>
+deviceDequantize(const GraphRecord &graph, const NodeRecord &node,
+                 std::string *reason = nullptr);
+/// Device words of the buffer of `tensorIndex`: elements, or bytes / 4
+/// rounded up for a byte tensor packed four to a word.
+int64_t deviceTensorWords(const GraphRecord &graph, unsigned tensorIndex);
 int64_t operatorScratchBytes(const GraphRecord &graph);
 bool needsQ4Surface(const GraphRecord &graph, unsigned tensorIndex);
 /// Bytes of the Device buffer that holds `tensorIndex`.

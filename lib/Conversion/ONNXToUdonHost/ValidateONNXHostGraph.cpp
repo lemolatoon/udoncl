@@ -59,6 +59,12 @@ std::optional<std::string> unsupportedOperatorContract(const GraphRecord &graph,
       return reason;
     return std::nullopt;
   }
+  if (node.operation == "DequantizeLinear") {
+    std::string reason;
+    if (failed(deviceDequantize(graph, node, &reason)))
+      return reason;
+    return std::nullopt;
+  }
   if (node.operation != "Conv")
     return std::nullopt;
   if (node.inputs.size() > 2 && node.inputs[2] >= 0)

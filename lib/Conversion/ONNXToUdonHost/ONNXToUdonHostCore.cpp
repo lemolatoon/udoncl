@@ -31,7 +31,8 @@ StringRef providerFor(StringRef operation, StringRef domain,
     return {};
   if (operation == "Add" || operation == "Mul" || operation == "Sub" ||
       operation == "Relu" || operation == "Sigmoid" || operation == "Tanh" ||
-      operation == "LayerNormalization" || operation == "Resize")
+      operation == "LayerNormalization" || operation == "Resize" ||
+      operation == "DequantizeLinear")
     return "udonaten";
   if (operation == "Conv" || operation == "AveragePool" ||
       operation == "Softmax")
@@ -61,6 +62,7 @@ std::string concreteProvider(StringRef family, StringRef operation) {
         .Case("Tanh", "udonatenTanh")
         .Case("LayerNormalization", "udonatenLayerNorm")
         .Case("Resize", "udonatenUpsampleNearest")
+        .Case("DequantizeLinear", "udonatenDequantize")
         .Default({})
         .str();
   if (family == "udondnn")

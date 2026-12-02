@@ -52,6 +52,7 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   case DeviceFusionKind::MatMul:
     return 2;
   case DeviceFusionKind::LayerNorm:
+  case DeviceFusionKind::Dequantize:
     return 3;
   default:
     return 1;
@@ -64,6 +65,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Add", DeviceFusionKind::Add},
       {"Mul", DeviceFusionKind::Mul},
       {"Div", DeviceFusionKind::Div},
+      {"DequantizeLinear", DeviceFusionKind::Dequantize},
       {"Relu", DeviceFusionKind::Relu},
       {"Sigmoid", DeviceFusionKind::Sigmoid},
       {"Tanh", DeviceFusionKind::Tanh},
@@ -97,6 +99,10 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
   if ((*kind == DeviceFusionKind::Conv || *kind == DeviceFusionKind::MatMul) &&
       !isSynthesizedDeviceNode(graph, node))
     return std::nullopt;
+  // A DequantizeLinear reads the packed bytes of its constant values and
+  // zero point; supportsDeviceNode has checked its contract.
+  if (*kind == DeviceFusionKind::Dequantize)
+    return kind;
   unsigned operands = deviceFusionValueOperands(*kind);
   if (node.inputs.size() < operands)
     return std::nullopt;
@@ -206,6 +212,9 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
     unsigned loads[3] = {0, 0, 0};
     for (unsigned index = 0; index != deviceFusionValueOperands(kind);
          ++index) {
+      // An absent optional input (a DequantizeLinear zero point).
+      if (node.inputs[index] < 0)
+        continue;
       DeviceFusionOperand value = operand(nodeIndex, index);
       if (value.kind == DeviceFusionOperand::Interior) {
         loads[index] = self(self, value.node);
@@ -221,7 +230,7 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
       return std::max(loads[0], loads[1]);
     if (kind == DeviceFusionKind::LayerNorm)
       return loads[0];
-    return loads[0] + loads[1];
+    return loads[0] + loads[1] + loads[2];
   };
   // A reduction root evaluates its operand per element of the reduced axis;
   // its cap applies to one evaluation.
@@ -304,8 +313,8 @@ SmallVector<unsigned> DeviceFusion::plan(const GraphRecord &graph,
         unsigned member = members[index];
         for (unsigned operand = 0;
              operand != deviceFusionValueOperands(*kinds[member]); ++operand) {
-          int64_t producer =
-              fusion.producers[graph.nodes[member].inputs[operand]];
+          int64_t input = graph.nodes[member].inputs[operand];
+          int64_t producer = input >= 0 ? fusion.producers[input] : -1;
           if (producer >= 0 && joins(static_cast<unsigned>(producer))) {
             members.push_back(static_cast<unsigned>(producer));
             grown = true;

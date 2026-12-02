@@ -1484,6 +1484,101 @@ int64_t operatorScratchBytes(const GraphRecord &graph) {
   return bytes;
 }
 
+namespace {
+/// The ONNX name of an element type: int8, uint8, int32, ...
+std::string onnxElementName(Type type) {
+  if (type.isUnsignedInteger())
+    return ("uint" + Twine(type.getIntOrFloatBitWidth())).str();
+  if (type.isInteger())
+    return ("int" + Twine(type.getIntOrFloatBitWidth())).str();
+  if (type.isF16())
+    return "float16";
+  if (type.isBF16())
+    return "bfloat16";
+  if (type.isF32())
+    return "float32";
+  std::string name;
+  llvm::raw_string_ostream os(name);
+  os << type;
+  return name;
+}
+} // namespace
+
+FailureOr<DeviceDequantize> deviceDequantize(const GraphRecord &graph,
+                                             const NodeRecord &node,
+                                             std::string *reason) {
+  auto reject = [&](const Twine &why) -> FailureOr<DeviceDequantize> {
+    if (reason)
+      *reason = ("ONNX DequantizeLinear " + why).str();
+    return failure();
+  };
+  if (node.operation != "DequantizeLinear" || node.inputs.size() < 2 ||
+      node.inputs[0] < 0 || node.inputs[1] < 0)
+    return reject("needs its values and scale");
+  if (int64_t block = integerAttribute(node, "block_size", 0); block != 0)
+    return reject("with block_size " + Twine(block) + " is not supported");
+  const TensorRecord &values = graph.tensors[node.inputs[0]];
+  const TensorRecord &scale = graph.tensors[node.inputs[1]];
+  const TensorRecord &output = graph.tensors[node.output];
+  Type element = values.type.getElementType();
+  if (!element.isInteger(8))
+    return reject("of " + onnxElementName(element) +
+                  " values is not supported");
+  if (!scale.type.getElementType().isF32())
+    return reject("with a " + onnxElementName(scale.type.getElementType()) +
+                  " scale is not supported");
+  if (!output.type.getElementType().isF32() ||
+      output.type.getShape() != values.type.getShape())
+    return reject("must produce float32 values of its input's shape");
+  // The values are read as the packed bytes of their static tensor.
+  if (values.staticResourceId < 0)
+    return reject("of values that are not a constant is not supported");
+  DeviceDequantize result;
+  // udoncl-materialize-onnx-constants makes unsigned constants signless and
+  // marks the DequantizeLinear that reads them.
+  result.isUnsigned =
+      element.isUnsignedInteger() ||
+      (node.attributes && node.attributes.get("udoncl.unsigned_values"));
+  int64_t rank = values.type.getRank();
+  if (scale.type.getNumElements() != 1) {
+    // One scale per index of the axis.
+    int64_t axis = integerAttribute(node, "axis", 1);
+    if (axis < -rank || axis >= rank)
+      return reject("axis " + Twine(axis) + " is outside its input");
+    if (axis < 0)
+      axis += rank;
+    if (scale.type.getRank() != 1 ||
+        scale.type.getDimSize(0) != values.type.getDimSize(axis))
+      return reject("scale must have one element or one per index of its "
+                    "axis");
+    result.axis = axis;
+    result.channels = values.type.getDimSize(axis);
+    for (int64_t index = axis + 1; index < rank; ++index)
+      result.inner *= values.type.getDimSize(index);
+  } else if (scale.type.getRank() > 1) {
+    return reject("scale must be a scalar or a 1-D tensor");
+  }
+  if (node.inputs.size() > 2 && node.inputs[2] >= 0) {
+    const TensorRecord &zeroPoint = graph.tensors[node.inputs[2]];
+    if (zeroPoint.type.getElementType() != element)
+      return reject("zero point must have the type of its values");
+    if (zeroPoint.type.getShape() != scale.type.getShape())
+      return reject("zero point must have the shape of its scale");
+    if (zeroPoint.staticResourceId < 0)
+      return reject("with a zero point that is not a constant is not "
+                    "supported");
+    result.hasZeroPoint = true;
+  }
+  return result;
+}
+
+int64_t deviceTensorWords(const GraphRecord &graph, unsigned tensorIndex) {
+  RankedTensorType type = graph.tensors[tensorIndex].type;
+  if (type.getElementType().isInteger(8))
+    return (type.getNumElements() + 3) / 4;
+  return type.getNumElements();
+}
+
 bool needsQ4Surface(const GraphRecord &graph, unsigned tensorIndex) {
   return llvm::any_of(graph.nodes, [&](const NodeRecord &node) {
     return isDeviceQ4Node(graph, node) && node.output == tensorIndex;
@@ -1599,6 +1694,14 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (node.operation == "Div")
     return synthesized && node.provider == "udononnxDiv" &&
            supportsLargePointwise();
+  // ATen dequantize of a per-tensor or per-channel affine quantized tensor
+  // has no library Device kernel; it is a per-element node of the
+  // synthesized kernels that reads the packed bytes of its constant.
+  if (node.operation == "DequantizeLinear")
+    return synthesized && node.provider == "udonatenDequantize" &&
+           succeeded(deviceDequantize(graph, node)) &&
+           graph.tensors[node.output].type.getNumElements() <=
+               deviceSynthesizedSurfaceWords;
   if (node.operation == "Relu")
     return node.provider == "udonatenRelu" && supportsLargeActivation(32768);
   if (node.operation == "Sigmoid")

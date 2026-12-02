@@ -112,6 +112,10 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
   } else if (kind == DeviceFusionKind::LayerNorm) {
     os << '{' << integerAttribute(node, "axis", -1) << ';'
        << llvm::bit_cast<uint32_t>(layerNormEpsilon(node)) << '}';
+  } else if (kind == DeviceFusionKind::Dequantize) {
+    // The element type of the values is not in the leaf shapes below.
+    DeviceDequantize dequantize = *deviceDequantize(graph, node);
+    os << '{' << (dequantize.isUnsigned ? 'u' : 's') << dequantize.axis << '}';
   } else if (kind == DeviceFusionKind::Conv) {
     DeviceConvolutionGeometry geometry =
         *deviceConvolutionGeometry(graph, node);
@@ -127,6 +131,10 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
   for (unsigned index = 0; index != deviceFusionValueOperands(kind); ++index) {
     if (index)
       os << ',';
+    if (node.inputs[index] < 0) {
+      os << '-';
+      continue;
+    }
     DeviceFusionOperand operand = fusion.operand(nodeIndex, index);
     if (operand.kind == DeviceFusionOperand::Interior) {
       structureKey(fusion, leaves, operand.node, os);
@@ -1077,6 +1085,68 @@ private:
     return {loaded, 1};
   }
 
+  /// Byte `index` of the int8 or uint8 leaf `tensor`, whose buffer packs
+  /// four bytes to a little-endian word, as f32.
+  Value emitByteLoad(unsigned tensor, const Bounded &index, bool isUnsigned) {
+    unsigned argument = llvm::find(leaves, tensor) - leaves.begin();
+    Bounded element =
+        bound(index, graph.tensors[tensor].type.getNumElements() - 1);
+    Bounded word = divide(element, 4);
+    Value position =
+        word.constant
+            ? Value(arith::ConstantIndexOp::create(builder, location,
+                                                   *word.constant))
+            : Value(arith::IndexCastOp::create(
+                  builder, location, builder.getIndexType(), word.value));
+    Value loaded = memref::LoadOp::create(builder, location, buffers[argument],
+                                          ValueRange{position});
+    Value bits = arith::BitcastOp::create(builder, location,
+                                          builder.getI32Type(), loaded);
+    Value shifted = arith::ShRUIOp::create(
+        builder, location, bits, valueOf(multiply(remainder(element, 4), 8)));
+    Value byte =
+        arith::AndIOp::create(builder, location, shifted, i32Constant(255));
+    if (isUnsigned)
+      return arith::UIToFPOp::create(builder, location, builder.getF32Type(),
+                                     byte);
+    // (byte ^ 128) - 128 is the byte as a two's complement int8.
+    Value flipped =
+        arith::XOrIOp::create(builder, location, byte, i32Constant(128));
+    Value value =
+        arith::SubIOp::create(builder, location, flipped, i32Constant(128));
+    return arith::SIToFPOp::create(builder, location, builder.getF32Type(),
+                                   value);
+  }
+
+  /// DequantizeLinear: (x - zero_point) * scale, with the scale and zero
+  /// point of the element's index of the axis (or the only ones).
+  Emitted emitDequantize(unsigned nodeIndex, IndexMap &map) {
+    const NodeRecord &node = graph.nodes[nodeIndex];
+    DeviceDequantize dequantize = *deviceDequantize(graph, node);
+    ArrayRef<int64_t> input = shapeOf(graph, node.inputs[0]);
+    Bounded linear = linearOf(reshape(map, input));
+    Bounded channel =
+        dequantize.axis < 0
+            ? constant(0)
+            : remainder(divide(linear, dequantize.inner), dequantize.channels);
+    Value values = emitByteLoad(fusion.operand(nodeIndex, 0).tensor, linear,
+                                dequantize.isUnsigned);
+    IndexMap &scaleMap = newMap(shapeOf(graph, node.inputs[1]));
+    scaleMap.linear = channel;
+    Emitted scale = emitOperand(nodeIndex, 1, scaleMap);
+    Emitted result{values, 1 + scale.loads};
+    if (dequantize.hasZeroPoint) {
+      Value zeroPoint = emitByteLoad(fusion.operand(nodeIndex, 2).tensor,
+                                     channel, dequantize.isUnsigned);
+      // Both are integers below 2^8, so the difference is exact.
+      values = arith::SubFOp::create(builder, location, values, zeroPoint);
+      ++result.loads;
+    }
+    result.value =
+        arith::MulFOp::create(builder, location, values, scale.value);
+    return result;
+  }
+
   Emitted emitOperand(unsigned nodeIndex, unsigned index, IndexMap &map) {
     DeviceFusionOperand operand = fusion.operand(nodeIndex, index);
     switch (operand.kind) {
@@ -1262,6 +1332,9 @@ private:
     }
     case DeviceFusionKind::Alias:
       result = emitOperand(nodeIndex, 0, reshape(map, input));
+      break;
+    case DeviceFusionKind::Dequantize:
+      result = emitDequantize(nodeIndex, map);
       break;
     case DeviceFusionKind::Expand:
       result = emitOperand(nodeIndex, 0, broadcast(map, input));
@@ -1553,7 +1626,7 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
     auto found = layoutOf.find(tensor);
     if (found == layoutOf.end() ||
         found->second.kind != DeviceFusionLayout::Binding)
-      return type.getNumElements();
+      return deviceTensorWords(graph, tensor);
     int64_t axis = graph.tensors[tensor].dynamic->axis;
     return type.getNumElements() / type.getDimSize(axis) *
            found->second.capacity;

@@ -36,6 +36,7 @@ enum class DeviceFusionKind {
   Add,
   Mul,
   Div,
+  Dequantize,
   Relu,
   Sigmoid,
   Tanh,

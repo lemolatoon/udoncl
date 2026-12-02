@@ -15,6 +15,7 @@ cuDNN.
 | LayerNorm (ONNX LayerNormalization; InstanceNormalization and exported GroupNorm after the frontend's canonicalization) | ATen `native_layer_norm(input, normalized_shape, weight, bias, eps)` and its CUDA kernel | UdonATen | normalized shape from `axis`, weight and bias, epsilon; ONNX scale and bias broadcast to the input |
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
 | Nearest resize (ONNX Resize, mode nearest) | ATen `upsample_nearest{1,2,3}d` (`UpSampleNearest*.cu`) | UdonATen | ONNX Resize 19 attributes; integer up- or downsampling per axis only |
+| Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`) | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis`; constant int8/uint8 values, f32 scale, no blocks |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
 | ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
 
@@ -164,6 +165,30 @@ ONNX `Div` of f32 tensors (ATen `div.Tensor`, true division) keeps its
 `udononnxDiv` provider, which has no Host library function and no library
 Device kernel; on the Device it is a per-element node of the synthesized
 kernels with NumPy broadcasting, like Add and Mul.
+
+ONNX `DequantizeLinear` is ATen `dequantize` (the PyTorch ONNX exporter
+maps `aten::dequantize` to it): `AffineQuantizer.cpp` dispatches a
+per-tensor or per-channel affine quantized tensor to
+`dequantize_tensor_per_tensor_affine` or
+`dequantize_tensor_per_channel_affine`, whose CUDA kernels in
+`aten/src/ATen/native/quantized/cuda/AffineQuantizer.cu` compute
+`(q - zero_point) * scale` in float. UdonATen owns it as the provider
+`udonatenDequantize`, which has no Host library function and no library
+Device kernel: it is a per-element node of the synthesized kernels. The
+values (and the zero point) are constant int8 or uint8 tensors whose static
+tensors pack four bytes to a little-endian word; the node reads byte
+`e % 4` of word `e / 4`, extends it with its sign (int8) or zeros (uint8),
+subtracts the zero point (0 when it is absent) exactly and multiplies by
+the f32 scale of the element's index of `axis`, or by the only scale. A
+graph keeps the weights quantized in its static tensors, and the node
+writes (or fuses into a reader) the f32 values each run. Graph validation
+rejects every other DequantizeLinear: `block_size` (opset 21 blocked
+quantization), values of another type (int4, int16, int32, float8), values
+or zero points that are not constants, a scale that is not f32 (the float16
+and bfloat16 results of opset 19), and scale or zero point shapes outside
+the per-tensor or per-axis forms. `udoncl-materialize-onnx-constants` makes
+unsigned constants signless and marks the DequantizeLinear that reads them
+`udoncl.unsigned_values`, so the uint8 reading survives.
 
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation
