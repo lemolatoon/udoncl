@@ -4,9 +4,11 @@ usage: onnx_conv.py COMPILER OPTIMIZER FRONTEND RUNNER OUTPUT [CASE...]
 
 Every case is one Conv node with random inputs and weights. A Conv that
 the Device convolution kernel (udondnn_large_convolution_forward) computes
-must match ONNX Runtime's CPU provider. A Conv beyond the kernel's limits
-must not be planned on the Device: the graph becomes a Host fallback
-graph, whose UdonDNN call reports NOT_SUPPORTED for it.
+must match ONNX Runtime's CPU provider. Any other Conv must never produce
+numbers: one beyond the kernel's limits must not be planned on the Device
+(the graph becomes a Host fallback graph, whose UdonDNN call reports
+NOT_SUPPORTED for it), and an attribute or input neither the Host nor the
+Device path computes must be rejected at compile time.
 """
 
 from __future__ import annotations
@@ -126,6 +128,14 @@ def expect_host_fallback(name, model):
     print(f"{name}: not planned on the Device")
 
 
+def expect_rejected(name, model, diagnostic):
+    """`model` does not compile, and the compiler says why."""
+    _, result = compile_host(model, name)
+    assert result.returncode != 0, f"{name}: compiled a Conv no path computes"
+    assert diagnostic in result.stderr, (name, result.stderr)
+    print(f"{name}: rejected: {diagnostic}")
+
+
 def weights(rng, *shape):
     return rng.standard_normal(shape).astype(np.float32)
 
@@ -185,6 +195,39 @@ def long_reduction():
     expect_host_fallback(
         "long_reduction",
         conv_model("long_reduction", [1, 32, 6, 6], weights(rng, 2, 32, 3, 3), pads=[1, 1, 1, 1]),
+    )
+
+
+@case
+def bias():
+    """A bias input: neither path adds it."""
+    rng = np.random.default_rng(0xC5)
+    expect_rejected(
+        "bias",
+        conv_model("bias", [1, 4, 8, 8], weights(rng, 8, 4, 3, 3), weights(rng, 8), pads=[1, 1, 1, 1]),
+        "ONNX Conv with a bias input is not supported",
+    )
+
+
+@case
+def grouped():
+    """group 2: neither path splits the channels into groups."""
+    rng = np.random.default_rng(0xC6)
+    expect_rejected(
+        "grouped",
+        conv_model("grouped", [1, 4, 6, 6], weights(rng, 4, 2, 3, 3), group=2, pads=[1, 1, 1, 1]),
+        "ONNX Conv with group 2 is not supported",
+    )
+
+
+@case
+def same_padding():
+    """auto_pad SAME_UPPER: neither path derives the padding."""
+    rng = np.random.default_rng(0xC7)
+    expect_rejected(
+        "same_padding",
+        conv_model("same_padding", [1, 2, 5, 5], weights(rng, 3, 2, 3, 3), auto_pad="SAME_UPPER", kernel_shape=[3, 3]),
+        "ONNX Conv with auto_pad SAME_UPPER is not supported",
     )
 
 
