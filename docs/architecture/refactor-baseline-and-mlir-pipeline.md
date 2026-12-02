@@ -237,6 +237,7 @@ repo-private udoncl-onnx-frontend
   udoncl-type-onnx-contrib-results
   udoncl-specialize-onnx-inputs
   udoncl-upgrade-onnx-resize
+  udoncl-check-onnx-reshape-shape-operands
   udoncl-infer-onnx-shapes
   shape-inference
   udoncl-normalize-onnx-gather-indices

@@ -45,6 +45,9 @@ def canonicalize(
         command = [
             frontend, model, '--udoncl-type-onnx-contrib-results',
             specialization, '--udoncl-upgrade-onnx-resize',
+            # ONNX-MLIR's Reshape shape inference crashes on a shape
+            # operand of unknown length.
+            '--udoncl-check-onnx-reshape-shape-operands',
             '--udoncl-infer-onnx-shapes',
             '--verify-each=false', '--shape-inference',
             # The shape simplification misreads negative Gather indices.

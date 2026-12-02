@@ -225,6 +225,19 @@ def NormalizeONNXGatherIndicesPass : Pass<"udoncl-normalize-onnx-gather-indices"
     and before that simplification gives it non-negative indices only.
   }];
 }
+def CheckONNXReshapeShapeOperandsPass : Pass<"udoncl-check-onnx-reshape-shape-operands", "mlir::ModuleOp"> {
+  let summary = "Reject an ONNX Reshape whose shape operand never has a known length";
+  let description = [{
+    The output rank of Reshape is the length of its 1-D shape operand.
+    ONNX-MLIR's Reshape shape inference reads that length without checking
+    that it is known when the data is ranked, and crashes when it is not.
+    Before shape inference this pass rejects, with a diagnostic, a Reshape
+    whose shape operand is a graph input without a static length, or the
+    Shape of a graph input of unknown rank: no inference gives those a
+    length (specializing the input's shape does). A shape operand computed
+    by other operations is left to shape inference.
+  }];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

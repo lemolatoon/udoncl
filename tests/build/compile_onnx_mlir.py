@@ -80,6 +80,15 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertLess(command.index('--udoncl-upgrade-onnx-resize'),
                         command.index('--shape-inference'))
 
+    def test_reshape_shape_operands_are_checked_before_shape_inference(self):
+        # ONNX-MLIR's Reshape shape inference crashes on a shape operand of
+        # unknown length; specialization gives graph inputs their shapes.
+        command = self.run_pipeline('onnx.Return\n')
+        check = command.index('--udoncl-check-onnx-reshape-shape-operands')
+        self.assertTrue(str(command[check - 2]).startswith(
+            '--udoncl-specialize-onnx-inputs='))
+        self.assertLess(check, command.index('--shape-inference'))
+
     def test_gather_indices_are_normalized_before_shape_simplification(self):
         # simplify-shape-related-ops-onnx misreads negative Gather indices.
         command = self.run_pipeline('onnx.Return\n')
