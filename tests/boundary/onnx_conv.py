@@ -4,11 +4,12 @@ usage: onnx_conv.py COMPILER OPTIMIZER FRONTEND RUNNER OUTPUT [CASE...]
 
 Every case is one Conv node with random inputs and weights. A Conv that
 the Device convolution kernel (udondnn_large_convolution_forward) computes
-must match ONNX Runtime's CPU provider. Any other Conv must never produce
-numbers: one beyond the kernel's limits must not be planned on the Device
-(the graph becomes a Host fallback graph, whose UdonDNN call reports
-NOT_SUPPORTED for it), and an attribute or input neither the Host nor the
-Device path computes must be rejected at compile time.
+must match ONNX Runtime's CPU provider, also with a bias, which an ONNX
+Add after the convolution adds. Any other Conv must never produce numbers:
+one beyond the kernel's limits must not be planned on the Device (the
+graph becomes a Host fallback graph, whose UdonDNN call reports
+NOT_SUPPORTED for it), and an attribute neither the Host nor the Device
+path computes must be rejected at compile time.
 """
 
 from __future__ import annotations
@@ -200,12 +201,13 @@ def long_reduction():
 
 @case
 def bias():
-    """A bias input: neither path adds it."""
+    """A bias input: udoncl-decompose-onnx-conv-bias adds it after the
+    convolution, broadcast over the batch and the spatial axes."""
     rng = np.random.default_rng(0xC5)
-    expect_rejected(
+    expect_match(
         "bias",
-        conv_model("bias", [1, 4, 8, 8], weights(rng, 8, 4, 3, 3), weights(rng, 8), pads=[1, 1, 1, 1]),
-        "ONNX Conv with a bias input is not supported",
+        conv_model("bias", [2, 4, 8, 8], weights(rng, 8, 4, 3, 3), weights(rng, 8), pads=[1, 1, 1, 1]),
+        rng,
     )
 
 

@@ -252,6 +252,7 @@ repo-private udoncl-onnx-frontend
   udoncl-infer-onnx-shapes
   udoncl-decompose-onnx-split
   udoncl-decompose-onnx-depthwise-conv
+  udoncl-decompose-onnx-conv-bias
   udoncl-decompose-onnx-rotary-embedding
   udoncl-decompose-onnx-group-query-attention
   udoncl-infer-onnx-shapes

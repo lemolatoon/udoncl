@@ -107,6 +107,15 @@ reshaping of exported decoder graphs) stays an UdonONNXOperators node until
 then; the rewrite only removes a dispatch whose library kernel addresses at
 most 256 index tuples, which bounded the Context Capacity.
 
+`udoncl-decompose-onnx-conv-bias` is a graph rewrite between two existing
+owners, not an API. ONNX `Conv(X, W, B)` maps to `udondnnConvolutionForward`
+(cuDNN `cudnnConvolutionForward`, which has no bias argument); PyTorch's
+`at::_convolution` adds the bias after the cuDNN call with ATen
+`add_(bias.reshape({1, M, 1, ...}))`. The rewrite does the same: the Conv
+loses its bias input and an ONNX `Add` of the bias as an `[M, 1, ..., 1]`
+tensor follows it, which lowers to UdonATen `udonatenAdd`. Graph validation
+still rejects a Conv that reaches lowering with a bias.
+
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation
 with equal K, bits and block size, constant weights and no zero points,

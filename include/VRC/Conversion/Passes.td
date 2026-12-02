@@ -270,6 +270,19 @@ def SimplifyONNXShapesToFixedPointPass : Pass<"udoncl-simplify-onnx-shapes-to-fi
            "Rounds after which a module that still changes is an error">,
   ];
 }
+def DecomposeONNXConvBiasPass : Pass<"udoncl-decompose-onnx-conv-bias", "mlir::ModuleOp"> {
+  let summary = "Split the bias of an ONNX Conv into an Add after it";
+  let description = [{
+    Runs on ranked ONNX graphs after udoncl-infer-onnx-shapes. ONNX
+    Conv(X, W, B) adds B[m] to every element of output channel m. The UdonDNN
+    convolution contract (cudnnConvolutionForward) has no bias; PyTorch adds
+    it after the convolution with ATen add of the bias reshaped to
+    [M, 1, ..., 1]. The Conv loses its bias input, and an ONNX Add of the
+    bias as an [M, 1, ..., 1] tensor (a constant, or a Reshape of a run-time
+    bias) follows it, so the bias is an UdonATen Add.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }
