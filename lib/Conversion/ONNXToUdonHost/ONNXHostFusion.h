@@ -52,11 +52,16 @@ enum class DeviceFusionKind {
   /// A 2D convolution: the sum over input channels and filter taps of the
   /// input (operand 0) times the filter (operand 1). Only a group root.
   Conv,
+  /// A LayerNormalization of the rows of operand 0 over its trailing axes,
+  /// scaled by operand 1 and shifted by operand 2. Only a group root; its
+  /// cap applies to the row operand, which it folds per row element.
+  LayerNorm,
 };
 
 /// True for kinds that only a group root may have.
 inline bool isDeviceFusionReduction(DeviceFusionKind kind) {
-  return kind == DeviceFusionKind::Softmax || kind == DeviceFusionKind::Conv;
+  return kind == DeviceFusionKind::Softmax || kind == DeviceFusionKind::Conv ||
+         kind == DeviceFusionKind::LayerNorm;
 }
 
 /// How a fused kernel can evaluate `node`, or nothing when it cannot: the

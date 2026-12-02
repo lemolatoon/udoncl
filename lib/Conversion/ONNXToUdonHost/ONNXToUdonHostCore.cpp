@@ -30,7 +30,8 @@ StringRef providerFor(StringRef operation, StringRef domain,
   if (!domain.empty())
     return {};
   if (operation == "Add" || operation == "Mul" || operation == "Sub" ||
-      operation == "Relu" || operation == "Sigmoid" || operation == "Tanh")
+      operation == "Relu" || operation == "Sigmoid" || operation == "Tanh" ||
+      operation == "LayerNormalization")
     return "udonaten";
   if (operation == "Conv" || operation == "AveragePool" ||
       operation == "Softmax")
@@ -58,6 +59,7 @@ std::string concreteProvider(StringRef family, StringRef operation) {
         .Case("Relu", "udonatenRelu")
         .Case("Sigmoid", "udonatenSigmoid")
         .Case("Tanh", "udonatenTanh")
+        .Case("LayerNormalization", "udonatenLayerNorm")
         .Default({})
         .str();
   if (family == "udondnn")
@@ -233,8 +235,25 @@ LogicalResult lowerONNXToUdonHost(ModuleOp module) {
     std::string provider = concreteProvider(family, semanticOperation);
     std::string symbol = "__udon_onnx_" + semanticOperation.lower() + "_" +
                          std::to_string(thunkIndex++);
+    // An absent optional output (LayerNormalization's Mean and InvStdDev)
+    // is typed none and has no reader; the provider call omits it.
+    SmallVector<Value> results;
+    for (Value result : op->getResults()) {
+      if (!isa<NoneType>(result.getType())) {
+        results.push_back(result);
+        continue;
+      }
+      if (!result.use_empty()) {
+        op->emitError() << "ONNX operator " << operation
+                        << " has an absent output that is read";
+        return failure();
+      }
+    }
+    SmallVector<Type> resultTypes;
+    for (Value result : results)
+      resultTypes.push_back(result.getType());
     auto functionType =
-        builder.getFunctionType(op->getOperandTypes(), op->getResultTypes());
+        builder.getFunctionType(op->getOperandTypes(), resultTypes);
     OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPointToStart(module.getBody());
     auto declaration =
@@ -257,7 +276,9 @@ LogicalResult lowerONNXToUdonHost(ModuleOp module) {
                   attributes.getDictionary(op->getContext()));
     if (DictionaryAttr dimension = boundedResults.lookup(op))
       call->setAttr(onnxHostResultDimensionAttr, dimension);
-    op->replaceAllUsesWith(call.getResults());
+    for (auto [result, replacement] :
+         llvm::zip_equal(results, call.getResults()))
+      result.replaceAllUsesWith(replacement);
     erase.push_back(op);
   }
   for (Operation *op : llvm::reverse(erase))

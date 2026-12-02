@@ -310,6 +310,19 @@ std::optional<DeviceSoftmaxRows> deviceSoftmaxRows(const GraphRecord &graph,
 /// fused Softmax may read; chunks 0 is the one-pass kernel.
 DeviceRowReduction deviceSoftmaxSchedule(const GraphRecord &graph,
                                          const NodeRecord &node);
+/// A LayerNormalization (opset 17) a synthesized kernel computes: f32 rows
+/// over the trailing axes from `axis` (stash_type 1), scale and bias that
+/// broadcast to the input, the input within the synthesized surface, and a
+/// row that one counted loop folds or that two passes of at most
+/// deviceRowReductionMaxChunks chunks of such loops fold.
+bool isDeviceLayerNormNode(const GraphRecord &graph, const NodeRecord &node);
+/// The rows of a Device row reduction: a Softmax over its axis, or a
+/// LayerNormalization over its trailing axes (outer rows, inner 1).
+std::optional<DeviceSoftmaxRows>
+deviceRowReductionRows(const GraphRecord &graph, const NodeRecord &node);
+/// The schedule of a Device row reduction; chunks 0 is the one-pass kernel.
+DeviceRowReduction deviceRowReductionSchedule(const GraphRecord &graph,
+                                              const NodeRecord &node);
 int64_t operatorScratchBytes(const GraphRecord &graph);
 bool needsQ4Surface(const GraphRecord &graph, unsigned tensorIndex);
 /// Bytes of the Device buffer that holds `tensorIndex`.

@@ -13,12 +13,46 @@ namespace vrc {
 #include "VRC/Conversion/Passes.h.inc"
 
 namespace {
-/// Why neither the Host nor the Device path computes `node` as ONNX
-/// defines it, or nothing. Both run a Conv through the UdonDNN convolution
-/// contract, which takes no bias and no group count and needs explicit
-/// padding, so such a Conv is rejected instead of being computed without
-/// them.
-std::optional<std::string> unsupportedOperatorContract(const NodeRecord &node) {
+/// The ONNX LayerNormalization contract the Device implements: a bias, the
+/// float32 statistics of stash_type 1, and scale and bias that broadcast to
+/// the input (as the operator's function body multiplies and adds them).
+std::optional<std::string> unsupportedLayerNorm(const GraphRecord &graph,
+                                                const NodeRecord &node) {
+  if (node.inputs.size() < 3 || node.inputs[2] < 0)
+    return std::string(
+        "ONNX LayerNormalization without a bias input is not supported");
+  if (int64_t stash = integerAttribute(node, "stash_type", 1); stash != 1)
+    return ("ONNX LayerNormalization with stash_type " + llvm::Twine(stash) +
+            " is not supported")
+        .str();
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  int64_t axis = integerAttribute(node, "axis", -1);
+  if (axis < 0)
+    axis += input.getRank();
+  if (axis < 0 || axis >= input.getRank())
+    return std::string("ONNX LayerNormalization axis is outside its input");
+  for (unsigned operand : {1u, 2u}) {
+    RankedTensorType type = graph.tensors[node.inputs[operand]].type;
+    int64_t offset = input.getRank() - type.getRank();
+    bool broadcasts = offset >= 0;
+    for (int64_t index = 0; broadcasts && index < type.getRank(); ++index)
+      broadcasts = type.getDimSize(index) == 1 ||
+                   type.getDimSize(index) == input.getDimSize(index + offset);
+    if (!broadcasts)
+      return std::string("ONNX LayerNormalization scale and bias must "
+                         "broadcast to its input");
+  }
+  return std::nullopt;
+}
+
+/// Why no path computes `node` as ONNX defines it, or nothing. Both the
+/// Host and the Device run a Conv through the UdonDNN convolution contract,
+/// which takes no bias and no group count and needs explicit padding, so
+/// such a Conv is rejected instead of being computed without them.
+std::optional<std::string> unsupportedOperatorContract(const GraphRecord &graph,
+                                                       const NodeRecord &node) {
+  if (node.operation == "LayerNormalization")
+    return unsupportedLayerNorm(graph, node);
   if (node.operation != "Conv")
     return std::nullopt;
   if (node.inputs.size() > 2 && node.inputs[2] >= 0)
@@ -51,7 +85,7 @@ struct ValidateONNXHostGraphPass
     // Every node must be computable as ONNX defines it.
     for (const NodeRecord &node : graph->nodes)
       if (std::optional<std::string> reason =
-              unsupportedOperatorContract(node)) {
+              unsupportedOperatorContract(*graph, node)) {
         emitError(node.location.value_or(module.getLoc())) << *reason;
         signalPassFailure();
         return;

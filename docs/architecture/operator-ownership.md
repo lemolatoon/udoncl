@@ -12,6 +12,7 @@ cuDNN.
 | Embedding lookup | ATen `embedding(weight, indices, padding_idx, scale_grad_by_freq, sparse)`; implemented through `index_select` | UdonATen | weight and indices first, followed by the three ATen options |
 | Gather/indexing | ATen CUDA scatter/gather and indexing kernels | UdonATen | ATen gather/index-select semantics; do not disguise it as cuDNN |
 | RMSNorm | ATen `rms_norm(input, normalized_shape, weight=None, eps=None)` and the fused CUDA layer-norm kernel | UdonATen | normalized shape and optional weight/epsilon semantics; no cuDNN alpha/beta |
+| LayerNorm (ONNX LayerNormalization; InstanceNormalization and exported GroupNorm after the frontend's canonicalization) | ATen `native_layer_norm(input, normalized_shape, weight, bias, eps)` and its CUDA kernel | UdonATen | normalized shape from `axis`, weight and bias, epsilon; ONNX scale and bias broadcast to the input |
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
 | ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
@@ -124,6 +125,21 @@ correlation, no bias, group 1), not an API. One fragment per output word
 sums input times filter over the input channels and filter taps in the
 library kernel's ascending order and arithmetic, skipping the taps in the
 padding.
+
+ONNX `LayerNormalization` maps to the UdonATen layer norm `udonatenLayerNorm`,
+after ATen `native_layer_norm` (`aten/src/ATen/native/layer_norm.cpp` and
+`cuda/layer_norm_kernel.cu`), not to cuDNN. It has no Host library function
+and no library Device kernel: it runs as a synthesized kernel, a private
+schedule of that contract. ONNX-MLIR canonicalizes `InstanceNormalization`
+to a `LayerNormalization` over the spatial axes, so PyTorch's exported
+GroupNorm (Reshape, InstanceNormalization, Reshape, Mul, Add) reaches it as
+a LayerNormalization of the group rows. A row the one-pass kernel folds
+twice (mean, then squared deviations) is at most one counted loop long;
+longer rows (a group of a large image) run as a two-pass row reduction,
+whose statistics pass writes the sum and the squared deviations of each
+chunk and whose elementwise pass combines the chunks (Chan et al.). Only
+float32 statistics (`stash_type` 1) with a bias input are implemented;
+other variants and the optional Mean/InvStdDev outputs are rejected.
 
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation

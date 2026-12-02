@@ -49,6 +49,8 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   case DeviceFusionKind::Concat:
   case DeviceFusionKind::Conv:
     return 2;
+  case DeviceFusionKind::LayerNorm:
+    return 3;
   default:
     return 1;
   }
@@ -71,6 +73,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Transpose", DeviceFusionKind::Transpose},
       {"Softmax", DeviceFusionKind::Softmax},
       {"Conv", DeviceFusionKind::Conv},
+      {"LayerNormalization", DeviceFusionKind::LayerNorm},
   };
   std::optional<DeviceFusionKind> kind;
   if (isMetadataOnlyAlias(node))
@@ -103,6 +106,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     case DeviceFusionKind::Concat:
     case DeviceFusionKind::Transpose:
     case DeviceFusionKind::Conv:
+    case DeviceFusionKind::LayerNorm:
       // Their Device shape helpers have checked the shapes.
       break;
     default:
@@ -185,7 +189,7 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
       return 0;
     const NodeRecord &node = graph.nodes[nodeIndex];
     DeviceFusionKind kind = *deviceFusionKind(graph, node);
-    unsigned loads[2] = {0, 0};
+    unsigned loads[3] = {0, 0, 0};
     for (unsigned index = 0; index != deviceFusionValueOperands(kind);
          ++index) {
       DeviceFusionOperand value = operand(nodeIndex, index);
@@ -197,9 +201,13 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
           leaves.push_back(value.tensor);
       }
     }
-    // A fragment reads one side of a Concat.
-    return kind == DeviceFusionKind::Concat ? std::max(loads[0], loads[1])
-                                            : loads[0] + loads[1];
+    // A fragment reads one side of a Concat. A LayerNormalization folds its
+    // row operand; it reads its scale and bias once per fragment.
+    if (kind == DeviceFusionKind::Concat)
+      return std::max(loads[0], loads[1]);
+    if (kind == DeviceFusionKind::LayerNorm)
+      return loads[0];
+    return loads[0] + loads[1];
   };
   // A reduction root evaluates its operand per element of the reduced axis;
   // its cap applies to one evaluation.

@@ -1758,6 +1758,16 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-conv")
   set_tests_properties(onnx-conv-execution PROPERTIES TIMEOUT 600)
+  # LayerNormalization, InstanceNormalization and exported GroupNorm, with
+  # rows in one and in two passes, against ONNX Runtime.
+  add_test(NAME onnx-normalization-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_normalization.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-normalization")
+  set_tests_properties(onnx-normalization-execution PROPERTIES TIMEOUT 900)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

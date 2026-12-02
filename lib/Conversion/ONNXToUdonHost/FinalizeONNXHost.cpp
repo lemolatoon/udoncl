@@ -2034,10 +2034,11 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       return emitError(location)
              << "Device ONNX graph output lacks physical storage";
     // A node runs a fused kernel also outside every group when its library
-    // kernel cannot run it: a Softmax whose schedule has two passes
-    // (deviceSoftmaxSchedule), or a node beyond the limits of its library
+    // kernel cannot run it: a row reduction whose schedule has two passes
+    // (deviceRowReductionSchedule), or a node beyond the limits of its library
     // kernel (isSynthesizedDeviceNode).
-    if (fusion.isRoot(nodeIndex) || deviceSoftmaxSchedule(graph, node).chunks ||
+    if (fusion.isRoot(nodeIndex) ||
+        deviceRowReductionSchedule(graph, node).chunks ||
         isSynthesizedDeviceNode(graph, node)) {
       FailureOr<DeviceFusionDispatch> fused = fusedKernels.dispatch(nodeIndex);
       if (failed(fused))

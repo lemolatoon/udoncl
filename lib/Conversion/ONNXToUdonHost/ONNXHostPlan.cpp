@@ -1199,9 +1199,92 @@ DeviceRowReduction deviceSoftmaxSchedule(const GraphRecord &graph,
                                 12 * loads + 3, deviceRowStatisticsWords});
 }
 
-static bool hasTwoPassSoftmax(const GraphRecord &graph) {
+/// The rows of a LayerNormalization: the leading axes before `axis` index
+/// the rows, the trailing axes from it are one contiguous row. Nothing for
+/// a node outside the contract the Device implements (see the graph
+/// validation): f32, static shapes, a result of the input's type, and a
+/// scale and bias that broadcast to the input.
+static std::optional<DeviceSoftmaxRows>
+layerNormRowShape(const GraphRecord &graph, const NodeRecord &node) {
+  if (node.operation != "LayerNormalization" ||
+      node.provider != "udonatenLayerNorm" || node.inputs.size() != 3 ||
+      llvm::any_of(node.inputs, [](int64_t input) { return input < 0; }) ||
+      integerAttribute(node, "stash_type", 1) != 1)
+    return std::nullopt;
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  if (!input.getElementType().isF32() || !input.hasStaticShape() ||
+      input != output || input.getRank() < 1 || input.getNumElements() < 1 ||
+      input.getNumElements() > deviceSynthesizedSurfaceWords)
+    return std::nullopt;
+  for (unsigned operand : {1u, 2u}) {
+    RankedTensorType type = graph.tensors[node.inputs[operand]].type;
+    int64_t offset = input.getRank() - type.getRank();
+    if (!type.getElementType().isF32() || !type.hasStaticShape() || offset < 0)
+      return std::nullopt;
+    for (int64_t index = 0; index < type.getRank(); ++index)
+      if (type.getDimSize(index) != 1 &&
+          type.getDimSize(index) != input.getDimSize(index + offset))
+        return std::nullopt;
+  }
+  int64_t axis = integerAttribute(node, "axis", -1);
+  if (axis < 0)
+    axis += input.getRank();
+  if (axis < 0 || axis >= input.getRank())
+    return std::nullopt;
+  DeviceSoftmaxRows rows{1, 1, 1};
+  for (int64_t extent : input.getShape().take_front(axis))
+    rows.outer *= extent;
+  for (int64_t extent : input.getShape().drop_front(axis))
+    rows.extent *= extent;
+  return rows;
+}
+
+/// The schedule of a LayerNormalization of `rows`: the cost model of the
+/// Softmax rows (a row is folded twice, for the mean and for the squared
+/// deviations), but a row longer than one counted loop may fold always runs
+/// in two passes, with the fewest chunks of at most that length.
+static DeviceRowReduction layerNormSchedule(const DeviceSoftmaxRows &rows) {
+  int64_t loads = deviceFusionMaxReductionOperandLoads;
+  if (rows.extent <= deviceSynthesizedMaxReduction)
+    return chooseDeviceRowReduction(
+        DeviceRowReductionProblem{rows.rows(), rows.extent, loads,
+                                  12 * loads + 3, deviceRowStatisticsWords});
+  int64_t chunks = ceilDivide(rows.extent, deviceSynthesizedMaxReduction);
+  int64_t chunkLength = ceilDivide(rows.extent, chunks);
+  chunks = ceilDivide(rows.extent, chunkLength);
+  if (chunks > deviceRowReductionMaxChunks ||
+      2 * rows.rows() * chunks > deviceRowStatisticsWords)
+    return DeviceRowReduction{0, 0};
+  return DeviceRowReduction{chunks, chunkLength};
+}
+
+bool isDeviceLayerNormNode(const GraphRecord &graph, const NodeRecord &node) {
+  std::optional<DeviceSoftmaxRows> rows = layerNormRowShape(graph, node);
+  return rows && (rows->extent <= deviceSynthesizedMaxReduction ||
+                  layerNormSchedule(*rows).chunks > 0);
+}
+
+std::optional<DeviceSoftmaxRows>
+deviceRowReductionRows(const GraphRecord &graph, const NodeRecord &node) {
+  if (node.operation == "LayerNormalization")
+    return isDeviceLayerNormNode(graph, node) ? layerNormRowShape(graph, node)
+                                              : std::nullopt;
+  return deviceSoftmaxRows(graph, node);
+}
+
+DeviceRowReduction deviceRowReductionSchedule(const GraphRecord &graph,
+                                              const NodeRecord &node) {
+  if (node.operation == "LayerNormalization") {
+    std::optional<DeviceSoftmaxRows> rows = deviceRowReductionRows(graph, node);
+    return rows ? layerNormSchedule(*rows) : DeviceRowReduction{0, 0};
+  }
+  return deviceSoftmaxSchedule(graph, node);
+}
+
+static bool hasTwoPassRowReduction(const GraphRecord &graph) {
   return llvm::any_of(graph.nodes, [&](const NodeRecord &node) {
-    return deviceSoftmaxSchedule(graph, node).chunks > 0;
+    return deviceRowReductionSchedule(graph, node).chunks > 0;
   });
 }
 
@@ -1215,7 +1298,7 @@ int64_t operatorScratchBytes(const GraphRecord &graph) {
   int64_t bytes = hasDeviceQ4(graph) ? q4SurfaceBytes : 0;
   if (hasDeviceRmsNorm(graph))
     bytes = std::max(bytes, rmsScratchBytes);
-  if (hasTwoPassSoftmax(graph))
+  if (hasTwoPassRowReduction(graph))
     bytes = std::max(bytes, deviceRowStatisticsWords * 4);
   for (const NodeRecord &node : graph.nodes)
     if (node.operation == "Gemm" && node.inputs.size() >= 3 &&
@@ -1322,6 +1405,8 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (node.operation == "Conv")
     return synthesized ? isSynthesizedConvolutionNode(graph, node)
                        : isDeviceConvolutionNode(graph, node);
+  if (node.operation == "LayerNormalization")
+    return synthesized && isDeviceLayerNormNode(graph, node);
   if (node.operation == "Add")
     return node.provider == "udonatenAdd" && supportsLargePointwise();
   if (node.operation == "Mul")

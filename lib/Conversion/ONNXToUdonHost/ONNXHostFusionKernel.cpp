@@ -60,6 +60,14 @@ int64_t softmaxAxis(const GraphRecord &graph, const NodeRecord &node) {
   return axis < 0 ? axis + graph.tensors[node.output].type.getRank() : axis;
 }
 
+/// The epsilon of a LayerNormalization (ONNX default 1e-5).
+float layerNormEpsilon(const NodeRecord &node) {
+  if (node.attributes)
+    if (auto epsilon = node.attributes.getAs<FloatAttr>("epsilon"))
+      return static_cast<float>(epsilon.getValueAsDouble());
+  return 1e-5f;
+}
+
 /// Writes everything that determines the kernel of the group rooted at
 /// `nodeIndex`: operations, shapes, static parameters, immediates and which
 /// leaf argument every Load reads. Two groups with the same key have the
@@ -96,6 +104,9 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
     os << '{' << concatAxis(graph, node) << '}';
   } else if (kind == DeviceFusionKind::Softmax) {
     os << '{' << softmaxAxis(graph, node) << '}';
+  } else if (kind == DeviceFusionKind::LayerNorm) {
+    os << '{' << integerAttribute(node, "axis", -1) << ';'
+       << llvm::bit_cast<uint32_t>(layerNormEpsilon(node)) << '}';
   } else if (kind == DeviceFusionKind::Conv) {
     DeviceConvolutionGeometry geometry =
         *deviceConvolutionGeometry(graph, node);
@@ -159,10 +170,11 @@ struct Emitted {
   unsigned loads;
 };
 
-/// The partial statistics of a two-pass Softmax (deviceSoftmaxSchedule):
-/// for each row r and chunk c of `chunkLength` elements, word r * chunks + c
-/// holds the chunk maximum and word rows * chunks + r * chunks + c the sum
-/// of exp(sample - chunk maximum) over the chunk.
+/// The partial statistics of a two-pass row reduction
+/// (deviceRowReductionSchedule); for a Softmax: for each row r and chunk c of
+/// `chunkLength` elements, word r * chunks + c holds the chunk maximum and word
+/// rows * chunks + r * chunks + c the sum of exp(sample - chunk maximum) over
+/// the chunk.
 struct DeviceRowStatistics {
   int64_t rows;
   int64_t chunks;
@@ -268,7 +280,83 @@ public:
                         : emitSoftmax(rootNode, map);
     if (kind == DeviceFusionKind::Conv)
       return emitConvolution(rootNode, map);
+    if (kind == DeviceFusionKind::LayerNorm)
+      return statistics
+                 ? emitLayerNormFromStatistics(rootNode, map, *statistics)
+                 : emitLayerNorm(rootNode, map);
     return emitNode(rootNode, map);
+  }
+
+  /// Fragment `linear` of the statistics pass of the row reduction root
+  /// `rootNode` (see DeviceRowStatistics).
+  Emitted emitRowStatistics(unsigned rootNode, Value linear,
+                            const DeviceRowStatistics &statistics) {
+    if (*deviceFusionKind(graph, graph.nodes[rootNode]) ==
+        DeviceFusionKind::LayerNorm)
+      return emitLayerNormStatistics(rootNode, linear, statistics);
+    return emitSoftmaxStatistics(rootNode, linear, statistics);
+  }
+
+  /// Fragment `linear` of the statistics pass of the LayerNormalization root
+  /// `rootNode`: for each row r and chunk c of `chunkLength` elements, word
+  /// r * chunks + c holds the ascending sum of the chunk, and word
+  /// rows * chunks + r * chunks + c the ascending sum of the squared
+  /// deviations from the chunk mean (sum / elements of the chunk).
+  Emitted emitLayerNormStatistics(unsigned rootNode, Value linear,
+                                  const DeviceRowStatistics &statistics) {
+    int64_t extent = layerNormExtent(rootNode);
+    int64_t partials = statistics.partials();
+    Bounded fragment{linear, 2 * partials - 1, std::nullopt};
+    Value isDeviation =
+        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::uge,
+                              linear, i32Constant(partials));
+    Bounded partial = remainder(fragment, partials);
+    Bounded chunk = remainder(partial, statistics.chunks);
+    Bounded row = divide(partial, statistics.chunks);
+    // The loops count the elements of the chunk, at most chunkLength, so
+    // that their bound holds for rows longer than one loop may count.
+    Bounded start = multiply(chunk, statistics.chunkLength);
+    Value end = arith::MinUIOp::create(
+        builder, location,
+        arith::AddIOp::create(builder, location, valueOf(start),
+                              i32Constant(statistics.chunkLength)),
+        i32Constant(extent));
+    Value elements = arith::MinUIOp::create(
+        builder, location,
+        arith::SubIOp::create(builder, location, end, valueOf(start)),
+        i32Constant(statistics.chunkLength));
+    auto chunkSample = [&](Value counter) {
+      Bounded position =
+          bound(add(start,
+                    Bounded{counter, statistics.chunkLength - 1, std::nullopt}),
+                extent - 1);
+      return rowSample(rootNode, row, position, extent);
+    };
+    Value zero = i32Constant(0);
+    unsigned loads = 0;
+    Value sum = countedLoop(zero, elements, f32Constant(0.0f),
+                            [&](Value counter, Value total) -> Value {
+                              Emitted sample = chunkSample(counter);
+                              loads = sample.loads;
+                              return arith::AddFOp::create(builder, location,
+                                                           total, sample.value);
+                            });
+    Value count = arith::UIToFPOp::create(builder, location,
+                                          builder.getF32Type(), elements);
+    Value mean = arith::DivFOp::create(builder, location, sum, count);
+    // A fragment of the sum plane runs no element of the deviations.
+    Value deviationElements =
+        arith::SelectOp::create(builder, location, isDeviation, elements, zero);
+    Value deviations = countedLoop(zero, deviationElements, f32Constant(0.0f),
+                                   [&](Value counter, Value total) -> Value {
+                                     Emitted sample = chunkSample(counter);
+                                     return arith::AddFOp::create(
+                                         builder, location, total,
+                                         squaredDeviation(sample.value, mean));
+                                   });
+    Value value = arith::SelectOp::create(builder, location, isDeviation,
+                                          deviations, sum);
+    return {value, static_cast<unsigned>(2 * statistics.chunkLength * loads)};
   }
 
   /// Fragment `linear` of the statistics pass of the Softmax root `rootNode`
@@ -542,6 +630,153 @@ private:
               arith::SelectOp::create(builder, location, valid, next, total));
         });
     return {sum, static_cast<unsigned>(reduction * loads)};
+  }
+
+  /// Elements of one row of the LayerNormalization root `rootNode`: the
+  /// product of the extents of its input from its axis on.
+  int64_t layerNormExtent(unsigned rootNode) {
+    const NodeRecord &node = graph.nodes[rootNode];
+    ArrayRef<int64_t> shape = shapeOf(graph, node.inputs[0]);
+    int64_t axis = integerAttribute(node, "axis", -1);
+    if (axis < 0)
+      axis += shape.size();
+    return elementCount(shape.drop_front(axis));
+  }
+
+  /// Element `position` of row `row` of the row operand of `rootNode`.
+  Emitted rowSample(unsigned rootNode, const Bounded &row,
+                    const Bounded &position, int64_t extent) {
+    IndexMap &element = newMap(shapeOf(graph, graph.nodes[rootNode].inputs[0]));
+    element.linear = add(multiply(row, extent), position);
+    return emitOperand(rootNode, 0, element);
+  }
+  Emitted rowSample(unsigned rootNode, const Bounded &row, Value counter,
+                    int64_t extent) {
+    return rowSample(rootNode, row, Bounded{counter, extent - 1, std::nullopt},
+                     extent);
+  }
+
+  Value squaredDeviation(Value sample, Value mean) {
+    Value deviation = arith::SubFOp::create(builder, location, sample, mean);
+    return arith::MulFOp::create(builder, location, deviation, deviation);
+  }
+
+  /// (x - mean) / sqrt(variance + epsilon) * scale + bias for output element
+  /// `map` of the LayerNormalization root `rootNode`, with the scale and
+  /// bias broadcast to the input as the operator's function body does.
+  Emitted normalize(unsigned rootNode, IndexMap &map, Value mean,
+                    Value variance, unsigned loads) {
+    const NodeRecord &node = graph.nodes[rootNode];
+    Emitted own = emitOperand(rootNode, 0, map);
+    Emitted scale = emitOperand(rootNode, 1,
+                                broadcast(map, shapeOf(graph, node.inputs[1])));
+    Emitted bias = emitOperand(rootNode, 2,
+                               broadcast(map, shapeOf(graph, node.inputs[2])));
+    Value spread = math::SqrtOp::create(
+        builder, location,
+        arith::AddFOp::create(builder, location, variance,
+                              f32Constant(layerNormEpsilon(node))));
+    Value centered = arith::SubFOp::create(builder, location, own.value, mean);
+    Value normalized =
+        arith::DivFOp::create(builder, location, centered, spread);
+    Value scaled =
+        arith::MulFOp::create(builder, location, normalized, scale.value);
+    Value value = arith::AddFOp::create(builder, location, scaled, bias.value);
+    return {value, loads + own.loads + scale.loads + bias.loads};
+  }
+
+  /// The row of output element `map` of the LayerNormalization root.
+  Bounded layerNormRow(IndexMap &map, int64_t extent) {
+    return divide(linearOf(map), extent);
+  }
+
+  /// One-pass LayerNormalization: the mean is the ascending sum of the row
+  /// over its length, the variance the ascending sum of the squared
+  /// deviations from it over its length.
+  Emitted emitLayerNorm(unsigned rootNode, IndexMap &map) {
+    int64_t extent = layerNormExtent(rootNode);
+    // Every fragment derives its row before the loops.
+    Bounded row = layerNormRow(map, extent);
+    Value zero = i32Constant(0);
+    Value limit = i32Constant(extent);
+    Value length = f32Constant(static_cast<float>(extent));
+    unsigned loads = 0;
+    Value sum = countedLoop(
+        zero, limit, f32Constant(0.0f),
+        [&](Value counter, Value total) -> Value {
+          Emitted sample = rowSample(rootNode, row, counter, extent);
+          loads = sample.loads;
+          return arith::AddFOp::create(builder, location, total, sample.value);
+        });
+    Value mean = arith::DivFOp::create(builder, location, sum, length);
+    Value deviations = countedLoop(
+        zero, limit, f32Constant(0.0f),
+        [&](Value counter, Value total) -> Value {
+          Emitted sample = rowSample(rootNode, row, counter, extent);
+          return arith::AddFOp::create(builder, location, total,
+                                       squaredDeviation(sample.value, mean));
+        });
+    Value variance =
+        arith::DivFOp::create(builder, location, deviations, length);
+    return normalize(rootNode, map, mean, variance,
+                     static_cast<unsigned>(2 * extent * loads));
+  }
+
+  /// The elementwise pass of a two-pass LayerNormalization: the row mean is
+  /// the ascending sum of the chunk sums over the row length, and the sum of
+  /// the squared deviations from it combines the chunks in ascending order as
+  /// M2 + count * (chunk mean - mean)^2 per chunk (Chan et al.).
+  Emitted emitLayerNormFromStatistics(unsigned rootNode, IndexMap &map,
+                                      const DeviceRowStatistics &statistics) {
+    int64_t extent = layerNormExtent(rootNode);
+    Bounded row = layerNormRow(map, extent);
+    int64_t partials = statistics.partials();
+    Bounded base = multiply(row, statistics.chunks);
+    auto loadPartial = [&](Value chunk, int64_t plane) -> Value {
+      Bounded index =
+          add(add(base, Bounded{chunk, statistics.chunks - 1, std::nullopt}),
+              constant(plane * partials));
+      Value address = arith::IndexCastOp::create(
+          builder, location, builder.getIndexType(), valueOf(index));
+      return memref::LoadOp::create(builder, location, statistics.buffer,
+                                    ValueRange{address});
+    };
+    Value zero = i32Constant(0);
+    Value chunks = i32Constant(statistics.chunks);
+    Value length = f32Constant(static_cast<float>(extent));
+    Value chunkLength = i32Constant(statistics.chunkLength);
+    Value rowEnd = i32Constant(extent);
+    Value sum =
+        countedLoop(zero, chunks, f32Constant(0.0f),
+                    [&](Value chunk, Value total) -> Value {
+                      return arith::AddFOp::create(builder, location, total,
+                                                   loadPartial(chunk, 0));
+                    });
+    Value mean = arith::DivFOp::create(builder, location, sum, length);
+    Value deviations = countedLoop(
+        zero, chunks, f32Constant(0.0f),
+        [&](Value chunk, Value total) -> Value {
+          Value start =
+              arith::MulIOp::create(builder, location, chunk, chunkLength);
+          Value end = arith::MinUIOp::create(
+              builder, location,
+              arith::AddIOp::create(builder, location, start, chunkLength),
+              rowEnd);
+          Value count = arith::UIToFPOp::create(
+              builder, location, builder.getF32Type(),
+              arith::SubIOp::create(builder, location, end, start));
+          Value chunkMean = arith::DivFOp::create(builder, location,
+                                                  loadPartial(chunk, 0), count);
+          Value spread = arith::MulFOp::create(
+              builder, location, count, squaredDeviation(chunkMean, mean));
+          Value combined = arith::AddFOp::create(builder, location,
+                                                 loadPartial(chunk, 1), spread);
+          return arith::AddFOp::create(builder, location, total, combined);
+        });
+    Value variance =
+        arith::DivFOp::create(builder, location, deviations, length);
+    return normalize(rootNode, map, mean, variance,
+                     static_cast<unsigned>(3 * statistics.chunks));
   }
 
   Value i32Constant(int64_t value) {
@@ -1015,6 +1250,7 @@ private:
       break;
     case DeviceFusionKind::Softmax:
     case DeviceFusionKind::Conv:
+    case DeviceFusionKind::LayerNorm:
       llvm_unreachable("a reduction is only a group root");
     }
     values[key] = result.value;
@@ -1052,7 +1288,7 @@ DeviceFusionKernels::dispatch(unsigned rootNode) {
   // limits of its library kernel.
   DeviceRowReduction schedule{0, 0};
   if (!fusion.isInterior(rootNode))
-    schedule = deviceSoftmaxSchedule(graph, graph.nodes[rootNode]);
+    schedule = deviceRowReductionSchedule(graph, graph.nodes[rootNode]);
   std::optional<DeviceFusionKind> kind =
       deviceFusionKind(graph, graph.nodes[rootNode]);
   if (fusion.isInterior(rootNode) || !kind ||
@@ -1074,7 +1310,7 @@ DeviceFusionKernels::dispatch(unsigned rootNode) {
     return failure();
   elementwise->statisticsCallee = statistics->callee;
   elementwise->statisticsWords = statisticsSurfaceWords(
-      2 * deviceSoftmaxRows(graph, graph.nodes[rootNode])->rows() *
+      2 * deviceRowReductionRows(graph, graph.nodes[rootNode])->rows() *
       schedule.chunks);
   return elementwise;
 }
@@ -1160,7 +1396,7 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   int64_t rows = 0;
   if (role != FusedKernelRole::Whole) {
     std::optional<DeviceSoftmaxRows> shape =
-        deviceSoftmaxRows(graph, graph.nodes[rootNode]);
+        deviceRowReductionRows(graph, graph.nodes[rootNode]);
     if (!shape || !schedule || schedule->chunks < 1 || view)
       return emitError(location)
              << "ONNX Device row reduction of node " << rootNode
@@ -1517,7 +1753,7 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
                                    buffers[result.leaves.size()]};
     value =
         role == FusedKernelRole::RowStatistics
-            ? emitter.emitSoftmaxStatistics(rootNode, linear, statistics)
+            ? emitter.emitRowStatistics(rootNode, linear, statistics)
             : emitter.emitRoot(rootNode, linear, &statistics, rootCoordinates);
   }
   scf::YieldOp::create(builder, location, value.value);
