@@ -23,7 +23,12 @@ The fetch script prints the path of the fp32 VAE weights of
 `stable-diffusion-v1-5/stable-diffusion-v1-5` (pinned revision and SHA-256).
 At configure time `generate_vae_onnx.py` writes the decoder graph from them
 (opset 17, the operators PyTorch's export uses, without torch) and the fixed
-latent the Host writes (`sd_latent.h`). The artifact is
+latent the Host writes (`sd_latent.h`). By default every convolution and
+linear weight is stored as int8 with one float32 scale per output channel
+and read through an ONNX `DequantizeLinear`, as a weight-only QDQ export
+does: the artifact keeps the 49.5 million weights as bytes, and each run
+dequantizes them on the Device into the float32 weights the convolutions
+read. The artifact is
 `build-sd/udoncl/sd-vae/artifact`; import it with **Tools > udoncl > Import
 Artifacts...**, which installs the program under
 `Assets/udoncl-generated/sd_vae`.
@@ -32,6 +37,7 @@ Artifacts...**, which installs the program under
 | --- | --- | --- |
 | `UDONCL_SD_VAE_WEIGHTS` | (required) | The VAE safetensors file |
 | `UDONCL_SD_LATENT_SIDE` | 64 | Latent extent; the image side is eight times larger |
+| `UDONCL_SD_VAE_WEIGHT_TYPE` | `int8` | Stored type of the convolution and linear weights: `int8` (symmetric per output channel) or `float32` |
 
 ## Use
 
@@ -52,5 +58,5 @@ it with a material of `display.shader` whose `_Sample` is
 `GetSampleTexture()` is `SampleTextureWidth` texels wide with four words per
 texel, so word `w` is component `w % 4` of texel `w / 4`; the shader reads
 the width from the texture. At 512 x 512 the largest activation (256
-channels after the last upsampling) is 67108864 words and the weights are
-49.5 million words.
+channels after the last upsampling) is 67108864 words; the weights are 49.5
+million bytes as int8 and 49.5 million words as float32.

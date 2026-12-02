@@ -1,7 +1,8 @@
 """Write the Stable Diffusion 1.5 VAE decoder as an ONNX model.
 
 usage: generate_vae_onnx.py WEIGHTS.safetensors -o MODEL.onnx
-           [--latent-side 64] [--latent-header LATENT.h] [--latent-raw LATENT.bin]
+           [--latent-side 64] [--weight-type int8|float32]
+           [--latent-header LATENT.h] [--latent-raw LATENT.bin]
 
 The graph is the decode path of diffusers' AutoencoderKL for the SD 1.5
 configuration: post_quant_conv, then the Decoder (conv_in; a mid block of a
@@ -13,6 +14,13 @@ writes them as initializers, without torch or the onnx package
 (runtime/onnx/onnx_builder.py). Its input `latent` is the latent already
 divided by the scaling factor 0.18215, as diffusers passes it to
 vae.decode; its output `sample` is the image in [-1, 1] (NCHW).
+
+--weight-type int8 (the default) stores the weight of every convolution
+and linear layer as int8 with one float32 scale per output channel
+(symmetric, round half to even, scale = max |w| / 127) and reads it through
+a DequantizeLinear (axis 0 of a convolution weight, axis 1 of a transposed
+linear weight, zero point 0), as a weight-only QDQ export does; biases and
+normalization weights stay float32. float32 keeps every weight.
 
 Every operator follows PyTorch's ONNX export of these modules (opset 17):
 Conv with bias, GroupNorm as Reshape -> InstanceNormalization -> Reshape ->
@@ -76,10 +84,43 @@ def read_safetensors(path: Path):
     return tensors
 
 
-def raw_tensor(name, shape, raw):
-    if len(raw) != 4 * math.prod(shape):
+FLOAT, INT8 = 1, 3
+
+
+def raw_tensor(name, shape, raw, data_type=FLOAT):
+    element_bytes = 1 if data_type == INT8 else 4
+    if len(raw) != element_bytes * math.prod(shape):
         raise RuntimeError(f"{name}: {len(raw)} bytes for shape {shape}")
-    return packed_ints_field(1, shape) + varint_field(2, 1) + bytes_field(8, name) + bytes_field(9, raw)
+    return packed_ints_field(1, shape) + varint_field(2, data_type) + bytes_field(8, name) + bytes_field(9, raw)
+
+
+def quantized_channels(raw, channels, axis_is_first):
+    """Symmetric int8 values and float32 scales of a float32 tensor with one
+    scale per channel: the channels are the leading axis (axis_is_first) or
+    the trailing one."""
+    values = array.array("f")
+    values.frombytes(raw)
+    count = len(values) // channels
+    if axis_is_first:
+        groups = [values[index * count : (index + 1) * count] for index in range(channels)]
+    else:
+        groups = [values[index::channels] for index in range(channels)]
+    scales = array.array("f", [max(map(abs, group)) / 127.0 for group in groups])
+    quantized = [None] * channels
+    for index, group in enumerate(groups):
+        scale = scales[index]
+        inverse = 1.0 / scale if scale else 0.0
+        # round() is round half to even, as ONNX QuantizeLinear rounds.
+        quantized[index] = array.array("b", [round(value * inverse) for value in group])
+    if axis_is_first:
+        result = array.array("b")
+        for group in quantized:
+            result.extend(group)
+    else:
+        result = array.array("b", bytes(len(values)))
+        for index, group in enumerate(quantized):
+            result[index::channels] = group
+    return result.tobytes(), scales.tobytes()
 
 
 def transposed(shape, raw):
@@ -94,8 +135,9 @@ def transposed(shape, raw):
 
 
 class Decoder:
-    def __init__(self, tensors):
+    def __init__(self, tensors, weight_type="int8"):
         self.tensors = tensors
+        self.quantize = weight_type == "int8"
         self.nodes, self.initializers, self.count = [], [], 0
         self.constants = {}
 
@@ -114,6 +156,21 @@ class Decoder:
         name = f"{key}.as_{'x'.join(map(str, shape))}"
         self.initializers.append(raw_tensor(name, shape, raw))
         return name
+
+    def dequantized(self, name, shape, raw, axis):
+        """The weight `name` of `shape` (float32 bytes `raw`), as an int8
+        initializer with per-channel scales along `axis` read through a
+        DequantizeLinear, or as itself."""
+        if not self.quantize:
+            self.initializers.append(raw_tensor(name, shape, raw))
+            return name
+        channels = shape[axis]
+        values, scales = quantized_channels(raw, channels, axis == 0)
+        self.initializers.append(raw_tensor(name + ".quantized", shape, values, INT8))
+        self.initializers.append(raw_tensor(name + ".scale", [channels], scales))
+        return self.op(
+            "DequantizeLinear", [name + ".quantized", name + ".scale"], [attribute_int("axis", axis)]
+        )
 
     def float_constant(self, shape, values):
         key = ("f", tuple(shape), tuple(values))
@@ -140,7 +197,8 @@ class Decoder:
         pad = kernel // 2
         return self.op(
             "Conv",
-            [x, self.weight(prefix + ".weight"), self.weight(prefix + ".bias")],
+            [x, self.dequantized(prefix + ".weight", *self.tensors[prefix + ".weight"], 0),
+             self.weight(prefix + ".bias")],
             [
                 attribute_ints("dilations", [1, 1]),
                 attribute_int("group", 1),
@@ -175,9 +233,10 @@ class Decoder:
 
     def linear(self, x, prefix):
         shape, raw = self.tensors[prefix + ".weight"]
-        name = prefix + ".weight.transposed"
-        self.initializers.append(raw_tensor(name, (shape[1], shape[0]), transposed(shape, raw)))
-        return self.op("Add", [self.op("MatMul", [x, name]), self.weight(prefix + ".bias")])
+        weight = self.dequantized(
+            prefix + ".weight.transposed", [shape[1], shape[0]], transposed(shape, raw), 1
+        )
+        return self.op("Add", [self.op("MatMul", [x, weight]), self.weight(prefix + ".bias")])
 
     def attention(self, x, prefix, channels, height, width):
         h = self.group_norm(x, prefix + ".group_norm", channels, height, width)
@@ -276,13 +335,14 @@ def main():
     parser.add_argument("weights", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--latent-side", type=int, default=64)
+    parser.add_argument("--weight-type", choices=("int8", "float32"), default="int8")
     parser.add_argument("--latent-header", type=Path)
     parser.add_argument("--latent-raw", type=Path)
     args = parser.parse_args()
     if args.latent_side < 1:
         parser.error("--latent-side must be positive")
     side = args.latent_side
-    decoder = Decoder(read_safetensors(args.weights))
+    decoder = Decoder(read_safetensors(args.weights), args.weight_type)
     image = decoder.build(side)
     graph = graph_proto(
         "sd15_vae_decoder",

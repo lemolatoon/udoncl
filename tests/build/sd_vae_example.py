@@ -81,6 +81,33 @@ class CheckpointTests(unittest.TestCase):
             self.assertIn("post_quant_conv.weight", result.stderr)
 
 
+class QuantizationTests(unittest.TestCase):
+    def test_channels_of_the_leading_axis(self):
+        raw = array.array("f", [0.5, -1.0, 0.25, 2.0, 0.0, -0.5]).tobytes()
+        values, scales = generator.quantized_channels(raw, 2, True)
+        self.assertEqual(array.array("f", scales).tolist(), [array.array("f", [1 / 127])[0],
+                                                             array.array("f", [2 / 127])[0]])
+        self.assertEqual(array.array("b", values).tolist(), [64, -127, 32, 127, 0, -32])
+
+    def test_channels_of_the_trailing_axis(self):
+        # [[0.5, 2.0], [-1.0, 0.0], [0.25, -0.5]]: one scale per column.
+        raw = array.array("f", [0.5, 2.0, -1.0, 0.0, 0.25, -0.5]).tobytes()
+        values, scales = generator.quantized_channels(raw, 2, False)
+        self.assertEqual(array.array("b", values).tolist(), [64, 127, -127, 0, 32, -32])
+
+    def test_zero_channel_has_zero_values(self):
+        raw = array.array("f", [0.0, 0.0, 1.0, -1.0]).tobytes()
+        values, scales = generator.quantized_channels(raw, 2, True)
+        self.assertEqual(array.array("b", values).tolist(), [0, 0, 127, -127])
+        self.assertEqual(array.array("f", scales)[0], 0.0)
+
+    def test_round_half_to_even(self):
+        # The largest magnitude 127 makes the scale 1: 2.5 rounds to 2, 3.5 to 4.
+        raw = array.array("f", [127.0, 2.5, 3.5, -2.5]).tobytes()
+        values, _ = generator.quantized_channels(raw, 1, True)
+        self.assertEqual(array.array("b", values).tolist(), [127, 2, 4, -2])
+
+
 class OutputTests(unittest.TestCase):
     def test_header_and_raw_latent_agree(self):
         latent = generator.fixed_latent(4 * 3 * 3)

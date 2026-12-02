@@ -4,7 +4,8 @@ project(udoncl_sd LANGUAGES NONE)
 # The Stable Diffusion 1.5 VAE decoder in a VRChat world: one Host C file
 # (sd_vae.c) runs the decoder on a fixed latent. The decoder graph is
 # written at configure time from the pinned fp32 VAE weights that
-# scripts/fetch_sd15_vae.py downloads and verifies (generate_vae_onnx.py).
+# scripts/fetch_sd15_vae.py downloads and verifies (generate_vae_onnx.py),
+# by default with int8 per-channel weights read through DequantizeLinear.
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
 find_package(UdonCL 0.1 CONFIG REQUIRED)
 find_package(UdonBLAS 0.1 CONFIG REQUIRED)
@@ -17,6 +18,12 @@ set(UDONCL_SD_VAE_WEIGHTS "" CACHE FILEPATH
   "The SD 1.5 VAE safetensors file (scripts/fetch_sd15_vae.py)")
 set(UDONCL_SD_LATENT_SIDE 64 CACHE STRING
   "Latent extent; the image is eight times larger (64: 512 x 512)")
+set(UDONCL_SD_VAE_WEIGHT_TYPE int8 CACHE STRING
+  "Stored type of the convolution and linear weights: int8 or float32")
+set_property(CACHE UDONCL_SD_VAE_WEIGHT_TYPE PROPERTY STRINGS int8 float32)
+if(NOT UDONCL_SD_VAE_WEIGHT_TYPE MATCHES "^(int8|float32)$")
+  message(FATAL_ERROR "UDONCL_SD_VAE_WEIGHT_TYPE must be int8 or float32")
+endif()
 if(NOT UDONCL_SD_VAE_WEIGHTS OR NOT EXISTS "${UDONCL_SD_VAE_WEIGHTS}")
   message(FATAL_ERROR "Set UDONCL_SD_VAE_WEIGHTS to an existing path")
 endif()
@@ -32,6 +39,7 @@ execute_process(
           "${CMAKE_CURRENT_SOURCE_DIR}/generate_vae_onnx.py"
           "${UDONCL_SD_VAE_WEIGHTS}" -o "${model}"
           --latent-side ${UDONCL_SD_LATENT_SIDE}
+          --weight-type ${UDONCL_SD_VAE_WEIGHT_TYPE}
           --latent-header "${latent}"
           --latent-raw "${CMAKE_CURRENT_BINARY_DIR}/sd_latent.bin"
   RESULT_VARIABLE result
