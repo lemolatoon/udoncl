@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
   vrc::registerNormalizeONNXGatherIndicesPass();
   vrc::registerCheckONNXReshapeShapeOperandsPass();
   vrc::registerRaiseArithConstantsToONNXPass();
+  vrc::registerSimplifyONNXShapesToFixedPointPass();
   vrc::registerBoundONNXShapeOperandsPass();
   vrc::registerDecomposeONNXSplitPass();
   vrc::registerDecomposeONNXDepthwiseConvPass();

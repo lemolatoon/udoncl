@@ -244,6 +244,7 @@ repo-private udoncl-onnx-frontend
   udoncl-normalize-onnx-gather-indices
   simplify-shape-related-ops-onnx
   constprop-onnx
+  udoncl-simplify-onnx-shapes-to-fixed-point
   standard-func-return
   canonicalize
 

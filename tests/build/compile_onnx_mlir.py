@@ -89,6 +89,13 @@ class CompileONNXMLIRTests(unittest.TestCase):
             '--udoncl-specialize-onnx-inputs='))
         self.assertLess(check, command.index('--shape-inference'))
 
+    def test_shape_simplification_runs_to_a_fixed_point(self):
+        # simplify-shape-related-ops-onnx stops after three rounds.
+        command = self.run_pipeline('onnx.Return\n')
+        fixed = command.index('--udoncl-simplify-onnx-shapes-to-fixed-point')
+        self.assertEqual(command[fixed - 1], '--constprop-onnx')
+        self.assertLess(fixed, command.index('--standard-func-return'))
+
     def test_folded_constants_are_raised_before_shape_inference(self):
         # ONNX-MLIR folds and infers from onnx.Constant only.
         command = self.run_pipeline('onnx.Return\n')

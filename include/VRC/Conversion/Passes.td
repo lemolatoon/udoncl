@@ -250,6 +250,26 @@ def RaiseArithConstantsToONNXPass : Pass<"udoncl-raise-arith-constants-to-onnx",
     before ONNX-MLIR's shape inference and constant propagation.
   }];
 }
+def SimplifyONNXShapesToFixedPointPass : Pass<"udoncl-simplify-onnx-shapes-to-fixed-point", "mlir::ModuleOp"> {
+  let summary = "Repeat ONNX shape inference and shape simplification until nothing changes";
+  let description = [{
+    ONNX-MLIR's simplify-shape-related-ops-onnx alternates its shape
+    simplification, constant propagation and shape inference three times,
+    which types a value whose shape comes from a Shape of a value typed in
+    the same round only three links deep: a chain of group normalizations
+    (Reshape(x, Shape(y)) after Reshape) keeps unknown extents behind it.
+
+    A round runs ONNX-MLIR shape inference, udoncl-normalize-onnx-gather-
+    indices, simplify-shape-related-ops-onnx and constprop-onnx. Rounds
+    repeat until the module prints the same before and after a round (large
+    constants elided). A module that still changes after max-rounds rounds
+    is reported as an error.
+  }];
+  let options = [
+    Option<"maxRounds", "max-rounds", "unsigned", "64",
+           "Rounds after which a module that still changes is an error">,
+  ];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

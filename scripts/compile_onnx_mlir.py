@@ -55,6 +55,8 @@ def canonicalize(
             # The shape simplification misreads negative Gather indices.
             '--udoncl-normalize-onnx-gather-indices',
             '--simplify-shape-related-ops-onnx', '--constprop-onnx',
+            # The shape simplification above stops after three rounds.
+            '--udoncl-simplify-onnx-shapes-to-fixed-point',
             '--standard-func-return', '--canonicalize',
         ]
         if lower_to_host:
