@@ -1594,6 +1594,11 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
     return node.provider == "udonatenAdd" && supportsLargePointwise();
   if (node.operation == "Mul")
     return node.provider == "udonatenMul" && supportsLargePointwise();
+  // ATen true division has no library Device kernel; it is a per-element
+  // node of the synthesized kernels.
+  if (node.operation == "Div")
+    return synthesized && node.provider == "udononnxDiv" &&
+           supportsLargePointwise();
   if (node.operation == "Relu")
     return node.provider == "udonatenRelu" && supportsLargeActivation(32768);
   if (node.operation == "Sigmoid")

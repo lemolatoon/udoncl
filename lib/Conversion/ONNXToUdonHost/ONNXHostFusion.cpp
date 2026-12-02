@@ -46,6 +46,7 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   switch (kind) {
   case DeviceFusionKind::Add:
   case DeviceFusionKind::Mul:
+  case DeviceFusionKind::Div:
   case DeviceFusionKind::Concat:
   case DeviceFusionKind::Conv:
   case DeviceFusionKind::MatMul:
@@ -62,6 +63,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
   static constexpr std::pair<StringLiteral, DeviceFusionKind> kinds[] = {
       {"Add", DeviceFusionKind::Add},
       {"Mul", DeviceFusionKind::Mul},
+      {"Div", DeviceFusionKind::Div},
       {"Relu", DeviceFusionKind::Relu},
       {"Sigmoid", DeviceFusionKind::Sigmoid},
       {"Tanh", DeviceFusionKind::Tanh},
@@ -106,6 +108,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     switch (*kind) {
     case DeviceFusionKind::Add:
     case DeviceFusionKind::Mul:
+    case DeviceFusionKind::Div:
     case DeviceFusionKind::Expand:
       if (!broadcastsTo(input, output))
         return std::nullopt;
@@ -177,7 +180,8 @@ DeviceFusionOperand DeviceFusion::operand(unsigned nodeIndex,
   if (producer >= 0 && roots[producer] == roots[nodeIndex] &&
       static_cast<unsigned>(producer) != roots[nodeIndex])
     return {DeviceFusionOperand::Interior, static_cast<unsigned>(producer)};
-  if ((node.operation == "Add" || node.operation == "Mul") &&
+  if ((node.operation == "Add" || node.operation == "Mul" ||
+       node.operation == "Div") &&
       node.inputs.size() == 2) {
     std::optional<float> value = scalarF32(graph.tensors[tensor]);
     if (value && !scalarF32(graph.tensors[node.inputs[1 - operand]]))

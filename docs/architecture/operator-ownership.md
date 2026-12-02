@@ -160,6 +160,11 @@ of the same `udonblasSgemmStridedBatched` contract, not an API. One fragment
 per output word sums the products in ascending K order, with NumPy
 broadcasting of the batch axes.
 
+ONNX `Div` of f32 tensors (ATen `div.Tensor`, true division) keeps its
+`udononnxDiv` provider, which has no Host library function and no library
+Device kernel; on the Device it is a per-element node of the synthesized
+kernels with NumPy broadcasting, like Add and Mul.
+
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation
 with equal K, bits and block size, constant weights and no zero points,

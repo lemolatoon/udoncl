@@ -35,6 +35,7 @@ inline constexpr unsigned deviceFusionMaxReductionOperandLoads = 2;
 enum class DeviceFusionKind {
   Add,
   Mul,
+  Div,
   Relu,
   Sigmoid,
   Tanh,
