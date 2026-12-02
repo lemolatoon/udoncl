@@ -47,6 +47,8 @@ def canonicalize(
             specialization, '--udoncl-upgrade-onnx-resize',
             '--udoncl-infer-onnx-shapes',
             '--verify-each=false', '--shape-inference',
+            # The shape simplification misreads negative Gather indices.
+            '--udoncl-normalize-onnx-gather-indices',
             '--simplify-shape-related-ops-onnx', '--constprop-onnx',
             '--standard-func-return', '--canonicalize',
         ]

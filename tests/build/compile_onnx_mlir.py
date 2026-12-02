@@ -80,6 +80,14 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertLess(command.index('--udoncl-upgrade-onnx-resize'),
                         command.index('--shape-inference'))
 
+    def test_gather_indices_are_normalized_before_shape_simplification(self):
+        # simplify-shape-related-ops-onnx misreads negative Gather indices.
+        command = self.run_pipeline('onnx.Return\n')
+        self.assertLess(command.index('--shape-inference'),
+                        command.index('--udoncl-normalize-onnx-gather-indices'))
+        self.assertLess(command.index('--udoncl-normalize-onnx-gather-indices'),
+                        command.index('--simplify-shape-related-ops-onnx'))
+
     def test_shape_specialization_is_repo_owned(self):
         command = self.run_pipeline(
             'onnx.Return\n', dimensions=['batch_size=1'],

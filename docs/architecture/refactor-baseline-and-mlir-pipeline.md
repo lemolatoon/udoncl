@@ -239,6 +239,7 @@ repo-private udoncl-onnx-frontend
   udoncl-upgrade-onnx-resize
   udoncl-infer-onnx-shapes
   shape-inference
+  udoncl-normalize-onnx-gather-indices
   simplify-shape-related-ops-onnx
   constprop-onnx
   standard-func-return

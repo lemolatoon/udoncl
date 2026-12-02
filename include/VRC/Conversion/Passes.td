@@ -207,6 +207,24 @@ def UpgradeONNXResizePass : Pass<"udoncl-upgrade-onnx-resize", "mlir::ModuleOp">
     10 has another signature. Runs before shape inference.
   }];
 }
+def NormalizeONNXGatherIndicesPass : Pass<"udoncl-normalize-onnx-gather-indices", "mlir::ModuleOp"> {
+  let summary = "Make the negative constant indices of ONNX Gather non-negative";
+  let description = [{
+    A negative Gather index counts back from the end of the gathered axis:
+    it is index + extent. When the indices are a constant and the extent of
+    the axis is static, a Gather with a negative index in
+    [-extent, extent) gets a new constant of the non-negative indices.
+    Indices outside that range, indices computed at run time and axes of
+    unknown extent are left as they are.
+
+    ONNX-MLIR's shape simplification (simplify-shape-related-ops-onnx)
+    passes Gather(Shape(x), indices) through to the dims of x, but
+    normalizes a negative index with the rank of the 1-D shape tensor
+    (always one) instead of its length (fixed upstream after the pinned
+    release, onnx/onnx-mlir#3627). Running this pass after shape inference
+    and before that simplification gives it non-negative indices only.
+  }];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

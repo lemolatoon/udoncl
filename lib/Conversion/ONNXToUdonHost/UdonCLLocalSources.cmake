@@ -14,6 +14,7 @@ set(VRC_ONNX_LOCAL_PASS_SOURCES
   "${CMAKE_CURRENT_LIST_DIR}/InferONNXShapes.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/MaterializeONNXConstants.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/MergeONNXSiblingMatMulNBits.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/NormalizeONNXGatherIndices.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/ONNXStaticTensor.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/PlanONNXHostGraph.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/SimplifyONNXEmptyConcat.cpp"
