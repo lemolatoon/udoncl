@@ -36,6 +36,8 @@ size_t udonblas_arena_sgemm_cpu_gid_x;
 size_t udonblas_arena_sgemm_cpu_gid_y;
 size_t udondnn_large_pointwise_cpu_gid_x;
 size_t udondnn_large_pointwise_cpu_gid_y;
+size_t udondnn_large_convolution_cpu_gid_x;
+size_t udondnn_large_convolution_cpu_gid_y;
 size_t udononnx_unary_cpu_gid;
 size_t udononnx_matmul_nbits_cpu_gid;
 size_t udondnn_arena_softmax_cpu_gid_x;
@@ -52,6 +54,7 @@ size_t udonaten_arena_rms_cpu_gid_y;
 // They map exp (and log) to expf for the CPU build.
 #include "../../libraries/udondnn/device/arena_softmax.cl"
 #include "../../libraries/udondnn/device/large_pointwise.cl"
+#include "../../libraries/udondnn/device/large_convolution.cl"
 
 namespace {
 constexpr uint32_t surfaceWidth = 8192;
@@ -178,6 +181,17 @@ public:
                           floats(a[0]), floats(a[1]), floats(a[2]), asInt(a[3]),
                           asInt(a[4]), asInt(a[5]), asFloat(a[6]),
                           asFloat(a[7]), asFloat(a[8]));
+                    });
+    } else if (name == "udondnn_large_convolution") {
+      expect(16);
+      forEachWord2D(a[3], udondnn_large_convolution_cpu_gid_x,
+                    udondnn_large_convolution_cpu_gid_y, [&] {
+                      udondnn_large_convolution_forward(
+                          floats(a[0]), floats(a[1]), floats(a[2]),
+                          floats(a[3]), asInt(a[4]), asInt(a[5]), asInt(a[6]),
+                          asInt(a[7]), asInt(a[8]), asInt(a[9]), asInt(a[10]),
+                          asInt(a[11]), asInt(a[12]), asInt(a[13]),
+                          asFloat(a[14]), asFloat(a[15]));
                     });
     } else if (name == "udondnn_large_op_tensor") {
       expect(15);
