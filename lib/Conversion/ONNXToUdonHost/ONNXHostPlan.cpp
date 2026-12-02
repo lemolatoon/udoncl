@@ -662,18 +662,19 @@ deviceScatterNDShape(const GraphRecord &graph, const NodeRecord &node) {
                                                                           : 1};
 }
 
-bool isDeviceConvolutionNode(const GraphRecord &graph, const NodeRecord &node) {
+std::optional<DeviceConvolutionGeometry>
+deviceConvolutionGeometry(const GraphRecord &graph, const NodeRecord &node) {
   if (node.provider != "udondnnConvolutionForward" || node.inputs.size() < 2 ||
       node.inputs[0] < 0 || node.inputs[1] < 0)
-    return false;
-  // The kernel adds no bias and splits no channels into groups.
+    return std::nullopt;
+  // Neither kernel adds a bias or splits the channels into groups.
   if ((node.inputs.size() > 2 && node.inputs[2] >= 0) ||
       integerAttribute(node, "group", 1) != 1)
-    return false;
+    return std::nullopt;
   if (node.attributes)
     if (auto autoPad = node.attributes.getAs<StringAttr>("auto_pad"))
       if (autoPad.getValue() != "NOTSET" && autoPad.getValue() != "VALID")
-        return false;
+        return std::nullopt;
   RankedTensorType input = graph.tensors[node.inputs[0]].type;
   RankedTensorType filter = graph.tensors[node.inputs[1]].type;
   RankedTensorType output = graph.tensors[node.output].type;
@@ -684,35 +685,72 @@ bool isDeviceConvolutionNode(const GraphRecord &graph, const NodeRecord &node) {
       !output.hasStaticShape() || input.getDimSize(0) != output.getDimSize(0) ||
       filter.getDimSize(1) != input.getDimSize(1) ||
       filter.getDimSize(0) != output.getDimSize(1))
+    return std::nullopt;
+  DeviceConvolutionGeometry geometry{
+      integerArrayAttribute(node, "pads", {0, 0, 0, 0}),
+      integerArrayAttribute(node, "strides", {1, 1}),
+      integerArrayAttribute(node, "dilations", {1, 1})};
+  if (geometry.pads.size() != 4 || geometry.strides.size() != 2 ||
+      geometry.dilations.size() != 2 ||
+      llvm::any_of(geometry.pads, [](int64_t pad) { return pad < 0; }) ||
+      llvm::any_of(geometry.strides, [](int64_t step) { return step < 1; }) ||
+      llvm::any_of(geometry.dilations, [](int64_t step) { return step < 1; }))
+    return std::nullopt;
+  // The output extents are those ONNX defines for the explicit padding.
+  for (int64_t axis = 0; axis < 2; ++axis) {
+    int64_t padded = input.getDimSize(axis + 2) + geometry.pads[axis] +
+                     geometry.pads[axis + 2];
+    int64_t window =
+        geometry.dilations[axis] * (filter.getDimSize(axis + 2) - 1) + 1;
+    if (padded < window || output.getDimSize(axis + 2) !=
+                               (padded - window) / geometry.strides[axis] + 1)
+      return std::nullopt;
+  }
+  return geometry;
+}
+
+bool isDeviceConvolutionNode(const GraphRecord &graph, const NodeRecord &node) {
+  std::optional<DeviceConvolutionGeometry> geometry =
+      deviceConvolutionGeometry(graph, node);
+  if (!geometry)
     return false;
-  SmallVector<int64_t> pads = integerArrayAttribute(node, "pads", {0, 0, 0, 0});
-  SmallVector<int64_t> strides = integerArrayAttribute(node, "strides", {1, 1});
-  SmallVector<int64_t> dilations =
-      integerArrayAttribute(node, "dilations", {1, 1});
-  if (pads.size() != 4 || pads[0] != pads[2] || pads[1] != pads[3] ||
-      strides.size() != 2 || dilations.size() != 2)
+  const SmallVector<int64_t> &pads = geometry->pads;
+  if (pads[0] != pads[2] || pads[1] != pads[3])
     return false;
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  RankedTensorType filter = graph.tensors[node.inputs[1]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
   // udondnn_large_convolution_forward packs every extent and attribute into
   // 16 bits, addresses at most deviceConvolutionOperandWords of its input
   // and filter, sums at most deviceConvolutionMaxReduction products per
   // output and launches deviceConvolutionOutputWords fragments.
-  auto packs = [](int64_t value, int64_t minimum) {
-    return value >= minimum && value <= 65535;
-  };
-  if (!llvm::all_of(input.getShape().drop_front(),
-                    [&](int64_t extent) { return packs(extent, 1); }) ||
-      !llvm::all_of(output.getShape().drop_front(),
-                    [&](int64_t extent) { return packs(extent, 1); }) ||
-      !packs(filter.getDimSize(2), 1) || !packs(filter.getDimSize(3), 1) ||
-      !packs(pads[0], 0) || !packs(pads[1], 0) || !packs(strides[0], 1) ||
-      !packs(strides[1], 1) || !packs(dilations[0], 1) ||
-      !packs(dilations[1], 1))
+  auto packs = [](int64_t value) { return value <= 65535; };
+  if (!llvm::all_of(input.getShape().drop_front(), packs) ||
+      !llvm::all_of(output.getShape().drop_front(), packs) ||
+      !packs(filter.getDimSize(2)) || !packs(filter.getDimSize(3)) ||
+      !packs(pads[0]) || !packs(pads[1]) ||
+      !llvm::all_of(geometry->strides, packs) ||
+      !llvm::all_of(geometry->dilations, packs))
     return false;
   return input.getNumElements() <= deviceConvolutionOperandWords &&
          filter.getNumElements() <= deviceConvolutionOperandWords &&
          output.getNumElements() <= deviceConvolutionOutputWords &&
          input.getDimSize(1) * filter.getDimSize(2) * filter.getDimSize(3) <=
              deviceConvolutionMaxReduction;
+}
+
+bool isSynthesizedConvolutionNode(const GraphRecord &graph,
+                                  const NodeRecord &node) {
+  if (!deviceConvolutionGeometry(graph, node))
+    return false;
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  RankedTensorType filter = graph.tensors[node.inputs[1]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  return input.getNumElements() <= deviceSynthesizedSurfaceWords &&
+         filter.getNumElements() <= deviceSynthesizedSurfaceWords &&
+         output.getNumElements() <= deviceSynthesizedSurfaceWords &&
+         filter.getDimSize(1) * filter.getDimSize(2) * filter.getDimSize(3) <=
+             deviceSynthesizedMaxReduction;
 }
 
 bool isDeviceRmsNormNode(const GraphRecord &graph, const NodeRecord &node) {
@@ -1282,7 +1320,8 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (isMetadataOnlyAlias(node))
     return !synthesized && isDeviceAlias(graph, node);
   if (node.operation == "Conv")
-    return !synthesized && isDeviceConvolutionNode(graph, node);
+    return synthesized ? isSynthesizedConvolutionNode(graph, node)
+                       : isDeviceConvolutionNode(graph, node);
   if (node.operation == "Add")
     return node.provider == "udonatenAdd" && supportsLargePointwise();
   if (node.operation == "Mul")

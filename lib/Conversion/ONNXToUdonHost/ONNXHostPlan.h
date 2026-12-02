@@ -160,11 +160,27 @@ deviceScatterNDShape(const GraphRecord &graph, const NodeRecord &node);
 inline constexpr int64_t deviceConvolutionOperandWords = 16384;
 inline constexpr int64_t deviceConvolutionOutputWords = 16384;
 inline constexpr int64_t deviceConvolutionMaxReduction = 256;
-/// An f32 2D Conv (rank-4 NCHW input, filter and output) that
-/// udondnn_large_convolution_forward computes: no bias, group 1, explicit
-/// symmetric padding, every extent and attribute within 16 bits and the
-/// operands, output and reduction within the limits above.
+/// The explicit padding (begin H, begin W, end H, end W), strides and
+/// dilations of an f32 2D Conv (rank-4 NCHW input, filter and output) the
+/// Device computes: no bias, group 1, auto_pad NOTSET or VALID, and the
+/// output extents ONNX defines for them. Nothing for any other Conv.
+struct DeviceConvolutionGeometry {
+  llvm::SmallVector<int64_t> pads;
+  llvm::SmallVector<int64_t> strides;
+  llvm::SmallVector<int64_t> dilations;
+};
+std::optional<DeviceConvolutionGeometry>
+deviceConvolutionGeometry(const GraphRecord &graph, const NodeRecord &node);
+/// A Conv of deviceConvolutionGeometry that
+/// udondnn_large_convolution_forward computes: symmetric padding, every
+/// extent and attribute within 16 bits and the operands, output and
+/// reduction within the limits above.
 bool isDeviceConvolutionNode(const GraphRecord &graph, const NodeRecord &node);
+/// A Conv of deviceConvolutionGeometry that a synthesized kernel computes:
+/// input, filter and output within deviceSynthesizedSurfaceWords and at most
+/// deviceSynthesizedMaxReduction products per output word.
+bool isSynthesizedConvolutionNode(const GraphRecord &graph,
+                                  const NodeRecord &node);
 bool isDeviceRmsNormNode(const GraphRecord &graph, const NodeRecord &node);
 bool isDeviceSoftmaxNode(
     const GraphRecord &graph, const NodeRecord &node,

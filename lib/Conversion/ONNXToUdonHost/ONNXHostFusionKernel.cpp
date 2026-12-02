@@ -96,6 +96,16 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
     os << '{' << concatAxis(graph, node) << '}';
   } else if (kind == DeviceFusionKind::Softmax) {
     os << '{' << softmaxAxis(graph, node) << '}';
+  } else if (kind == DeviceFusionKind::Conv) {
+    DeviceConvolutionGeometry geometry =
+        *deviceConvolutionGeometry(graph, node);
+    os << '{';
+    llvm::interleaveComma(geometry.pads, os);
+    os << ';';
+    llvm::interleaveComma(geometry.strides, os);
+    os << ';';
+    llvm::interleaveComma(geometry.dilations, os);
+    os << '}';
   }
   os << '(';
   for (unsigned index = 0; index != deviceFusionValueOperands(kind); ++index) {
@@ -252,10 +262,12 @@ public:
       map.coordinates = SmallVector<Bounded>(rootCoordinates);
     else
       map.linear = Bounded{linear, elementCount(shape) - 1, std::nullopt};
-    if (*deviceFusionKind(graph, graph.nodes[rootNode]) ==
-        DeviceFusionKind::Softmax)
+    DeviceFusionKind kind = *deviceFusionKind(graph, graph.nodes[rootNode]);
+    if (kind == DeviceFusionKind::Softmax)
       return statistics ? emitSoftmaxFromStatistics(rootNode, map, *statistics)
                         : emitSoftmax(rootNode, map);
+    if (kind == DeviceFusionKind::Conv)
+      return emitConvolution(rootNode, map);
     return emitNode(rootNode, map);
   }
 
@@ -461,6 +473,75 @@ private:
     return {value, static_cast<unsigned>((maximum.second + denominator.second) *
                                          extent) +
                        own.loads};
+  }
+
+  /// Output element `map` of the Conv root `rootNode` (no bias, group 1):
+  /// the sum, in ascending order of r = (input channel * KH + ky) * KW + kx,
+  /// of input[n, c, oy * stride + ky * dilation - pad begin, ...] times
+  /// filter[oc, c, ky, kx] over the taps inside the input. This is the order
+  /// and the arithmetic of udondnn_large_convolution_forward (cross
+  /// correlation, alpha 1, beta 0), which skips the taps in the padding.
+  Emitted emitConvolution(unsigned rootNode, IndexMap &map) {
+    const NodeRecord &node = graph.nodes[rootNode];
+    DeviceConvolutionGeometry geometry =
+        *deviceConvolutionGeometry(graph, node);
+    ArrayRef<int64_t> input = shapeOf(graph, node.inputs[0]);
+    ArrayRef<int64_t> filter = shapeOf(graph, node.inputs[1]);
+    int64_t taps = filter[2] * filter[3];
+    int64_t reduction = filter[1] * taps;
+    // Every fragment derives its coordinates and bases before the loop.
+    ArrayRef<Bounded> output = coordinatesOf(map);
+    Bounded batch = output[0];
+    Bounded rowBase = multiply(output[2], geometry.strides[0]);
+    Bounded columnBase = multiply(output[3], geometry.strides[1]);
+    Bounded filterBase = multiply(output[1], reduction);
+    Value zero = i32Constant(0);
+    Value limit = i32Constant(reduction);
+    unsigned loads = 0;
+    // The tap at padded coordinate `padded` of an axis of extent `extent`
+    // with `begin` padding: whether it is inside, and its input coordinate.
+    auto inside = [&](Bounded padded, int64_t begin,
+                      int64_t extent) -> std::pair<Value, Bounded> {
+      Value below =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
+                                valueOf(padded), i32Constant(begin + extent));
+      if (begin)
+        below = arith::AndIOp::create(
+            builder, location, below,
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::uge,
+                                  valueOf(padded), i32Constant(begin)));
+      return {below, bound(subtract(padded, constant(begin)), extent - 1)};
+    };
+    Value sum = countedLoop(
+        zero, limit, f32Constant(0.0f), [&](Value counter, Value total) {
+          Bounded term{counter, reduction - 1, std::nullopt};
+          Bounded channel = divide(term, taps);
+          Bounded tap = remainder(term, taps);
+          Bounded ky = divide(tap, filter[3]);
+          Bounded kx = remainder(tap, filter[3]);
+          auto [rowInside, row] =
+              inside(add(rowBase, multiply(ky, geometry.dilations[0])),
+                     geometry.pads[0], input[2]);
+          auto [columnInside, column] =
+              inside(add(columnBase, multiply(kx, geometry.dilations[1])),
+                     geometry.pads[1], input[3]);
+          IndexMap &element = newMap(input);
+          element.coordinates =
+              SmallVector<Bounded>{batch, channel, row, column};
+          Emitted sample = emitOperand(rootNode, 0, element);
+          IndexMap &weight = newMap(filter);
+          weight.linear = add(filterBase, term);
+          Emitted coefficient = emitOperand(rootNode, 1, weight);
+          loads = sample.loads + coefficient.loads;
+          Value product = arith::MulFOp::create(builder, location, sample.value,
+                                                coefficient.value);
+          Value next = arith::AddFOp::create(builder, location, total, product);
+          Value valid =
+              arith::AndIOp::create(builder, location, rowInside, columnInside);
+          return Value(
+              arith::SelectOp::create(builder, location, valid, next, total));
+        });
+    return {sum, static_cast<unsigned>(reduction * loads)};
   }
 
   Value i32Constant(int64_t value) {
@@ -933,6 +1014,7 @@ private:
       result = emitConcat(nodeIndex, map);
       break;
     case DeviceFusionKind::Softmax:
+    case DeviceFusionKind::Conv:
       llvm_unreachable("a reduction is only a group root");
     }
     values[key] = result.value;

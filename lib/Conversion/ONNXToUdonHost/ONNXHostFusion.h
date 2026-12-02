@@ -49,11 +49,14 @@ enum class DeviceFusionKind {
   /// A reduction along one axis. It is only ever the root of a group: its
   /// kernel evaluates the operand expression at every element of the axis.
   Softmax,
+  /// A 2D convolution: the sum over input channels and filter taps of the
+  /// input (operand 0) times the filter (operand 1). Only a group root.
+  Conv,
 };
 
 /// True for kinds that only a group root may have.
 inline bool isDeviceFusionReduction(DeviceFusionKind kind) {
-  return kind == DeviceFusionKind::Softmax;
+  return kind == DeviceFusionKind::Softmax || kind == DeviceFusionKind::Conv;
 }
 
 /// How a fused kernel can evaluate `node`, or nothing when it cannot: the

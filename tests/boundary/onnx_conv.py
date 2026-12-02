@@ -5,11 +5,10 @@ usage: onnx_conv.py COMPILER OPTIMIZER FRONTEND RUNNER OUTPUT [CASE...]
 Every case is one Conv node with random inputs and weights. A Conv that
 the Device convolution kernel (udondnn_large_convolution_forward) computes
 must match ONNX Runtime's CPU provider, also with a bias, which an ONNX
-Add after the convolution adds. Any other Conv must never produce numbers:
-one beyond the kernel's limits must not be planned on the Device (the
-graph becomes a Host fallback graph, whose UdonDNN call reports
-NOT_SUPPORTED for it), and an attribute neither the Host nor the Device
-path computes must be rejected at compile time.
+Add after the convolution adds. A Conv beyond that kernel's limits (input,
+filter or output words, products per output, asymmetric padding) runs as a
+synthesized kernel and must match as well. An attribute neither path
+computes must be rejected at compile time.
 """
 
 from __future__ import annotations
@@ -120,15 +119,6 @@ def expect_match(name, model, rng, tolerance=(1e-5, 1e-5)):
     print(f"{name}: matches ONNX Runtime, worst error {float(error.max()):.3g}")
 
 
-def expect_host_fallback(name, model):
-    """`model` compiles, but not to a Device graph: its Conv is beyond the
-    Device kernel and runs through the Host UdonDNN call."""
-    host, result = compile_host(model, name)
-    assert result.returncode == 0, (name, result.stderr)
-    assert not is_device_graph(host), f"{name}: an out-of-range Conv was planned on the Device"
-    print(f"{name}: not planned on the Device")
-
-
 def expect_rejected(name, model, diagnostic):
     """`model` does not compile, and the compiler says why."""
     _, result = compile_host(model, name)
@@ -160,42 +150,75 @@ def within_limits():
 
 @case
 def large_input():
-    """20000 input words: beyond the 16384 words the kernel addresses."""
+    """20000 input words: beyond the 16384 words the library kernel
+    addresses, so a synthesized kernel computes it."""
     rng = np.random.default_rng(0xC1)
-    expect_host_fallback(
+    expect_match(
         "large_input",
         conv_model("large_input", [1, 2, 100, 100], weights(rng, 1, 2, 3, 3), pads=[1, 1, 1, 1], strides=[2, 2]),
+        rng,
     )
 
 
 @case
 def large_output():
-    """32768 output words: beyond the 8192 x 2 words the kernel launches."""
+    """32768 output words: beyond the 8192 x 2 words the library kernel
+    launches."""
     rng = np.random.default_rng(0xC2)
-    expect_host_fallback(
+    expect_match(
         "large_output",
         conv_model("large_output", [1, 1, 64, 64], weights(rng, 8, 1, 3, 3), pads=[1, 1, 1, 1]),
+        rng,
     )
 
 
 @case
 def large_filter():
-    """18432 filter words: beyond the 16384 words the kernel addresses."""
+    """18432 filter words: beyond the 16384 words the library kernel
+    addresses."""
     rng = np.random.default_rng(0xC3)
-    expect_host_fallback(
+    expect_match(
         "large_filter",
         conv_model("large_filter", [1, 16, 4, 4], weights(rng, 128, 16, 3, 3), pads=[1, 1, 1, 1]),
+        rng,
     )
 
 
 @case
 def long_reduction():
     """288 terms per output (32 channels x 3 x 3): beyond the 256 the
-    kernel sums."""
+    library kernel sums. 512 channels give 4608 terms, the most a 3x3 Conv
+    of a large image decoder sums."""
     rng = np.random.default_rng(0xC4)
-    expect_host_fallback(
+    expect_match(
         "long_reduction",
         conv_model("long_reduction", [1, 32, 6, 6], weights(rng, 2, 32, 3, 3), pads=[1, 1, 1, 1]),
+        rng,
+    )
+    expect_match(
+        "long_reduction_512",
+        conv_model("long_reduction_512", [1, 512, 4, 4], weights(rng, 4, 512, 3, 3), pads=[1, 1, 1, 1]),
+        rng,
+        tolerance=(1e-4, 1e-4),
+    )
+
+
+@case
+def asymmetric_dilated():
+    """Asymmetric padding, a stride and a dilation per axis, and two images:
+    the library kernel takes symmetric padding only."""
+    rng = np.random.default_rng(0xC8)
+    expect_match(
+        "asymmetric_dilated",
+        conv_model(
+            "asymmetric_dilated",
+            [2, 3, 11, 9],
+            weights(rng, 5, 3, 3, 2),
+            pads=[2, 0, 1, 1],
+            strides=[2, 1],
+            dilations=[2, 3],
+        ),
+        rng,
     )
 
 

@@ -47,6 +47,7 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   case DeviceFusionKind::Add:
   case DeviceFusionKind::Mul:
   case DeviceFusionKind::Concat:
+  case DeviceFusionKind::Conv:
     return 2;
   default:
     return 1;
@@ -69,6 +70,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Expand", DeviceFusionKind::Expand},
       {"Transpose", DeviceFusionKind::Transpose},
       {"Softmax", DeviceFusionKind::Softmax},
+      {"Conv", DeviceFusionKind::Conv},
   };
   std::optional<DeviceFusionKind> kind;
   if (isMetadataOnlyAlias(node))
@@ -100,6 +102,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     case DeviceFusionKind::Slice:
     case DeviceFusionKind::Concat:
     case DeviceFusionKind::Transpose:
+    case DeviceFusionKind::Conv:
       // Their Device shape helpers have checked the shapes.
       break;
     default:

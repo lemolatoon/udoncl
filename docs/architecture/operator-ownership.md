@@ -116,6 +116,15 @@ loses its bias input and an ONNX `Add` of the bias as an `[M, 1, ..., 1]`
 tensor follows it, which lowers to UdonATen `udonatenAdd`. Graph validation
 still rejects a Conv that reaches lowering with a bias.
 
+A Conv beyond `udondnn_large_convolution_forward` (more than 16384 input,
+filter or output words, more than 256 products per output, or asymmetric
+padding) runs as a synthesized kernel of the ONNX Host instead: a private
+schedule of the same `udondnnConvolutionForward` contract (cross
+correlation, no bias, group 1), not an API. One fragment per output word
+sums input times filter over the input channels and filter taps in the
+library kernel's ascending order and arithmetic, skipping the taps in the
+padding.
+
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation
 with equal K, bits and block size, constant weights and no zero points,
