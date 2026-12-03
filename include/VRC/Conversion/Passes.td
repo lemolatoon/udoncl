@@ -1029,6 +1029,20 @@ def TestHostPointsToPass : Pass<"vrc-test-host-points-to", "mlir::ModuleOp"> {
     symbol, an alloca as `@function.alloca#n`.
   }];
 }
+def TestSimultaneousLivenessPass : Pass<"vrc-test-simultaneous-liveness", "mlir::ModuleOp"> {
+  let summary = "Print the values live at once (test only)";
+  let description = [{
+    Runs forEachSimultaneouslyLive (VRC/Analysis/HostStorageLiveness.h) on
+    every function with a body, in module order, tracking the integer values
+    in one partition and the float values in another, and prints to stdout
+    without changing the module: `simultaneous-liveness @function`, then
+    `pair x y` for every reported pair, sorted, and `matches
+    currentlyLiveValues` when the pairs and the live values reported at each
+    operation are the ones LivenessBlockInfo::currentlyLiveValues gives at
+    every operation, else `differs from currentlyLiveValues`. A result is
+    named by its location, a block argument as `bbN.argM`.
+  }];
+}
 def PromoteHostGlobalsToUdonVariablesPass : Pass<"vrc-promote-host-globals-to-udon-variables", "mlir::ModuleOp"> {
   let summary = "Hold scalar Host globals whose address is unobservable in named Udon variables";
   let description = [{

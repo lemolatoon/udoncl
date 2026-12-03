@@ -8,12 +8,143 @@
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringMap.h"
+#include <algorithm>
 #include <functional>
 #include "llvm/ADT/STLExtras.h"
 
 using namespace mlir;
 
 namespace vrc {
+
+void forEachSimultaneouslyLive(
+    Operation *root, const Liveness &liveness,
+    llvm::function_ref<std::optional<unsigned>(Value)> partitionOf,
+    llvm::function_ref<bool(Value, Value)> before,
+    llvm::function_ref<void(Value, Value)> onPair,
+    llvm::function_ref<void(Operation *, ArrayRef<Value>)> onOperation) {
+  struct Range {
+    Value value;
+    unsigned partition;
+    unsigned start;
+    unsigned end;
+    bool liveIn;
+  };
+  // The live-in values of the last block whose live-in values were all
+  // paired in place: every pair of them is reported already. A block nothing
+  // reaches from its region entry, as the resume block of a coroutine, often
+  // receives nearly the values the previous one did.
+  llvm::DenseSet<Value> pairedLiveIn;
+  root->walk([&](Region *region) {
+    if (region->empty())
+      return;
+    // The blocks reachable from the region entry. Every one but the entry
+    // has a predecessor nearer to the entry, and the live-in values of a
+    // block are live out of each of its predecessors (MLIR Liveness), so
+    // they are all live at once at the terminator of that predecessor.
+    llvm::SmallPtrSet<Block *, 16> reachable;
+    SmallVector<Block *> worklist{&region->front()};
+    reachable.insert(&region->front());
+    while (!worklist.empty())
+      for (Block *successor : worklist.pop_back_val()->getSuccessors())
+        if (reachable.insert(successor).second)
+          worklist.push_back(successor);
+    for (Block &block : *region) {
+      const LivenessBlockInfo *info = liveness.getLiveness(&block);
+      if (!info || block.empty())
+        continue;
+      bool liveInPaired =
+          &block != &region->front() && reachable.contains(&block);
+      DenseMap<Operation *, unsigned> positions;
+      for (Operation &operation : block)
+        positions.try_emplace(&operation, positions.size());
+      SmallVector<Range> ranges;
+      auto addRange = [&](Value value) {
+        std::optional<unsigned> partition = partitionOf(value);
+        if (!partition)
+          return;
+        bool liveIn = info->isLiveIn(value);
+        Operation *start =
+            liveIn || isa<BlockArgument>(value)
+                ? &block.front()
+                : block.findAncestorOpInBlock(*value.getDefiningOp());
+        Operation *end = info->isLiveOut(value)
+                             ? &block.back()
+                             : info->getEndOperation(value, start);
+        ranges.push_back({value, *partition, positions.lookup(start),
+                          positions.lookup(end), liveIn});
+      };
+      // The live-in values open first, so a block whose live-in pairs its
+      // predecessor reports skips them as a whole.
+      for (Value value : info->in())
+        addRange(value);
+      for (BlockArgument argument : block.getArguments())
+        addRange(argument);
+      for (Operation &operation : block)
+        for (Value result : operation.getResults())
+          addRange(result);
+      SmallVector<SmallVector<unsigned>> opening(positions.size());
+      SmallVector<SmallVector<unsigned>> closing(positions.size());
+      for (auto [index, range] : llvm::enumerate(ranges)) {
+        opening[range.start].push_back(index);
+        closing[range.end].push_back(index);
+      }
+      // A live-in value whose pairs with the other live-in values are
+      // reported already: all of them, when a predecessor reports them, else
+      // the ones paired in place at the last such block. They open first.
+      auto paired = [&](const Range &range) {
+        return range.liveIn &&
+               (liveInPaired || pairedLiveIn.contains(range.value));
+      };
+      SmallVector<bool> alreadyPaired;
+      for (const Range &range : ranges)
+        alreadyPaired.push_back(paired(range));
+      std::stable_partition(
+          opening[0].begin(), opening[0].end(),
+          [&](unsigned index) { return alreadyPaired[index]; });
+      if (!liveInPaired && 2 * info->in().size() >= pairedLiveIn.size()) {
+        pairedLiveIn.clear();
+        for (const Range &range : ranges)
+          if (range.liveIn)
+            pairedLiveIn.insert(range.value);
+      }
+      DenseMap<unsigned, SmallVector<unsigned>> openByPartition;
+      SmallVector<Value> live;
+      llvm::SmallDenseSet<Value, 16> closed;
+      unsigned last = positions.size() - 1;
+      for (auto [position, operation] : llvm::enumerate(block)) {
+        size_t opened = live.size();
+        for (unsigned index : opening[position]) {
+          const Range &range = ranges[index];
+          SmallVector<unsigned> &open = openByPartition[range.partition];
+          // Only such values are open while one of them opens.
+          if (!alreadyPaired[index])
+            for (unsigned other : open)
+              onPair(range.value, ranges[other].value);
+          open.push_back(index);
+          live.push_back(range.value);
+        }
+        if (live.size() != opened) {
+          std::sort(live.begin() + opened, live.end(), before);
+          std::inplace_merge(live.begin(), live.begin() + opened, live.end(),
+                             before);
+        }
+        if (onOperation)
+          onOperation(&operation, live);
+        if (position == last || closing[position].empty())
+          continue;
+        closed.clear();
+        for (unsigned index : closing[position]) {
+          const Range &range = ranges[index];
+          llvm::erase(openByPartition[range.partition], index);
+          closed.insert(range.value);
+        }
+        llvm::erase_if(live,
+                       [&](Value value) { return closed.contains(value); });
+      }
+    }
+  });
+}
 
 FailureOr<HostStorageInterference> analyzeHostStorageInterference(
     ModuleOp module, ArrayRef<func::FuncOp> functions,
@@ -137,9 +268,20 @@ FailureOr<HostStorageInterference> analyzeHostStorageInterference(
     reachable.try_emplace(function.getOperation(), std::move(visited));
   }
 
+  // The storage keys interned: two values interfere only when their keys
+  // match, and a value without a key has the empty one.
+  llvm::StringMap<unsigned> keyIds;
+  DenseMap<Value, unsigned> valueKeys;
+  for (const auto &[value, key] : result.storageKeys)
+    valueKeys.try_emplace(value,
+                          keyIds.try_emplace(key, keyIds.size()).first->second);
+  unsigned emptyKey = keyIds.try_emplace("", keyIds.size()).first->second;
+  auto keyOf = [&](Value value) {
+    auto found = valueKeys.find(value);
+    return found == valueKeys.end() ? emptyKey : found->second;
+  };
   auto addInterference = [&](Value left, Value right) {
-    if (left == right ||
-        result.storageKeys.lookup(left) != result.storageKeys.lookup(right))
+    if (left == right || keyOf(left) != keyOf(right))
       return;
     result.interference[left].insert(right);
     result.interference[right].insert(left);
@@ -153,33 +295,33 @@ FailureOr<HostStorageInterference> analyzeHostStorageInterference(
             addInterference(source, argument);
   };
 
+  auto byOrdinal = [&](Value left, Value right) {
+    return result.ordinals.lookup(left) < result.ordinals.lookup(right);
+  };
   for (func::FuncOp function : functions) {
     Liveness liveness(function);
-    function.walk([&](Operation *operation) {
-      const LivenessBlockInfo *blockInfo =
-          liveness.getLiveness(operation->getBlock());
-      if (!blockInfo)
-        return;
-      SmallVector<Value> live;
-      for (Value value : blockInfo->currentlyLiveValues(operation))
-        if (result.ordinals.contains(value))
-          live.push_back(value);
+    auto visit = [&](Operation *operation, ArrayRef<Value> currentlyLive) {
+      SmallVector<Value> live(currentlyLive.begin(), currentlyLive.end());
       // Operands dying at this operation still need distinct addresses while
-      // the Udon extern or copy sequence consumes them.
-      for (Value operand : operation->getOperands())
-        if (result.ordinals.contains(operand))
-          live.push_back(operand);
-      for (Value value : operation->getResults())
-        if (result.ordinals.contains(value))
-          live.push_back(value);
-
-      llvm::sort(live, [&](Value left, Value right) {
-        return result.ordinals.lookup(left) < result.ordinals.lookup(right);
-      });
-      live.erase(std::unique(live.begin(), live.end()), live.end());
-      for (auto [leftIndex, left] : llvm::enumerate(live))
-        for (Value right : ArrayRef<Value>(live).drop_front(leftIndex + 1))
-          addInterference(left, right);
+      // the Udon extern or copy sequence consumes them. They and the results
+      // are live here already; one that is not is paired here.
+      SmallVector<Value> extra;
+      auto addExtra = [&](Value value) {
+        if (result.ordinals.contains(value) &&
+            !llvm::binary_search(currentlyLive, value, byOrdinal) &&
+            !llvm::is_contained(extra, value))
+          extra.push_back(value);
+      };
+      llvm::for_each(operation->getOperands(), addExtra);
+      llvm::for_each(operation->getResults(), addExtra);
+      if (!extra.empty()) {
+        llvm::append_range(live, extra);
+        llvm::sort(live, byOrdinal);
+        live.erase(std::unique(live.begin(), live.end()), live.end());
+        for (Value value : extra)
+          for (Value other : live)
+            addInterference(value, other);
+      }
 
       SmallVector<SmallVector<Value>> simultaneousGroups;
       if (auto branch = dyn_cast<cf::BranchOp>(operation)) {
@@ -287,7 +429,15 @@ FailureOr<HostStorageInterference> analyzeHostStorageInterference(
           for (Value calleeValue : result.functionValues[activation])
             addInterference(callerValue, calleeValue);
       }
-    });
+    };
+    forEachSimultaneouslyLive(
+        function, liveness,
+        [&](Value value) -> std::optional<unsigned> {
+          if (!result.ordinals.contains(value))
+            return std::nullopt;
+          return keyOf(value);
+        },
+        byOrdinal, addInterference, visit);
   }
   return result;
 }
