@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -113,7 +115,9 @@ struct Kernels {
 
   /// Compiles every declared fragment; a rejected shader throws with the
   /// compiler diagnostics. Without synthesized kernels no renderer is made.
-  void start() {
+  /// With `memory` (Executor::resident), the kernels draw its buffers by
+  /// handle.
+  void start(native_opencl::ResidentMemory *memory = nullptr) {
     std::vector<native_opencl::GatherBinding> bindings;
     for (const auto &[name, kernel] : fused) {
       native_opencl::GatherBinding binding{
@@ -123,7 +127,7 @@ struct Kernels {
       bindings.push_back(binding);
     }
     if (!bindings.empty())
-      session.emplace("", bindings, vertex);
+      session.emplace("", bindings, vertex, memory);
   }
 
   std::string deviceName() const {
@@ -131,10 +135,26 @@ struct Kernels {
   }
 };
 
+/// Resident Device memory unless UDONCL_NATIVE_RESIDENT is 0.
+inline std::unique_ptr<native_opencl::ResidentMemory> residentMemory() {
+  const char *setting = std::getenv("UDONCL_NATIVE_RESIDENT");
+  if (setting && std::string(setting) == "0")
+    return nullptr;
+  return std::make_unique<native_opencl::ResidentMemory>();
+}
+
 class Executor {
 public:
   std::map<uint32_t, Words> buffers;
   uint32_t minimumWords = 16384;
+  /// The buffers stay on the GPU between the draws of the synthesized
+  /// kernels: a draw reads its inputs' textures and writes its output's,
+  /// and the words move between memory and the GPU only where the Host
+  /// touches them (read and write below: the Host commands, the library
+  /// kernels run as CPU builds, copies to and from memory). With
+  /// UDONCL_NATIVE_RESIDENT=0 every draw uploads its inputs and reads its
+  /// output back instead.
+  std::unique_ptr<native_opencl::ResidentMemory> resident = residentMemory();
 
   Words &buffer(uint32_t handle) {
     auto found = buffers.find(handle);
@@ -142,24 +162,73 @@ public:
       throw std::runtime_error("unknown buffer " + std::to_string(handle));
     return found->second;
   }
+  /// The buffer's words for the Host to read: current in memory.
+  Words &read(uint32_t handle) {
+    Words &words = buffer(handle);
+    if (resident)
+      resident->hostRead(handle);
+    return words;
+  }
+  /// The buffer's words for the Host to write (`whole`: every word of it).
+  Words &write(uint32_t handle, bool whole) {
+    Words &words = buffer(handle);
+    if (resident)
+      resident->hostWrite(handle, whole);
+    return words;
+  }
+  /// A new buffer of at least `words` words, zero.
+  Words &create(uint32_t handle, size_t words) {
+    if (resident)
+      resident->forget(handle);
+    // The library kernels mask their addresses to a power of two of at
+    // least 16384 words.
+    Words &created = buffers[handle] =
+        Words(std::max<size_t>(words, minimumWords), 0u);
+    if (resident) {
+      auto fill = fillWords.find(handle);
+      resident->track(handle, created.data(), created.size(),
+                      fill == fillWords.end() ? 0u : fill->second);
+    }
+    return created;
+  }
+  void release(uint32_t handle) {
+    if (resident)
+      resident->forget(handle);
+    buffers.erase(handle);
+    fillWords.erase(handle);
+  }
+  /// Copies words between buffers; the ranges of one buffer must not
+  /// overlap.
+  void copy(uint32_t source, uint32_t destination, size_t sourceWord,
+            size_t destinationWord, size_t words) {
+    if (resident) {
+      buffer(source);
+      buffer(destination);
+      resident->copy(source, destination, sourceWord, destinationWord, words);
+      return;
+    }
+    Words &from = buffer(source), &to = buffer(destination);
+    for (size_t word = 0; word < words; ++word)
+      to.at(destinationWord + word) = from.at(sourceWord + word);
+  }
   float *floats(uint32_t handle) {
-    return reinterpret_cast<float *>(buffer(handle).data());
+    return reinterpret_cast<float *>(read(handle).data());
   }
   const unsigned *unsignedWords(uint32_t handle) {
-    return reinterpret_cast<const unsigned *>(buffer(handle).data());
+    return reinterpret_cast<const unsigned *>(read(handle).data());
   }
 
   /// Runs `body` once per word of the output buffer, as the Device kernel
   /// runs once per fragment of its surface.
   template <typename Body>
   void forEachWord(uint32_t output, size_t &gid, Body body) {
-    size_t words = buffer(output).size();
+    size_t words = write(output, false).size();
     for (gid = 0; gid < words; ++gid)
       body();
   }
   template <typename Body>
   void forEachWord2D(uint32_t output, size_t &x, size_t &y, Body body) {
-    size_t words = buffer(output).size();
+    size_t words = write(output, false).size();
     for (size_t gid = 0; gid < words; ++gid) {
       x = gid % surfaceWidth;
       y = gid / surfaceWidth;
@@ -359,19 +428,17 @@ public:
   void execute(const std::vector<std::string> &command, Kernels &kernels) {
     const std::string &verb = command[0];
     if (verb == "buffer") {
-      size_t words = std::stoul(command[2]);
-      // The library kernels mask their addresses to a power of two of at
-      // least 16384 words.
-      buffers[hex(command[1])] =
-          Words(std::max<size_t>(words, minimumWords), 0u);
+      create(hex(command[1]), std::stoul(command[2]));
     } else if (verb == "words") {
-      Words &buffer = this->buffer(hex(command[1]));
       size_t count = std::stoul(command[2]);
+      Words &buffer =
+          write(hex(command[1]), count >= this->buffer(hex(command[1])).size());
       for (size_t index = 0; index < count; ++index)
         buffer.at(index) = hex(command[3 + index]);
     } else if (verb == "load") {
-      Words &buffer = this->buffer(hex(command[1]));
       size_t bytes = std::stoul(command[2]);
+      Words &buffer = write(hex(command[1]),
+                            bytes >= this->buffer(hex(command[1])).size() * 4);
       std::ifstream payload(command[3], std::ios::binary);
       if (!payload || bytes > buffer.size() * 4)
         throw std::runtime_error("cannot load " + command[3]);
@@ -380,9 +447,11 @@ public:
       if (payload.gcount() != static_cast<std::streamsize>(bytes))
         throw std::runtime_error("short payload " + command[3]);
     } else if (verb == "fill") {
-      Words &buffer = this->buffer(hex(command[1]));
+      Words &buffer = write(hex(command[1]), true);
       std::fill(buffer.begin(), buffer.end(), hex(command[2]));
       fillWords[hex(command[1])] = hex(command[2]);
+      if (resident)
+        resident->setPadWord(hex(command[1]), hex(command[2]));
     } else if (verb == "dispatch") {
       std::vector<uint32_t> arguments;
       size_t count = std::stoul(command[2]);
@@ -397,6 +466,18 @@ public:
       const Fused &kernel = found->second;
       if (arguments.size() != kernel.inputs + 1 + kernel.scalars)
         throw std::runtime_error(kernel.name + ": wrong argument count");
+      if (resident) {
+        // Inputs, then the output, by handle; the scalars follow.
+        for (uint32_t index = 0; index <= kernel.inputs; ++index)
+          buffer(arguments[index]);
+        kernels.session->drawResident(kernel.id, arguments.data(),
+                                      kernel.inputs, arguments[kernel.inputs],
+                                      reinterpret_cast<const unsigned char *>(
+                                          arguments.data() + kernel.inputs + 1),
+                                      kernel.scalars * 4);
+        ++draws;
+        return;
+      }
       // The renderer binds every input as a whole draw surface.
       std::vector<Words> paddedCopies;
       paddedCopies.reserve(kernel.inputs + 1);
@@ -434,18 +515,15 @@ public:
                 result.begin() + std::min(result.size(), output.size()),
                 output.begin());
     } else if (verb == "copy") {
-      Words &source = this->buffer(hex(command[1]));
-      Words &destination = this->buffer(hex(command[2]));
       size_t sourceByte = std::stoul(command[3]),
              destinationByte = std::stoul(command[4]),
              bytes = std::stoul(command[5]);
       if (sourceByte % 4 || destinationByte % 4 || bytes % 4)
         throw std::runtime_error("unaligned copy");
-      for (size_t word = 0; word < bytes / 4; ++word)
-        destination.at(destinationByte / 4 + word) =
-            source.at(sourceByte / 4 + word);
+      copy(hex(command[1]), hex(command[2]), sourceByte / 4,
+           destinationByte / 4, bytes / 4);
     } else if (verb == "save") {
-      Words &buffer = this->buffer(hex(command[1]));
+      Words &buffer = read(hex(command[1]));
       size_t words = std::stoul(command[2]);
       std::ofstream output(command[3], std::ios::binary);
       output.write(reinterpret_cast<const char *>(buffer.data()),

@@ -1825,6 +1825,15 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     target_compile_options(onnx-host-trace PRIVATE /fp:precise)
   endif()
   target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
+  if(WIN32)
+    # Hand-written HLSL kernels: the D3D11 renderer compiles them directly.
+    add_test(NAME onnx-trace-resident
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_trace_resident.py"
+        $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/onnx-trace-resident")
+    set_tests_properties(onnx-trace-resident PROPERTIES TIMEOUT 600)
+  endif()
   # Natively compiled Host C programs with UdonONNX sessions
   # (boundary/onnx_native_host.h): the UdonONNX runtime, the OpenCL AOT
   # runtime and the Host libraries over replayed model files.

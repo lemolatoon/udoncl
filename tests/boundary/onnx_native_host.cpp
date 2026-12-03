@@ -67,6 +67,14 @@ Words *find(uint32_t handle) {
   auto found = buffers.find(handle);
   return found == buffers.end() ? nullptr : &found->second;
 }
+/// The buffer's words for the Host to read or write (`whole`: every word),
+/// current in memory (see Executor::read and write); null when unknown.
+Words *readable(uint32_t handle) {
+  return find(handle) ? &state().executor.read(handle) : nullptr;
+}
+Words *writable(uint32_t handle, bool whole) {
+  return find(handle) ? &state().executor.write(handle, whole) : nullptr;
+}
 
 cl_int unsupported(const char *kernel) {
   std::fprintf(stderr, "onnx-native-host: no CPU build of library kernel %s\n",
@@ -90,7 +98,7 @@ void copyWords(uint32_t from, uint32_t to, size_t words) {
   if (!source || !destination || source->size() < words ||
       destination->size() < words)
     throw std::runtime_error("bound buffer too small");
-  std::copy(source->begin(), source->begin() + words, destination->begin());
+  state().executor.copy(from, to, 0, 0, words);
 }
 } // namespace
 
@@ -168,6 +176,14 @@ extern "C" unsigned onnxNativeHostDispatches(void) {
   return state().executor.dispatches;
 }
 extern "C" unsigned onnxNativeHostDraws(void) { return state().executor.draws; }
+extern "C" unsigned onnxNativeHostUploads(void) {
+  auto &resident = state().executor.resident;
+  return resident ? unsigned(resident->counters().uploads) : 0;
+}
+extern "C" unsigned onnxNativeHostReadbacks(void) {
+  auto &resident = state().executor.resident;
+  return resident ? unsigned(resident->counters().readbacks) : 0;
+}
 extern "C" const char *onnxNativeHostDeviceName(void) {
   return state().device.c_str();
 }
@@ -198,7 +214,7 @@ udononnxStatus_t udononnxGeneratedCreate(uint32_t graph_id,
     for (const auto &words : found->declarations)
       if (!found->kernels->declare(words))
         throw std::runtime_error("unknown declaration " + words[0]);
-    found->kernels->start();
+    found->kernels->start(executor.resident.get());
     if (found->kernels->session)
       state().device = found->kernels->deviceName();
     for (const auto &command : found->create) {
@@ -263,10 +279,8 @@ udononnxStatus_t udononnxGeneratedDispose(uint32_t graph_id) {
   Model *found = model(graph_id);
   if (!found)
     return UDONONNX_STATUS_INVALID_VALUE;
-  for (uint32_t handle : found->handles) {
-    state().executor.buffers.erase(handle);
-    state().executor.fillWords.erase(handle);
-  }
+  for (uint32_t handle : found->handles)
+    state().executor.release(handle);
   found->handles.clear();
   found->kernels.reset();
   for (auto &bound : found->bound)
@@ -281,8 +295,7 @@ cl_uint __vrc_opencl_buffer_alloc(cl_uint logical_id, size_t bytes) {
   uint32_t handle = current.nextHandle++;
   // The library kernels mask their addresses to a power of two of at least
   // 16384 words.
-  current.executor.buffers[handle] = Words(
-      std::max<size_t>((bytes + 3) / 4, current.executor.minimumWords), 0u);
+  current.executor.create(handle, (bytes + 3) / 4);
   return handle;
 }
 
@@ -291,8 +304,10 @@ cl_uint __vrc_opencl_static_tensor(cl_uint resource_id, size_t bytes) {
 }
 
 cl_int __vrc_opencl_buffer_release(cl_uint physical_token) {
-  return state().executor.buffers.erase(physical_token) ? CL_SUCCESS
-                                                        : CL_INVALID_VALUE;
+  if (!find(physical_token))
+    return CL_INVALID_VALUE;
+  state().executor.release(physical_token);
+  return CL_SUCCESS;
 }
 
 cl_int __vrc_opencl_buffer_upload(cl_uint physical_token, size_t offset,
@@ -300,6 +315,7 @@ cl_int __vrc_opencl_buffer_upload(cl_uint physical_token, size_t offset,
   Words *buffer = find(physical_token);
   if (!buffer || offset + bytes > buffer->size() * 4)
     return CL_INVALID_VALUE;
+  writable(physical_token, offset == 0 && bytes == buffer->size() * 4);
   std::memcpy(reinterpret_cast<unsigned char *>(buffer->data()) + offset,
               source, bytes);
   return 1;
@@ -307,7 +323,7 @@ cl_int __vrc_opencl_buffer_upload(cl_uint physical_token, size_t offset,
 
 cl_int __vrc_opencl_buffer_readback(cl_uint physical_token, size_t offset,
                                     size_t bytes, void *destination) {
-  Words *buffer = find(physical_token);
+  Words *buffer = readable(physical_token);
   if (!buffer || offset + bytes > buffer->size() * 4)
     return CL_INVALID_VALUE;
   std::memcpy(destination,
@@ -323,6 +339,13 @@ cl_int __vrc_opencl_buffer_copy(cl_uint source_token, cl_uint destination_token,
   if (!source || !destination || source_offset + bytes > source->size() * 4 ||
       destination_offset + bytes > destination->size() * 4)
     return CL_INVALID_VALUE;
+  if (source_offset % 4 == 0 && destination_offset % 4 == 0 && bytes % 4 == 0) {
+    state().executor.copy(source_token, destination_token, source_offset / 4,
+                          destination_offset / 4, bytes / 4);
+    return 1;
+  }
+  readable(source_token);
+  writable(destination_token, false);
   std::memmove(
       reinterpret_cast<unsigned char *>(destination->data()) +
           destination_offset,
@@ -337,6 +360,7 @@ cl_int __vrc_opencl_buffer_fill(cl_uint physical_token, size_t offset,
   if (!buffer || (offset & 3u) || (bytes & 3u) || (pattern_bytes & 3u) ||
       !pattern_bytes || offset + bytes > buffer->size() * 4)
     return CL_INVALID_VALUE;
+  writable(physical_token, offset == 0 && bytes == buffer->size() * 4);
   const auto *words = static_cast<const uint32_t *>(pattern);
   for (size_t word = 0; word < bytes / 4; ++word)
     (*buffer)[offset / 4 + word] = words[word % (pattern_bytes / 4)];
@@ -349,7 +373,8 @@ cl_int __vrc_opencl_dispatch_udonaten_normal(cl_uint previous_token,
                                              cl_int seed_hi, cl_int offset_lo,
                                              cl_int offset_hi, cl_float mean,
                                              cl_float std) {
-  Words *previous = find(previous_token), *output = find(output_token);
+  Words *previous = readable(previous_token),
+        *output = writable(output_token, false);
   if (!previous || !output || numel < 1 ||
       static_cast<size_t>(numel) > previous->size() ||
       static_cast<size_t>(numel) > output->size())

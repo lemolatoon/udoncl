@@ -32,6 +32,11 @@ int onnxNativeHostLoadModels(const char *const *paths, int count);
 /* The trace commands run so far (dispatches) and the draws among them. */
 unsigned onnxNativeHostDispatches(void);
 unsigned onnxNativeHostDraws(void);
+/* The whole buffers the resident Device memory uploaded to the GPU and read
+ * back from it (onnx_trace_executor.h; both 0 with UDONCL_NATIVE_RESIDENT=0,
+ * where every draw moves its inputs and output). */
+unsigned onnxNativeHostUploads(void);
+unsigned onnxNativeHostReadbacks(void);
 /* The native renderer's device ("none" before the first draw session). */
 const char *onnxNativeHostDeviceName(void);
 #ifdef __cplusplus

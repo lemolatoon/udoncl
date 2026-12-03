@@ -39,13 +39,24 @@ int main(int argc, char **argv) {
       if (!words.empty() && !kernels.declare(words))
         commands.push_back(words);
     }
-    kernels.start();
     Executor executor;
+    kernels.start(executor.resident.get());
     for (const auto &command : commands)
       executor.execute(command, kernels);
     std::cout << "dispatches=" << executor.dispatches
               << " draws=" << executor.draws << " device=\""
-              << kernels.deviceName() << "\"\n";
+              << kernels.deviceName() << "\"";
+    // What moved between memory and the GPU (whole buffers).
+    if (executor.resident) {
+      auto moved = executor.resident->counters();
+      std::cout << " resident=" << executor.resident->onDevice()
+                << " uploads=" << moved.uploads
+                << " readbacks=" << moved.readbacks
+                << " device_copies=" << moved.deviceCopies
+                << " relayouts=" << moved.relayouts
+                << " peak_resident_bytes=" << moved.peakResidentBytes;
+    }
+    std::cout << "\n";
     return 0;
   } catch (const std::exception &failure) {
     std::cerr << failure.what() << "\n";
