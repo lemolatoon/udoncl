@@ -1405,7 +1405,8 @@ private:
     switch (kind) {
     case DeviceFusionKind::Add:
     case DeviceFusionKind::Mul:
-    case DeviceFusionKind::Div: {
+    case DeviceFusionKind::Div:
+    case DeviceFusionKind::Sub: {
       Emitted a = emitOperand(nodeIndex, 0, broadcast(map, input));
       Emitted b = emitOperand(nodeIndex, 1,
                               broadcast(map, shapeOf(graph, node.inputs[1])));
@@ -1414,6 +1415,9 @@ private:
                                                        a.value, b.value))
                      : kind == DeviceFusionKind::Mul
                          ? Value(arith::MulFOp::create(builder, location,
+                                                       a.value, b.value))
+                     : kind == DeviceFusionKind::Sub
+                         ? Value(arith::SubFOp::create(builder, location,
                                                        a.value, b.value))
                          : Value(arith::DivFOp::create(builder, location,
                                                        a.value, b.value));

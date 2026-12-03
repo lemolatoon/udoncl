@@ -179,7 +179,9 @@ broadcasting of the batch axes.
 ONNX `Div` of f32 tensors (ATen `div.Tensor`, true division) keeps its
 `udononnxDiv` provider, which has no Host library function and no library
 Device kernel; on the Device it is a per-element node of the synthesized
-kernels with NumPy broadcasting, like Add and Mul.
+kernels with NumPy broadcasting, like Add and Mul. ONNX `Sub` keeps its
+UdonATen `udonatenSub` provider (ATen `sub.Tensor`, alpha 1) and is such a
+node as well.
 
 ONNX `ReduceMean` of f32 tensors is ATen `mean.dim(self, dim, keepdim)`,
 a TensorIterator reduction (`mean_kernel_cuda` sums and multiplies by

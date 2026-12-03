@@ -1755,6 +1755,11 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (node.operation == "Div")
     return synthesized && node.provider == "udononnxDiv" &&
            supportsLargePointwise();
+  // ATen sub (alpha 1) has no library Device kernel of its own; it is a
+  // per-element node of the synthesized kernels.
+  if (node.operation == "Sub")
+    return synthesized && node.provider == "udonatenSub" &&
+           supportsLargePointwise();
   // ATen dequantize of a per-tensor or per-channel affine quantized tensor
   // has no library Device kernel; it is a per-element node of the
   // synthesized kernels that reads the packed bytes of its constant.
