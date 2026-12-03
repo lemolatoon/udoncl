@@ -7,6 +7,7 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -140,19 +141,86 @@ Device openDevice() {
       createHardware(value == "hardware" ? "" : value.substr(9));
   return shared;
 }
+// Compiled shaders are kept in the directory UDONCL_NATIVE_SHADER_CACHE
+// names, if any: the compiler takes about a minute for a long unrolled
+// kernel (the arena SGEMMs), and one source always compiles to the same
+// bytecode. An entry holds its whole key (flags, target, entry point,
+// source), which a hit must match; a write goes through a file of its own
+// that is renamed into place, so concurrent processes may share the
+// directory. A cache that cannot be read or written is skipped.
+constexpr UINT compileFlags =
+    D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_IEEE_STRICTNESS;
+std::string cacheKey(const std::string &source, const char *entry,
+                     const char *target) {
+  return std::to_string(compileFlags) + '\n' + target + '\n' + entry + '\n' +
+         source;
+}
+std::filesystem::path cachePath(const std::string &key) {
+  const char *directory = std::getenv("UDONCL_NATIVE_SHADER_CACHE");
+  if (!directory || !*directory)
+    return {};
+  uint64_t hash = 14695981039346656037ull; // FNV-1a
+  for (unsigned char byte : key)
+    hash = (hash ^ byte) * 1099511628211ull;
+  char name[32];
+  std::snprintf(name, sizeof name, "%016llx.dxbc",
+                static_cast<unsigned long long>(hash));
+  return std::filesystem::path(directory) / name;
+}
+ComPtr<ID3DBlob> cachedShader(const std::filesystem::path &path,
+                              const std::string &key) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file)
+    return nullptr;
+  std::string stored(std::istreambuf_iterator<char>(file), {});
+  if (stored.size() <= key.size() + 1 || stored.compare(0, key.size(), key) ||
+      stored[key.size()] != '\0')
+    return nullptr;
+  size_t bytes = stored.size() - key.size() - 1;
+  ComPtr<ID3DBlob> code;
+  if (FAILED(D3DCreateBlob(bytes, &code)))
+    return nullptr;
+  std::memcpy(code->GetBufferPointer(), stored.data() + key.size() + 1, bytes);
+  return code;
+}
+void storeShader(const std::filesystem::path &path, const std::string &key,
+                 ID3DBlob &code) {
+  std::error_code error;
+  std::filesystem::create_directories(path.parent_path(), error);
+  auto partial = path;
+  partial += "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+  {
+    std::ofstream file(partial, std::ios::binary);
+    file.write(key.data(), static_cast<std::streamsize>(key.size()));
+    file.put('\0');
+    file.write(static_cast<const char *>(code.GetBufferPointer()),
+               static_cast<std::streamsize>(code.GetBufferSize()));
+    if (!file)
+      return (void)std::filesystem::remove(partial, error);
+  }
+  std::filesystem::rename(partial, path, error);
+  if (error)
+    std::filesystem::remove(partial, error);
+}
 ComPtr<ID3DBlob> compile(const std::string &source, const char *entry,
                          const char *target) {
+  std::string key = cacheKey(source, entry, target);
+  auto path = cachePath(key);
+  if (!path.empty())
+    if (auto code = cachedShader(path, key))
+      return code;
   ComPtr<ID3DBlob> code, errors;
-  HRESULT result = D3DCompile(
-      source.data(), source.size(), nullptr, nullptr, nullptr, entry, target,
-      D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_IEEE_STRICTNESS, 0, &code,
-      &errors);
+  HRESULT result =
+      D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, entry,
+                 target, compileFlags, 0, &code, &errors);
   if (FAILED(result))
     throw std::runtime_error(
         errors
             ? std::string(static_cast<const char *>(errors->GetBufferPointer()),
                           errors->GetBufferSize())
             : "HLSL compilation failed");
+  if (!path.empty())
+    storeShader(path, key, *code.Get());
   return code;
 }
 class Renderer final : public FragmentRenderer {

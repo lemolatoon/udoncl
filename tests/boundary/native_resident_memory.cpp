@@ -6,7 +6,9 @@
 // read must see bit-identical words, and the resident run must read back
 // only at the Host reads of buffers a draw wrote and upload only buffers the
 // Host wrote. A buffer plan past UDONCL_NATIVE_RESIDENT_BYTES must fail with
-// an error that names the budget.
+// an error that names the budget. The compiled shaders go to the
+// UDONCL_NATIVE_SHADER_CACHE directory: the second run finds them there,
+// and entries that do not hold their source are compiled again.
 //
 // usage: native-resident-memory <scratch directory>
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
@@ -16,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -286,12 +289,27 @@ int main(int argc, char **argv) {
   }
   try {
     std::filesystem::path directory(argv[1]);
+    std::filesystem::remove_all(directory / "shaders");
     std::filesystem::create_directories(directory);
+    _putenv_s("UDONCL_NATIVE_SHADER_CACHE",
+              (directory / "shaders").string().c_str());
+    auto cached = [&] {
+      std::vector<std::string> entries;
+      if (std::filesystem::exists(directory / "shaders"))
+        for (const auto &entry :
+             std::filesystem::directory_iterator(directory / "shaders")) {
+          std::ifstream file(entry.path(), std::ios::binary);
+          entries.emplace_back(std::istreambuf_iterator<char>(file),
+                               std::istreambuf_iterator<char>());
+        }
+      return entries;
+    };
     Recorder want, got;
     {
       InMemory reference(directory);
       scenario(reference, want, [](const std::string &) {});
     }
+    auto compiled = cached();
     native_opencl::ResidentCounters end;
     bool gpu = false;
     {
@@ -342,8 +360,19 @@ int main(int argc, char **argv) {
         end = c;
       });
     }
-    expect(want.reads.size() == got.reads.size(), "read count");
     unsigned mismatched = 0;
+    // The shaders of the first run, one entry each, served the second.
+    auto reused = cached();
+    if (compiled.empty() || reused != compiled) {
+      std::cerr << "shader cache: " << compiled.size() << " entries, then "
+                << reused.size() << (reused == compiled ? "" : " others")
+                << "\n";
+      ++mismatched;
+    }
+    for (const auto &entry :
+         std::filesystem::directory_iterator(directory / "shaders"))
+      std::ofstream(entry.path(), std::ios::binary) << "stale";
+    expect(want.reads.size() == got.reads.size(), "read count");
     for (size_t index = 0; index < want.reads.size(); ++index) {
       const auto &[label, words] = want.reads[index];
       size_t differ = 0;
@@ -370,6 +399,11 @@ int main(int argc, char **argv) {
     _putenv_s("UDONCL_NATIVE_RESIDENT_BYTES", "");
     if (gpu && budgetError.find("budget") == std::string::npos) {
       std::cerr << "no budget error: '" << budgetError << "'\n";
+      ++mismatched;
+    }
+    // The stale entries were compiled again and replaced.
+    if (cached() != compiled) {
+      std::cerr << "stale shader cache entries were not replaced\n";
       ++mismatched;
     }
     std::cout << "reads=" << want.reads.size() << " mismatched=" << mismatched
