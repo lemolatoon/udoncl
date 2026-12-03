@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 
-COMPILER_ABI = 11
+COMPILER_ABI = 12
 # Odd multiplier of the merge index hash; halved for very large token IDs.
 MERGE_HASH_MULTIPLIER = 40503
 REQUIRED_ASSETS = (
@@ -912,6 +912,7 @@ def _write_source(
     split: dict | None = None,
     unicode_normalizer: dict | None = None,
     end_of_word_ids: list[int] | None = None,
+    special_suffix_ids: list[int] | None = None,
 ) -> None:
     lines = [f'#include "{symbol}.h"', ""]
     if scalars:
@@ -935,6 +936,9 @@ def _write_source(
     lines.extend(["};", ""])
     if end_of_word_ids is not None:
         _int_table(lines, "int32_t", f"{symbol}_end_of_word_byte_token_ids", end_of_word_ids, 8)
+    special_suffix_ids = list(special_suffix_ids or [])
+    if special_suffix_ids:
+        _int_table(lines, "int32_t", f"{symbol}_special_suffix_token_ids", special_suffix_ids)
     for suffix, value_index in (
         ("merge_left_token_ids", 0),
         ("merge_right_token_ids", 1),
@@ -1047,6 +1051,10 @@ def _write_source(
             f"  model->end_of_word_byte_token_ids = {symbol}_end_of_word_byte_token_ids;"
             if end_of_word_ids is not None
             else "  model->end_of_word_byte_token_ids = 0;",
+            f"  model->special_suffix_token_ids = {symbol}_special_suffix_token_ids;"
+            if special_suffix_ids
+            else "  model->special_suffix_token_ids = 0;",
+            f"  model->special_suffix_token_count = {len(special_suffix_ids)};",
             f"  model->normalizer_prepend_scalar = {scalar_or_none(normalizer['prepend'])};",
             "  model->normalizer_replace_from_scalar = "
             f"{scalar_or_none(normalizer['replace_from'])};",
@@ -1361,7 +1369,7 @@ def _parse_byte_level_model(model) -> str | None:
     _require(isinstance(model, dict) and model.get("type") == "BPE", "unsupported tokenizer model")
     suffix = model.get("end_of_word_suffix")
     _require(
-        model.get("byte_fallback") is False
+        model.get("byte_fallback", False) is False
         and not model.get("ignore_merges", False)
         and model.get("dropout") is None
         and model.get("continuing_subword_prefix") in (None, "")
@@ -1377,8 +1385,13 @@ def _parse_byte_level_model(model) -> str | None:
     return suffix or None
 
 
-def _byte_level_post_processor_bos(tokenizer: dict, vocab: dict[str, int]) -> int:
-    """The BOS ID of a `[BOS] $A` template, optionally after a ByteLevel step."""
+def _byte_level_post_processor(tokenizer: dict, vocab: dict[str, int]) -> tuple[int, list[int]]:
+    """The BOS ID and the IDs after the text of a single-sequence post processor.
+
+    Accepted: TemplateProcessing `[BOS] $A` followed by any special tokens,
+    and RobertaProcessing (`<cls> $A <sep>`; its trim_offsets and
+    add_prefix_space change only offsets), optionally after a ByteLevel step.
+    """
     processor = tokenizer.get("post_processor")
     if isinstance(processor, dict) and processor.get("type") == "Sequence":
         steps = processor.get("processors")
@@ -1391,28 +1404,52 @@ def _byte_level_post_processor_bos(tokenizer: dict, vocab: dict[str, int]) -> in
         )
         processor = steps[1]
     _require(
-        isinstance(processor, dict) and processor.get("type") == "TemplateProcessing",
+        isinstance(processor, dict)
+        and processor.get("type") in ("TemplateProcessing", "RobertaProcessing"),
         "unsupported tokenizer post processor",
     )
+    if processor["type"] == "RobertaProcessing":
+        ids = []
+        for field in ("cls", "sep"):
+            value = processor.get(field)
+            _require(
+                isinstance(value, list)
+                and len(value) == 2
+                and isinstance(value[0], str)
+                and vocab.get(value[0]) == value[1],
+                f"unsupported tokenizer post processor: {field} must be one vocabulary token",
+            )
+            ids.append(int(value[1]))
+        return ids[0], ids[1:]
     single = processor.get("single")
+    special_tokens = processor.get("special_tokens") or {}
+
+    def special_ids(item) -> list[int]:
+        name = item["SpecialToken"].get("id")
+        special = special_tokens.get(name)
+        _require(
+            isinstance(special, dict)
+            and isinstance(special.get("ids"), list)
+            and bool(special["ids"])
+            and isinstance(special.get("tokens"), list)
+            and len(special["tokens"]) == len(special["ids"])
+            and all(vocab.get(token) == token_id for token, token_id in zip(special["tokens"], special["ids"])),
+            f"unsupported tokenizer post processor: special token {name!r} is not in the vocabulary",
+        )
+        return [int(token_id) for token_id in special["ids"]]
+
     _require(
         isinstance(single, list)
-        and len(single) == 2
-        and isinstance(single[0], dict)
+        and len(single) >= 2
+        and all(isinstance(item, dict) for item in single)
         and isinstance(single[0].get("SpecialToken"), dict)
-        and single[1] == {"Sequence": {"id": "A", "type_id": 0}},
-        "unsupported tokenizer post processor: expected [BOS] $A",
+        and single[1] == {"Sequence": {"id": "A", "type_id": 0}}
+        and all(isinstance(item.get("SpecialToken"), dict) for item in single[2:]),
+        "unsupported tokenizer post processor: expected [BOS] $A and special tokens",
     )
-    name = single[0]["SpecialToken"].get("id")
-    special = (processor.get("special_tokens") or {}).get(name)
-    _require(
-        isinstance(special, dict)
-        and isinstance(special.get("ids"), list)
-        and len(special["ids"]) == 1
-        and vocab.get(name) == special["ids"][0],
-        "unsupported tokenizer post processor: BOS must be one vocabulary token",
-    )
-    return int(special["ids"][0])
+    bos = special_ids(single[0])
+    _require(len(bos) == 1, "unsupported tokenizer post processor: BOS must be one vocabulary token")
+    return bos[0], [token_id for item in single[2:] for token_id in special_ids(item)]
 
 
 def _overlap(left: str, right: str) -> bool:
@@ -1497,7 +1534,7 @@ def _compile_byte_level(
         sorted(vocab.values()) == list(range(len(vocab))),
         "tokenizer IDs must be dense from zero",
     )
-    bos_id = _byte_level_post_processor_bos(tokenizer, vocab)
+    bos_id, post_suffix_ids = _byte_level_post_processor(tokenizer, vocab)
     special_ids = {}
     for short, field in (("bos", "bos_token"), ("eos", "eos_token")):
         token = _token_content(config.get(field), field)
@@ -1625,6 +1662,7 @@ def _compile_byte_level(
             "tokenizers": unicode_normalizer["tables"]["tokenizers"],
         },
         "special_token_ids": special_ids,
+        "special_suffix_token_ids": post_suffix_ids,
         "added_tokens": [
             {
                 "id": token["id"],
@@ -1673,6 +1711,7 @@ def _compile_byte_level(
         split,
         unicode_normalizer,
         end_of_word_ids,
+        post_suffix_ids,
     )
     manifest_path = output / "manifest.json"
     manifest_path.write_text(

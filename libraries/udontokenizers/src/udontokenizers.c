@@ -496,6 +496,8 @@ static int32_t valid_model(const udontokenizers_model_t *model) {
       (model->normalizer_replace_from_scalar >= 0 &&
        model->normalizer_replace_to_scalar < 0) ||
       model->bos_token_id < -1 || model->added_token_count < 0 ||
+      model->special_suffix_token_count < 0 ||
+      (model->special_suffix_token_count && !model->special_suffix_token_ids) ||
       (model->added_token_count &&
        (!model->added_token_ids || !model->added_token_offsets ||
         !model->added_token_code_units)))
@@ -1230,7 +1232,16 @@ static udontokenizersStatus_t encoder_step(const udontokenizers_model_t *model,
     encoder->phase = UDONTOKENIZERS_PHASE_END_TEXT;
   }
   if (encoder->phase == UDONTOKENIZERS_PHASE_END_TEXT) {
+    int32_t index;
     split_end_encoder(model, encoder, workspace);
+    for (index = 0; encoder->add_special_tokens &&
+                    index < model->special_suffix_token_count;
+         ++index) {
+      status = append_symbol(encoder, workspace,
+                             -1 - model->special_suffix_token_ids[index]);
+      if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+        return fail(encoder, status);
+    }
     encoder->phase = model->end_of_word_byte_token_ids
                          ? UDONTOKENIZERS_PHASE_SUFFIX
                          : UDONTOKENIZERS_PHASE_LINK;
@@ -1398,6 +1409,7 @@ udontokenizersStatus_t udontokenizersEncoderBeginRaw(
   encoder->position_bits = 31;
   encoder->position_mask = 0x7fffffff;
   encoder->status = UDONTOKENIZERS_STATUS_SUCCESS;
+  encoder->add_special_tokens = add_special_tokens != 0;
   encoder->text_count = 0;
   encoder->normalize_stage = UDONTOKENIZERS_NORMALIZE_COMPOSE;
   encoder->normalize_cursor = 0;

@@ -169,6 +169,10 @@ typedef struct udontokenizers_model {
    * its character followed by the suffix, which the last character of
    * every pre-tokenizer piece becomes before merging. Null without one. */
   const int32_t *end_of_word_byte_token_ids;
+  /* The special tokens the post processor adds after the text when an
+   * encoder is begun with special tokens (the EOS of `[BOS] $A [EOS]`). */
+  const int32_t *special_suffix_token_ids;
+  int32_t special_suffix_token_count;
 } udontokenizers_model_t;
 
 /* Encoder workspace: caller-owned int32 words used while one text is encoded.
@@ -251,6 +255,8 @@ typedef struct udontokenizers_encoder {
   int32_t normalize_cursor;
   int32_t normalize_position;
   int32_t normalize_units;
+  /* Whether the post processor's special tokens surround the text. */
+  int32_t add_special_tokens;
 } udontokenizers_encoder_t;
 
 udontokenizersStatus_t udontokenizersEncoderBeginRaw(

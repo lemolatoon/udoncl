@@ -991,6 +991,20 @@ add_test(NAME udontokenizers-end-of-word-oracle
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-end-of-word-oracle"
     "${CMAKE_C_COMPILER}"
 )
+add_test(NAME udontokenizers-post-processor-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_post_processor_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-post-processor-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME clip-tokenizer-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/clip_tokenizer_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/clip-tokenizer-oracle"
+    "${CMAKE_C_COMPILER}"
+)
 add_test(NAME lfm2-tokenizer-chat
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_chat.py"
