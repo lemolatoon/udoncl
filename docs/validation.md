@@ -12,7 +12,25 @@ SAXPY entry below calls the former `run_saxpy` export (`RunSaxpy`), which
 Current Unity validation runs through the commit validation service described
 in [validation/unity-ci.md](validation/unity-ci.md); the real-TinyLlama gates
 run through `scripts/tinyllama_gates.py` (see the 2026-11-25 entry), and so
-does the real LFM2 chat gate (2026-11-27 entry).
+does the real LFM2 chat gate (2026-11-27 entry) and the SD 1.5 VAE gate
+(2026-12-03 entry).
+
+## SD 1.5 VAE example gate (2026-12-03)
+
+`scripts/tinyllama_gates.py` also builds the Stable Diffusion 1.5 VAE
+decoder example: build target `sd-vae` (`examples/sd` at a 64 x 64 latent,
+a 512 x 512 image, configured in its own tree with the cached weights of
+`scripts/fetch_sd15_vae.py`) and gate `sdvae`. Its oracle (`sd-vae`) is
+`tests/boundary/sd_vae_oracle.py`: ONNX Runtime on the decoder graph and the
+fixed latent of the configured tree. The fixture decodes the fixed latent
+through `UdonclSdVaeBinding` (StartInitialize, StartRun, StartReadSample of
+786432 words, TryDispose) and requires every word within
+0.005 + 0.005 |expected| of the oracle. It passed in Unity 2022.3.22f1 with
+the Worlds SDK (D3D11, unpaced) on 402eda4e with float32 weights (largest
+error 7.3e-5, no mismatch) and on 61fb1c4b with the int8 per-channel
+weights the example now stores (largest error 9.0e-5 against ONNX Runtime
+on the same int8 graph, no mismatch), whose DequantizeLinear nodes run on
+the Device every run.
 
 ## LFM2 chat example gate (2026-11-27)
 
