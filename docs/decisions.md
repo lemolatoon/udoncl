@@ -92,7 +92,8 @@ A separate static graphics runtime library implements the generated Host's
 external C dispatch ABI. Binding values derive from the shared Manifest; the
 library owns handle/generation checks, scalar copies, actual fragment rendering
 and synchronous completion/readback. Linux uses software Vulkan/Lavapipe and
-Windows uses Direct3D11/WARP. Shader SPIR-V is only a Linux native-test artifact;
+Windows uses Direct3D11/WARP. Large SD model runs (examples/sd/run_native.py) force the hardware D3D11 adapter because WARP cannot finish them; everything else stays on WARP.
+Shader SPIR-V is only a Linux native-test artifact;
 production Device output remains direct HLSL/ShaderLab. The original boundary
 bundle and Unity readiness state are preserved.
 

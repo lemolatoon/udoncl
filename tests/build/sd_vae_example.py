@@ -226,6 +226,53 @@ class UnetGeneratorTests(unittest.TestCase):
         types = {item.name: item.data_type for item in onnx.load(str(path)).graph.initializer}
         self.assertEqual(types["conv_in.weight.quantized"], onnx.TensorProto.INT8)
 
+
+class NativeDeviceTests(unittest.TestCase):
+    """Large SD runs take the hardware D3D11 adapter and never WARP."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tests/boundary"))
+
+    def test_hardware_unless_an_adapter_is_named(self):
+        from onnx_native_harness import hardware_device
+
+        self.assertEqual(hardware_device({}, "win32"), "hardware")
+        self.assertEqual(hardware_device({"UDONCL_NATIVE_D3D11_DEVICE": "hardware"}, "win32"), "hardware")
+        self.assertEqual(
+            hardware_device({"UDONCL_NATIVE_D3D11_DEVICE": "hardware:RTX 4070"}, "win32"), "hardware:RTX 4070"
+        )
+
+    def test_warp_and_other_values_are_refused(self):
+        from onnx_native_harness import hardware_device
+
+        for value in ("warp", "hardware:", "software", "Hardware"):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, "needs the hardware adapter"):
+                hardware_device({"UDONCL_NATIVE_D3D11_DEVICE": value}, "win32")
+        with self.assertRaisesRegex(RuntimeError, "D3D11 hardware renderer"):
+            hardware_device({}, "linux")
+
+    @unittest.skipUnless(sys.platform == "win32", "the D3D11 renderer is Windows-only")
+    def test_harness_passes_the_device_to_its_runs(self):
+        from onnx_native_harness import Harness
+
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Harness("c", "o", "f", "r", directory, device="hardware:RTX")
+            self.assertEqual(harness.environment["UDONCL_NATIVE_D3D11_DEVICE"], "hardware:RTX")
+
+    def test_runner_refuses_warp_before_compiling(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, ROOT / "examples/sd/run_native.py", Path(directory) / "missing.onnx",
+                 "--build-dir", Path(directory) / "no-build", "--output", Path(directory) / "out",
+                 "--reference", Path(directory) / "missing.npy"],
+                capture_output=True, text=True, env={**os.environ, "UDONCL_NATIVE_D3D11_DEVICE": "warp"},
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("WARP cannot finish it", result.stderr)
+            self.assertFalse((Path(directory) / "out").exists())
+
 class GateTests(unittest.TestCase):
     EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
 

@@ -86,3 +86,19 @@ continue the latent stream of the VAE example (`sd_unet_inputs.h`).
 Self-attention at a 64 x 64 latent has scores of 268435456 words; the
 compiler computes them in chunks of four (batch, head) pairs, each one
 Device buffer.
+
+## Native runs
+
+`run_native.py` compiles a generated or exported model with the tools of a
+build tree and runs it once natively against a NumPy reference (for
+example ONNX Runtime's output):
+
+```text
+python examples/sd/run_native.py unet.onnx --build-dir build --output out     --input sample=sample.npy --input timestep=timestep.npy     --input encoder_hidden_states=context.npy --reference ort.npy
+```
+
+A full-width model at its real size does not finish on the WARP software
+device that CTest uses, so this runner always takes the hardware D3D11
+adapter (`UDONCL_NATIVE_D3D11_DEVICE=hardware`; `hardware:NAME` picks an
+adapter by name). It refuses WARP and fails, rather than falling back,
+when no hardware adapter exists. The SD tests in CTest need no GPU.

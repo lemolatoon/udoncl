@@ -27,6 +27,33 @@ ROOT = Path(__file__).resolve().parents[2]
 POISON = 0x7FC00001
 
 
+DEVICE_VARIABLE = "UDONCL_NATIVE_D3D11_DEVICE"
+
+
+def hardware_device(environment=None, platform=None):
+    """The UDONCL_NATIVE_D3D11_DEVICE of a native run that must use the GPU.
+
+    A large model (a full-width SD UNet, VAE or CLIP at its real size) does
+    not finish on the WARP software device, so its runs take the hardware
+    adapter: "hardware" unless the environment already names one as
+    "hardware:NAME". WARP, any other value and platforms without the D3D11
+    renderer are refused rather than run where they cannot finish. The
+    renderer itself fails when no hardware adapter exists; nothing falls
+    back to WARP. Every other native run keeps the WARP default.
+    """
+    environment = os.environ if environment is None else environment
+    platform = sys.platform if platform is None else platform
+    if platform != "win32":
+        raise RuntimeError("a large model's native run needs the Windows D3D11 hardware renderer")
+    value = environment.get(DEVICE_VARIABLE, "")
+    if value in ("", "hardware") or (value.startswith("hardware:") and len(value) > len("hardware:")):
+        return value or "hardware"
+    raise RuntimeError(
+        f"{DEVICE_VARIABLE}={value!r}: a large model's native run needs the hardware adapter "
+        "(hardware or hardware:NAME); WARP cannot finish it"
+    )
+
+
 def float_words(values):
     return list(struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values)))
 
@@ -43,13 +70,18 @@ def read_words(path):
 class Harness:
     """The tools of one native test and its output directory."""
 
-    def __init__(self, compiler, optimizer, frontend, runner, output):
+    def __init__(self, compiler, optimizer, frontend, runner, output, device=None):
+        """`device`, when given, is the UDONCL_NATIVE_D3D11_DEVICE of the
+        runs (see hardware_device); otherwise the environment's, WARP by
+        default."""
         self.compiler = compiler
         self.optimizer = optimizer
         self.frontend = frontend
         self.runner = runner
         self.output = Path(output)
         self.environment = dict(os.environ)
+        if device is not None:
+            self.environment[DEVICE_VARIABLE] = device
         if sys.platform != "win32":
             icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
             assert icds, "install mesa-vulkan-drivers and libvulkan-dev"
