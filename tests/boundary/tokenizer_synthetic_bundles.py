@@ -6,7 +6,9 @@ Face `tokenizers` loads, so one component (normalizer, pre-tokenizer, ...)
 can be compared with the reference in isolation. The vocabulary is the 256
 ByteLevel characters (IDs 0-255), the added tokens `<s>` (256, special),
 `</s>` (257, special) and `hello` (258, normalized), and three merges:
-`h e`, `l l` and `he ll` (259-261).
+`h e`, `l l` and `he ll` (259-261). With `end_of_word`, the model's
+end_of_word_suffix is `</w>`: each ByteLevel character followed by `</w>`
+is a token (262-517), and the merges `l o</w>` and `hell o</w>` follow.
 """
 
 from __future__ import annotations
@@ -72,9 +74,16 @@ def write_bundle(
     pre_tokenizer=ISOLATED_PRE_TOKENIZER,
     model_options=None,
     post_processor=None,
+    end_of_word=False,
 ) -> Path:
-    vocab = {character: index for index, character in enumerate(byte_level_alphabet())}
+    alphabet = byte_level_alphabet()
+    vocab = {character: index for index, character in enumerate(alphabet)}
     vocab.update({"<s>": 256, "</s>": 257, "hello": 258, "he": 259, "ll": 260, "hell": 261})
+    merges = ["h e", "l l", "he ll"]
+    if end_of_word:
+        vocab.update({character + "</w>": 262 + index for index, character in enumerate(alphabet)})
+        vocab.update({"lo</w>": 518, "hello</w>": 519})
+        merges += ["l o</w>", "hell o</w>"]
     added = [
         {"id": 256, "content": "<s>", "single_word": False, "lstrip": False, "rstrip": False,
          "normalized": False, "special": True},
@@ -98,13 +107,13 @@ def write_bundle(
         "type": "BPE",
         "dropout": None,
         "unk_token": None,
-        "continuing_subword_prefix": None,
-        "end_of_word_suffix": None,
+        "continuing_subword_prefix": "" if end_of_word else None,
+        "end_of_word_suffix": "</w>" if end_of_word else None,
         "fuse_unk": False,
         "byte_fallback": False,
         "ignore_merges": False,
         "vocab": vocab,
-        "merges": ["h e", "l l", "he ll"],
+        "merges": merges,
     }
     model.update(model_options or {})
     tokenizer = {
@@ -254,3 +263,89 @@ def compile_harness(compiler_path: Path, root: Path, output: Path, sources, incl
         command += [*sources, root / "libraries/udontokenizers/src/udontokenizers.c", "-o", executable]
     subprocess.run([str(item) for item in command], check=True, cwd=output)
     return executable
+
+
+def write_encode_cases(cases: CaseWriter, reference, texts) -> None:
+    """The cases ENCODE_HARNESS reads for one model: each text's UTF-16 code
+    units and its Hugging Face token IDs with and without special tokens."""
+    cases.word(len(texts))
+    for text in texts:
+        cases.sequence(utf16_units(text))
+        cases.sequence(reference.encode(text, add_special_tokens=True).ids)
+        cases.sequence(reference.encode(text, add_special_tokens=False).ids)
+
+
+# C functions of a harness that encodes each case of write_encode_cases
+# whole (udontokenizersEncodeRaw, or Begin/Append/Finish without special
+# tokens) and in bounded slices (one code unit per Append, one unit of work
+# per Step) and compares the IDs. Needs WORDS, workspace, ids and text.
+ENCODE_HARNESS = r"""
+static udontokenizersStatus_t encode_sliced(const udontokenizers_model_t *model,
+                                            udon_string_t string, int32_t special,
+                                            int32_t *count) {
+  udontokenizers_encoder_t encoder;
+  int32_t position = 0;
+  int32_t finished = 0;
+  int32_t index;
+  udontokenizersStatus_t status =
+      udontokenizersEncoderBeginRaw(model, &encoder, workspace, WORDS, special);
+  while (status == UDONTOKENIZERS_STATUS_SUCCESS && !finished)
+    status = udontokenizersEncoderAppendPartRaw(model, &encoder, string, &position, 1,
+                                                &finished, workspace);
+  finished = 0;
+  while (status == UDONTOKENIZERS_STATUS_SUCCESS && !finished)
+    status = udontokenizersEncoderStepRaw(model, &encoder, workspace, 1, &finished);
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = udontokenizersEncoderFinishRaw(model, &encoder, workspace, count);
+  for (index = 0; status == UDONTOKENIZERS_STATUS_SUCCESS && index < *count; ++index)
+    ids[index] = workspace[index];
+  return status;
+}
+
+static udontokenizersStatus_t encode_whole(const udontokenizers_model_t *model,
+                                           udon_string_t string, int32_t special,
+                                           int32_t *count) {
+  udontokenizers_encoder_t encoder;
+  int32_t index;
+  udontokenizersStatus_t status;
+  if (special)
+    return udontokenizersEncodeRaw(model, string, ids, WORDS, count, workspace, WORDS);
+  status = udontokenizersEncoderBeginRaw(model, &encoder, workspace, WORDS, 0);
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = udontokenizersEncoderAppendRaw(model, &encoder, string, workspace);
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = udontokenizersEncoderFinishRaw(model, &encoder, workspace, count);
+  for (index = 0; status == UDONTOKENIZERS_STATUS_SUCCESS && index < *count; ++index)
+    ids[index] = workspace[index];
+  return status;
+}
+
+static int check_encode(const udontokenizers_model_t *model, const char *label) {
+  int failures = 0;
+  int32_t cases = next_word();
+  int32_t index;
+  for (index = 0; index < cases; ++index) {
+    const int32_t *input;
+    const int32_t *expected[2];
+    int32_t length = next_sequence(&input);
+    int32_t expected_count[2];
+    int32_t special;
+    udon_string_native_t string = make_string(text, input, length);
+    expected_count[1] = next_sequence(&expected[1]);
+    expected_count[0] = next_sequence(&expected[0]);
+    for (special = 0; special < 2; ++special) {
+      int32_t count = -1;
+      udontokenizersStatus_t status = encode_whole(model, &string, special, &count);
+      if (compare(label, index * 4 + special, status, ids, count, expected[special],
+                  expected_count[special]))
+        ++failures;
+      count = -1;
+      status = encode_sliced(model, &string, special, &count);
+      if (compare(label, index * 4 + 2 + special, status, ids, count, expected[special],
+                  expected_count[special]))
+        ++failures;
+    }
+  }
+  return failures;
+}
+"""

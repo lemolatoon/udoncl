@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 
-COMPILER_ABI = 10
+COMPILER_ABI = 11
 # Odd multiplier of the merge index hash; halved for very large token IDs.
 MERGE_HASH_MULTIPLIER = 40503
 REQUIRED_ASSETS = (
@@ -911,6 +911,7 @@ def _write_source(
     chat: dict[str, object] | None,
     split: dict | None = None,
     unicode_normalizer: dict | None = None,
+    end_of_word_ids: list[int] | None = None,
 ) -> None:
     lines = [f'#include "{symbol}.h"', ""]
     if scalars:
@@ -932,6 +933,8 @@ def _write_source(
     for offset in range(0, 256, 8):
         lines.append("  " + ", ".join(str(value) for value in byte_ids[offset : offset + 8]) + ",")
     lines.extend(["};", ""])
+    if end_of_word_ids is not None:
+        _int_table(lines, "int32_t", f"{symbol}_end_of_word_byte_token_ids", end_of_word_ids, 8)
     for suffix, value_index in (
         ("merge_left_token_ids", 0),
         ("merge_right_token_ids", 1),
@@ -1041,6 +1044,9 @@ def _write_source(
             f"  model->merge_ranks = {symbol}_merge_ranks;",
             f"  model->merge_count = {len(merges)};",
             f"  model->byte_token_ids = {symbol}_byte_token_ids;",
+            f"  model->end_of_word_byte_token_ids = {symbol}_end_of_word_byte_token_ids;"
+            if end_of_word_ids is not None
+            else "  model->end_of_word_byte_token_ids = 0;",
             f"  model->normalizer_prepend_scalar = {scalar_or_none(normalizer['prepend'])};",
             "  model->normalizer_replace_from_scalar = "
             f"{scalar_or_none(normalizer['replace_from'])};",
@@ -1344,18 +1350,31 @@ def _parse_byte_level_decoder(tokenizer: dict) -> None:
     )
 
 
-def _parse_byte_level_model(model) -> None:
+def _parse_byte_level_model(model) -> str | None:
+    """The BPE model's end_of_word_suffix, or None.
+
+    A ByteLevel model has a token for every byte character (checked by the
+    caller), and with a suffix one for every byte character followed by it,
+    so an unk_token is never used. An empty continuing_subword_prefix equals
+    none: merging strips nothing from the right token.
+    """
     _require(isinstance(model, dict) and model.get("type") == "BPE", "unsupported tokenizer model")
+    suffix = model.get("end_of_word_suffix")
     _require(
         model.get("byte_fallback") is False
         and not model.get("ignore_merges", False)
         and model.get("dropout") is None
-        and model.get("unk_token") is None
-        and not model.get("continuing_subword_prefix")
-        and not model.get("end_of_word_suffix"),
-        "unsupported ByteLevel BPE model: byte_fallback, ignore_merges, dropout, "
-        "unk_token, continuing_subword_prefix and end_of_word_suffix must be unset",
+        and model.get("continuing_subword_prefix") in (None, "")
+        and (suffix is None or isinstance(suffix, str)),
+        "unsupported ByteLevel BPE model: byte_fallback, ignore_merges, dropout "
+        "and continuing_subword_prefix must be unset",
     )
+    unk = model.get("unk_token")
+    _require(
+        unk is None or (isinstance(unk, str) and unk in (model.get("vocab") or {})),
+        "unsupported ByteLevel BPE model: unk_token is not in the vocabulary",
+    )
+    return suffix or None
 
 
 def _byte_level_post_processor_bos(tokenizer: dict, vocab: dict[str, int]) -> int:
@@ -1468,7 +1487,7 @@ def _compile_byte_level(
     )
     _parse_byte_level_decoder(tokenizer)
     model = tokenizer.get("model")
-    _parse_byte_level_model(model)
+    end_of_word_suffix = _parse_byte_level_model(model)
     vocab = model.get("vocab")
     merges_json = model.get("merges")
     _require(isinstance(vocab, dict), "tokenizer BPE vocabulary is missing")
@@ -1521,6 +1540,16 @@ def _compile_byte_level(
             character in vocab, f"byte-level token is missing for byte 0x{value:02X}"
         )
         byte_ids.append(int(vocab[character]))
+    end_of_word_ids = None
+    if end_of_word_suffix is not None:
+        # The last character of a word carries the suffix (Hugging Face BPE).
+        end_of_word_ids = []
+        for value, character in enumerate(alphabet):
+            _require(
+                character + end_of_word_suffix in vocab,
+                f"BPE end_of_word_suffix token is missing for byte 0x{value:02X}",
+            )
+            end_of_word_ids.append(int(vocab[character + end_of_word_suffix]))
     merges = sorted(
         (_parse_merge(value, rank, vocab) for rank, value in enumerate(merges_json)),
         key=lambda merge: (merge[0], merge[1]),
@@ -1575,6 +1604,7 @@ def _compile_byte_level(
         "vocab_count": len(vocab),
         "byte_token_count": len(byte_ids),
         "merge_count": len(merges),
+        "end_of_word_suffix": end_of_word_suffix,
         "max_encoder_symbols": max_encoder_symbols,
         "max_piece_code_units": max_piece_code_units,
         "pre_tokenizer": {
@@ -1642,6 +1672,7 @@ def _compile_byte_level(
         chat,
         split,
         unicode_normalizer,
+        end_of_word_ids,
     )
     manifest_path = output / "manifest.json"
     manifest_path.write_text(

@@ -588,8 +588,9 @@ class TokenizerTableCompilerTests(unittest.TestCase):
             {"ignore_merges": True},
             {"dropout": 0.1},
             {"continuing_subword_prefix": "##"},
+            # No suffix token for any byte; an unk_token outside the vocabulary.
             {"end_of_word_suffix": "</w>"},
-            {"unk_token": "<|pad|>"},
+            {"unk_token": "<|absent|>"},
         ):
             self._assert_byte_level_rejected("BPE", model_overrides=overrides)
 

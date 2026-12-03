@@ -13,6 +13,9 @@
 #define UDONTOKENIZERS_PHASE_NORMALIZE 5
 /* The text is symbols; the pre-tokenizer's last piece ends. */
 #define UDONTOKENIZERS_PHASE_END_TEXT 6
+/* Byte symbols become tokens, the last of each piece with the BPE
+ * end_of_word_suffix (models with one). */
+#define UDONTOKENIZERS_PHASE_SUFFIX 7
 
 /* ByteLevel split scanner states (udontokenizers_encoder_t.split_state).
  * Each state is the part of the current piece seen so far. */
@@ -100,9 +103,14 @@ append_fallback(const udontokenizers_model_t *model,
     bytes[3] = (uint8_t)(0x80 | (scalar & 0x3f));
     length = 4;
   }
+  /* With an end_of_word_suffix the symbols are the bytes until the pieces
+   * are known (UDONTOKENIZERS_PHASE_SUFFIX). */
   for (index = 0; index < length; ++index) {
     udontokenizersStatus_t status =
-        append_symbol(encoder, workspace, model->byte_token_ids[bytes[index]]);
+        append_symbol(encoder, workspace,
+                      model->end_of_word_byte_token_ids
+                          ? (int32_t)bytes[index]
+                          : model->byte_token_ids[bytes[index]]);
     if (status != UDONTOKENIZERS_STATUS_SUCCESS)
       return status;
   }
@@ -492,7 +500,9 @@ static int32_t valid_model(const udontokenizers_model_t *model) {
        (!model->added_token_ids || !model->added_token_offsets ||
         !model->added_token_code_units)))
     return 0;
-  if (!valid_normalizer(model))
+  if (!valid_normalizer(model) ||
+      (model->end_of_word_byte_token_ids &&
+       model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_NONE))
     return 0;
   if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT ||
       model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS)
@@ -1221,10 +1231,35 @@ static udontokenizersStatus_t encoder_step(const udontokenizers_model_t *model,
   }
   if (encoder->phase == UDONTOKENIZERS_PHASE_END_TEXT) {
     split_end_encoder(model, encoder, workspace);
-    encoder->phase = UDONTOKENIZERS_PHASE_LINK;
+    encoder->phase = model->end_of_word_byte_token_ids
+                         ? UDONTOKENIZERS_PHASE_SUFFIX
+                         : UDONTOKENIZERS_PHASE_LINK;
     encoder->cursor = 0;
     encoder->heap_count = 0;
     count = encoder->count;
+  }
+  if (encoder->phase == UDONTOKENIZERS_PHASE_SUFFIX) {
+    int32_t cursor = encoder->cursor;
+    for (; cursor < count; ++cursor) {
+      int32_t symbol = workspace[cursor];
+      if (work >= max_work) {
+        encoder->cursor = cursor;
+        return UDONTOKENIZERS_STATUS_SUCCESS;
+      }
+      ++work;
+      /* A byte symbol ends a piece before a piece start, an added token or
+       * the end. */
+      if (symbol >= 0) {
+        int32_t next = cursor + 1 < count ? workspace[cursor + 1] : -1;
+        int32_t value = symbol & UDONTOKENIZERS_TOKEN_MASK;
+        workspace[cursor] = (symbol & UDONTOKENIZERS_PIECE_START) |
+                            (next < 0 || (next & UDONTOKENIZERS_PIECE_START)
+                                 ? model->end_of_word_byte_token_ids[value]
+                                 : model->byte_token_ids[value]);
+      }
+    }
+    encoder->phase = UDONTOKENIZERS_PHASE_LINK;
+    encoder->cursor = 0;
   }
   if (encoder->phase == UDONTOKENIZERS_PHASE_LINK) {
     int32_t cursor = encoder->cursor;

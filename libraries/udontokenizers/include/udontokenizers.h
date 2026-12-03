@@ -165,6 +165,10 @@ typedef struct udontokenizers_model {
    * Hugging Face added token with `normalized: true`; its code units are
    * then the normalized content. Null when every token is raw. */
   const int32_t *added_token_normalized;
+  /* BPE end_of_word_suffix of a BYTE_LEVEL_* model: per byte, the token of
+   * its character followed by the suffix, which the last character of
+   * every pre-tokenizer piece becomes before merging. Null without one. */
+  const int32_t *end_of_word_byte_token_ids;
 } udontokenizers_model_t;
 
 /* Encoder workspace: caller-owned int32 words used while one text is encoded.
