@@ -84,6 +84,12 @@ udoncl_add_unity_library(sd-vae
 # classifier-free guidance) at the latent side above.
 set(UDONCL_SD_UNET_WEIGHTS "" CACHE FILEPATH
   "The SD 1.5 UNet fp16 safetensors file (scripts/fetch_sd15_weights.py unet)")
+set(UDONCL_SD_UNET_WEIGHT_TYPE int4 CACHE STRING
+  "Stored type of the UNet's convolution and linear weights: int4 (blocks of 32 input channels; conv_in and conv_out int8), int8 or float32")
+set_property(CACHE UDONCL_SD_UNET_WEIGHT_TYPE PROPERTY STRINGS int4 int8 float32)
+if(NOT UDONCL_SD_UNET_WEIGHT_TYPE MATCHES "^(int4|int8|float32)$")
+  message(FATAL_ERROR "UDONCL_SD_UNET_WEIGHT_TYPE must be int4, int8 or float32")
+endif()
 if(UDONCL_SD_UNET_WEIGHTS)
   if(NOT EXISTS "${UDONCL_SD_UNET_WEIGHTS}")
     message(FATAL_ERROR "UDONCL_SD_UNET_WEIGHTS does not exist")
@@ -98,7 +104,7 @@ if(UDONCL_SD_UNET_WEIGHTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/generate_unet_onnx.py"
             "${UDONCL_SD_UNET_WEIGHTS}" -o "${unet_model}"
             --latent-side ${UDONCL_SD_LATENT_SIDE} --batch 2
-            --weight-type ${UDONCL_SD_VAE_WEIGHT_TYPE}
+            --weight-type ${UDONCL_SD_UNET_WEIGHT_TYPE}
             --inputs-header "${CMAKE_CURRENT_BINARY_DIR}/sd_unet_inputs.h"
             --inputs-raw "${CMAKE_CURRENT_BINARY_DIR}/sd_unet_inputs"
     RESULT_VARIABLE result

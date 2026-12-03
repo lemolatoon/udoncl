@@ -391,6 +391,11 @@ class UnetGateTests(unittest.TestCase):
             self.assertEqual(out.tobytes(), (arrays["sample"] + np.float32(981.0)).tobytes())
 
 
+    def test_unet_weights_are_int4_by_default(self):
+        cmake = (ROOT / "examples/sd/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("set(UDONCL_SD_UNET_WEIGHT_TYPE int4 CACHE STRING", cmake)
+        self.assertIn("--weight-type ${UDONCL_SD_UNET_WEIGHT_TYPE}", cmake)
+
     def test_oracle_keeps_the_int4_arithmetic(self):
         """ONNX Runtime's default optimizations turn an int4 DequantizeLinear
         and MatMul into MatMulNBits with lower-precision activations; the

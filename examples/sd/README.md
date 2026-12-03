@@ -68,10 +68,14 @@ With `-DUDONCL_SD_UNET_WEIGHTS=<diffusion_pytorch_model.fp16.safetensors>`
 `sd-unet`: one denoising step of the SD 1.5 UNet in `sd_unet.c`, whose U#
 binding is `UdonclSdUnetBinding` (program `sd_unet`).
 `generate_unet_onnx.py` writes the UNet graph at configure time from the
-fp16 weights (opset 17, the operators of PyTorch's export, without torch;
-it needs NumPy), with the same `UDONCL_SD_VAE_WEIGHT_TYPE` (int8 per output
-channel by default), for batch 2 (the conditional and unconditional halves
-of classifier-free guidance) at `UDONCL_SD_LATENT_SIDE`.
+fp16 weights (the operators of PyTorch's opset 17 export, without torch;
+it needs NumPy) for batch 2 (the conditional and unconditional halves of
+classifier-free guidance) at `UDONCL_SD_LATENT_SIDE`.
+`UDONCL_SD_UNET_WEIGHT_TYPE` stores its convolution and linear weights as
+`int4` by default: signed int4 (opset 21) with one float32 scale per block
+of 32 input channels, read through a blocked `DequantizeLinear`, except
+conv_in and conv_out, which stay int8 per output channel; about 0.54 GB
+instead of 0.86 GB as int8 (`int8`) or 3.4 GB as `float32`.
 
 | Export | Meaning |
 | --- | --- |
