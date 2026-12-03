@@ -320,8 +320,10 @@ cl::opt<std::string>
     hostLLVM("host-llvm",
              cl::desc("Host LLVM IR from C; runtime-free when paired with "
                       "--host-library-llvm"));
-cl::opt<std::string>
-    hostMLIR("host-mlir", cl::desc("Typed Host MLIR for compiler validation"));
+cl::list<std::string> hostMLIR(
+    "host-mlir",
+    cl::desc("Typed Host MLIR; the ONNX Host of one model, may be repeated "
+             "for several models, which vrc-link-onnx-hosts links in order"));
 cl::opt<std::string> hostLibraryLLVM(
     "host-library-llvm",
     cl::desc("OpenCL AOT runtime LLVM IR linked after Host analysis"));
@@ -345,9 +347,10 @@ cl::opt<std::string>
 cl::opt<int64_t> baseMutableHandleCapacity(
     "base-mutable-handle-capacity",
     cl::desc("ONNX-generated mutable handle capacity"), cl::init(0));
-cl::opt<std::string> staticTensorDirectory(
+cl::list<std::string> staticTensorDirectory(
     "static-tensor-directory",
-    cl::desc("Directory containing external ONNX static tensor payloads"));
+    cl::desc("Directory containing external ONNX static tensor payloads; "
+             "one per --host-mlir, in the same order"));
 cl::opt<std::string> deviceLLVM("device-llvm",
                                 cl::desc("Device LLVM IR from OpenCL C"));
 cl::opt<std::string> deviceMLIR(
@@ -1449,19 +1452,19 @@ std::optional<json::Value> mlirAttributeToJson(mlir::Attribute attribute) {
 }
 
 /// The `onnx_binding` entry of the manifest of an ONNX Host, as
-/// vrc-describe-onnx-binding-manifest describes it, or nothing for a Host
+/// vrc-describe-onnx-binding-manifest describes it (the `onnx_bindings`
+/// array of every model of a Host of several models), or nothing for a Host
 /// without ONNX binding metadata.
-FailureOr<std::optional<json::Value>>
+FailureOr<std::optional<std::pair<std::string, json::Value>>>
 unityOnnxBindingManifest(ModuleOp module) {
   PassManager describe(module.getContext());
   describe.enableVerifier(false);
   describe.addPass(::vrc::createDescribeONNXBindingManifestPass());
   if (failed(describe.run(module)))
     return failure();
-  auto entry =
-      module->getAttrOfType<DictionaryAttr>("vrc.onnx_binding_manifest");
+  mlir::Attribute entry = module->getAttr("vrc.onnx_binding_manifest");
   if (!entry)
-    return std::optional<json::Value>();
+    return std::optional<std::pair<std::string, json::Value>>();
   // The description is an input of the artifact, not Host IR.
   module->removeAttr("vrc.onnx_binding_manifest");
   auto value = mlirAttributeToJson(entry);
@@ -1469,7 +1472,9 @@ unityOnnxBindingManifest(ModuleOp module) {
     module.emitError("ONNX binding manifest is not serializable");
     return failure();
   }
-  return std::optional<json::Value>(std::move(*value));
+  return std::optional<std::pair<std::string, json::Value>>(std::make_pair(
+      std::string(isa<ArrayAttr>(entry) ? "onnx_bindings" : "onnx_binding"),
+      std::move(*value)));
 }
 
 /// Reads the UdonCL annotations of a linked Host LLVM module and erases their
@@ -2597,6 +2602,55 @@ FailureOr<OwningOpRef<ModuleOp>> extractSynthesizedUnityKernels(
   }
   return device;
 }
+
+/// The Host MLIR of --host-mlir. The ONNX Hosts of several models are
+/// linked into one (vrc-link-onnx-hosts), model k being the k-th file.
+OwningOpRef<ModuleOp> parseHostMLIR(MLIRContext &context) {
+  if (hostMLIR.size() == 1)
+    return parseSourceFile<ModuleOp>(hostMLIR.front(), &context);
+  if (!staticTensorDirectory.empty() &&
+      staticTensorDirectory.size() != hostMLIR.size()) {
+    errs() << hostMLIR.size()
+           << " --host-mlir need one --static-tensor-directory each, but "
+           << staticTensorDirectory.size() << " are given\n";
+    return nullptr;
+  }
+  OwningOpRef<ModuleOp> linked =
+      ModuleOp::create(FileLineColLoc::get(&context, hostMLIR.front(), 0, 0));
+  for (const std::string &path : hostMLIR) {
+    OwningOpRef<ModuleOp> model = parseSourceFile<ModuleOp>(path, &context);
+    if (!model)
+      return nullptr;
+    linked->getBody()->push_back(model.release());
+  }
+  PassManager linking(&context);
+  linking.addPass(::vrc::createLinkONNXHostsPass());
+  if (failed(linking.run(*linked)))
+    return nullptr;
+  return linked;
+}
+
+/// The directory and the file id of the external bytes of the static
+/// tensor record `tensor`: those of its model when the Hosts are linked
+/// (`source_model`, `source_id`), otherwise its id in the only directory.
+std::optional<std::pair<StringRef, int64_t>>
+staticTensorSource(DictionaryAttr tensor) {
+  auto id = tensor ? tensor.getAs<IntegerAttr>("id") : IntegerAttr();
+  auto model =
+      tensor ? tensor.getAs<IntegerAttr>("source_model") : IntegerAttr();
+  auto sourceId =
+      tensor ? tensor.getAs<IntegerAttr>("source_id") : IntegerAttr();
+  if (model && sourceId) {
+    if (model.getInt() < 0 ||
+        static_cast<uint64_t>(model.getInt()) >= staticTensorDirectory.size())
+      return std::nullopt;
+    return std::make_pair(StringRef(staticTensorDirectory[model.getInt()]),
+                          sourceId.getInt());
+  }
+  if (!id || staticTensorDirectory.empty())
+    return std::nullopt;
+  return std::make_pair(StringRef(staticTensorDirectory.front()), id.getInt());
+}
 } // namespace
 int main(int argc, char **argv) {
   InitLLVM init(argc, argv);
@@ -2828,7 +2882,7 @@ int main(int argc, char **argv) {
     // The Host MLIR may carry synthesized Device kernels; they leave it here
     // and join the configured library kernels.
     if (!hostMLIR.empty()) {
-      module = parseSourceFile<ModuleOp>(hostMLIR, &context);
+      module = parseHostMLIR(context);
       if (!module || failed(verify(*module)))
         return 1;
       auto extracted = extractSynthesizedUnityKernels(
@@ -3494,7 +3548,7 @@ int main(int argc, char **argv) {
     if (failed(onnxBinding))
       return 1;
     if (*onnxBinding)
-      manifest["onnx_binding"] = std::move(**onnxBinding);
+      manifest[(*onnxBinding)->first] = std::move((*onnxBinding)->second);
     bool usesAsyncCommands = false;
     module->walk([&](Operation *operation) {
       usesAsyncCommands |=
@@ -3818,10 +3872,11 @@ int main(int argc, char **argv) {
           inlineBytes = denseTensorBytes(data);
           if (succeeded(inlineBytes))
             bytes = *inlineBytes;
-        } else if (id && !staticTensorDirectory.empty()) {
-          SmallString<256> sourcePath(staticTensorDirectory);
-          sys::path::append(sourcePath,
-                            "tensor_" + std::to_string(id.getInt()) + ".bytes");
+        } else if (auto origin = staticTensorSource(tensor)) {
+          SmallString<256> sourcePath(origin->first);
+          sys::path::append(sourcePath, "tensor_" +
+                                            std::to_string(origin->second) +
+                                            ".bytes");
           auto source = MemoryBuffer::getFile(sourcePath, false, false);
           if (source) {
             externalBuffer = std::move(*source);

@@ -6,6 +6,9 @@ All notable changes to this package are recorded here.
 
 ### Added
 
+- Unity libraries of several ONNX models: the ONNX Host libraries listed in
+  `HOST_LIBRARIES` link into one Host whose sessions are created by model
+  name, and the manifest lists every model under `onnx_bindings`.
 - One-click Editor import for the packaged C/OpenCL SAXPY artifact,
   including its generated typed U# binding and a ready-to-run U# controller
   attached to its binding prefab.

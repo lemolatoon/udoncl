@@ -5,7 +5,11 @@
 // session slot the static Device resource analysis cannot tell apart, so it
 // is rejected. Every bind, run and release then names the model of its
 // session, so the generated dispatcher each reaches is a compile-time
-// constant.
+// constant. In a Host of several models (vrc-link-onnx-hosts) the model of a
+// session is that of the udononnxCreateSession storing into the variable the
+// session is loaded from.
+#include "ONNXModels.h"
+#include "VRC/Analysis/HostPointsTo.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -14,6 +18,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
 #include "llvm/ADT/StringExtras.h"
+#include <map>
 #include <optional>
 #include <string>
 using namespace mlir;
@@ -56,7 +61,7 @@ std::optional<std::string> constantString(Value name, SymbolTable &symbols) {
 }
 
 /// The index of the graph tensor `name` among `tensors` (the inputs or
-/// outputs of `udoncl.onnx_binding`).
+/// outputs of an ONNX binding).
 std::optional<int64_t> tensorIndex(ArrayAttr tensors, StringRef name) {
   for (Attribute attribute : tensors) {
     auto tensor = dyn_cast<DictionaryAttr>(attribute);
@@ -97,8 +102,10 @@ struct ResolveONNXModelNamesPass
     : impl::ResolveONNXModelNamesPassBase<ResolveONNXModelNamesPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
-    auto binding = module->getAttrOfType<DictionaryAttr>("udoncl.onnx_binding");
-    if (!binding)
+    FailureOr<ONNXModels> models = getONNXModels(module);
+    if (failed(models))
+      return signalPassFailure();
+    if (models->empty())
       return;
     SmallVector<func::CallOp> creates;
     module.walk([&](func::CallOp call) {
@@ -107,13 +114,13 @@ struct ResolveONNXModelNamesPass
     });
     if (creates.empty())
       return;
-    auto modelName = binding.getAs<StringAttr>("model_name");
-    auto modelIndex = binding.getAs<IntegerAttr>("model_index");
-    if (!modelName || !modelIndex) {
-      module.emitError("ONNX binding has no model name or index");
-      return signalPassFailure();
-    }
-    std::string names = ("\"" + modelName.getValue() + "\"").str();
+    for (DictionaryAttr binding : models->bindings)
+      if (!binding.getAs<StringAttr>("model_name") ||
+          !binding.getAs<IntegerAttr>("model_index")) {
+        module.emitError("ONNX binding has no model name or index");
+        return signalPassFailure();
+      }
+    std::string names = models->names();
     SymbolTable symbols(module);
     bool failedCreate = false;
     for (func::CallOp call : creates) {
@@ -132,7 +139,11 @@ struct ResolveONNXModelNamesPass
         failedCreate = true;
         continue;
       }
-      if (*name != modelName.getValue()) {
+      IntegerAttr modelIndex;
+      for (DictionaryAttr binding : models->bindings)
+        if (binding.getAs<StringAttr>("model_name").getValue() == *name)
+          modelIndex = binding.getAs<IntegerAttr>("model_index");
+      if (!modelIndex) {
         call.emitError() << "udononnxCreateSession: the Host has no model \""
                          << *name << "\" (models: " << names << ")";
         failedCreate = true;
@@ -154,23 +165,87 @@ struct ResolveONNXModelNamesPass
   }
 };
 
+/// The model of every session of a Host of several models: the variable a
+/// session is loaded from is stored only by the udononnxCreateSessionAt of
+/// one model.
+class SessionModels {
+public:
+  explicit SessionModels(ModuleOp module) : analysis(module) {}
+
+  /// Records the variable every session is created into; false after an
+  /// error.
+  bool record(ModuleOp module) {
+    analysis.run();
+    bool valid = true;
+    module.walk([&](func::CallOp call) {
+      if (call.getCallee() != "udononnxCreateSessionAt" ||
+          call.getNumOperands() != 4)
+        return;
+      // A model only known at run time is the lookup of
+      // udononnxCreateSession itself, which nothing calls once
+      // vrc-resolve-onnx-model-names resolved every session.
+      APInt model;
+      if (!matchPattern(call.getOperand(2), m_ConstantInt(&model)))
+        return;
+      auto variable = analysis.exactAddress(call.getOperand(3));
+      if (!variable) {
+        call.emitError("udononnxCreateSession of a Host of several models "
+                       "must create its session into one variable known at "
+                       "compile time");
+        valid = false;
+        return;
+      }
+      auto [entry, inserted] =
+          models.try_emplace(*variable, model.getSExtValue());
+      if (!inserted && entry->second != model.getSExtValue()) {
+        call.emitError("the sessions of two ONNX models are created into one "
+                       "variable; keep the session of each model in its own "
+                       "variable");
+        valid = false;
+      }
+    });
+    return valid;
+  }
+
+  /// The model of the session `session`, if it is loaded from a variable
+  /// sessions of one model are created into.
+  std::optional<int64_t> modelOf(Value session) const {
+    auto load = session.getDefiningOp<host::LoadOp>();
+    auto variable =
+        load ? analysis.exactAddress(load.getPointer())
+             : std::optional<std::pair<HostMemoryObject *, int64_t>>();
+    if (!variable)
+      return std::nullopt;
+    auto found = models.find(*variable);
+    if (found == models.end())
+      return std::nullopt;
+    return found->second;
+  }
+
+private:
+  HostPointsTo analysis;
+  std::map<std::pair<HostMemoryObject *, int64_t>, int64_t> models;
+};
+
 struct ResolveONNXTensorNamesPass
     : impl::ResolveONNXTensorNamesPassBase<ResolveONNXTensorNamesPass> {
   void runOnOperation() override {
     ModuleOp module = getOperation();
-    auto binding = module->getAttrOfType<DictionaryAttr>("udoncl.onnx_binding");
-    if (!binding)
+    FailureOr<ONNXModels> models = getONNXModels(module);
+    if (failed(models))
+      return signalPassFailure();
+    if (models->empty())
       return;
-    auto inputs = binding.getAs<ArrayAttr>("inputs");
-    auto outputs = binding.getAs<ArrayAttr>("outputs");
-    if (!inputs || !outputs) {
-      module.emitError("ONNX binding has no input/output metadata");
-      return signalPassFailure();
-    }
-    auto modelIndex = binding.getAs<IntegerAttr>("model_index");
-    if (!modelIndex) {
-      module.emitError("ONNX binding has no model index");
-      return signalPassFailure();
+    for (DictionaryAttr binding : models->bindings) {
+      if (!binding.getAs<ArrayAttr>("inputs") ||
+          !binding.getAs<ArrayAttr>("outputs")) {
+        module.emitError("ONNX binding has no input/output metadata");
+        return signalPassFailure();
+      }
+      if (!binding.getAs<IntegerAttr>("model_index")) {
+        module.emitError("ONNX binding has no model index");
+        return signalPassFailure();
+      }
     }
     SymbolTable symbols(module);
     SmallVector<func::CallOp> binds, sessionCalls;
@@ -182,10 +257,35 @@ struct ResolveONNXTensorNamesPass
           call.getCallee() == "udononnxReleaseSession")
         sessionCalls.push_back(call);
     });
-    // The model of a session: the Host's one model.
-    auto model = [&](OpBuilder &builder, Location location) -> Value {
-      return arith::ConstantIntOp::create(builder, location,
-                                          modelIndex.getInt(), 32);
+    if (binds.empty() && sessionCalls.empty())
+      return;
+    std::optional<SessionModels> sessions;
+    if (models->linked) {
+      sessions.emplace(module);
+      if (!sessions->record(module))
+        return signalPassFailure();
+    }
+    // The binding of the model of the session `session` of `call`: the
+    // Host's one model, or the model the session is created for.
+    auto bindingOf = [&](func::CallOp call,
+                         Value session) -> std::optional<DictionaryAttr> {
+      if (!sessions)
+        return models->bindings.front();
+      if (std::optional<int64_t> model = sessions->modelOf(session))
+        return models->bindings[*model];
+      call.emitError() << call.getCallee()
+                       << ": the model of the session is not known at "
+                          "compile time (models: "
+                       << models->names()
+                       << "); load the session from the variable "
+                          "udononnxCreateSession created it into";
+      return std::nullopt;
+    };
+    auto modelOperand = [&](OpBuilder &builder, Location location,
+                            DictionaryAttr binding) -> Value {
+      return arith::ConstantIntOp::create(
+          builder, location, binding.getAs<IntegerAttr>("model_index").getInt(),
+          32);
     };
     bool failedBind = false;
     for (func::CallOp call : sessionCalls) {
@@ -195,10 +295,16 @@ struct ResolveONNXTensorNamesPass
         failedBind = true;
         continue;
       }
+      std::optional<DictionaryAttr> binding =
+          bindingOf(call, call.getOperand(0));
+      if (!binding) {
+        failedBind = true;
+        continue;
+      }
       OpBuilder builder(call);
       std::string modeled = (callee + "At").str();
-      SmallVector<Value> operands{call.getOperand(0),
-                                  model(builder, call.getLoc())};
+      SmallVector<Value> operands{
+          call.getOperand(0), modelOperand(builder, call.getLoc(), *binding)};
       declareLike(module, symbols, call, modeled, operands);
       auto replacement = func::CallOp::create(builder, call.getLoc(), modeled,
                                               call.getResultTypes(), operands);
@@ -223,12 +329,25 @@ struct ResolveONNXTensorNamesPass
         failedBind = true;
         continue;
       }
+      std::optional<DictionaryAttr> binding =
+          bindingOf(call, call.getOperand(0));
+      if (!binding) {
+        failedBind = true;
+        continue;
+      }
+      auto inputs = binding->getAs<ArrayAttr>("inputs");
+      auto outputs = binding->getAs<ArrayAttr>("outputs");
       std::optional<int64_t> index =
           tensorIndex(output ? outputs : inputs, *name);
       if (!index) {
         InFlightDiagnostic diagnostic = call.emitError();
-        diagnostic << callee << ": the model has no graph "
-                   << (output ? "output" : "input") << " \"" << *name << "\"";
+        diagnostic << callee << ": the model ";
+        if (models->linked)
+          diagnostic << "\""
+                     << binding->getAs<StringAttr>("model_name").getValue()
+                     << "\" ";
+        diagnostic << "has no graph " << (output ? "output" : "input") << " \""
+                   << *name << "\"";
         if (tensorIndex(output ? inputs : outputs, *name))
           diagnostic << "; it is a graph " << (output ? "input" : "output")
                      << ", bound with "
@@ -245,7 +364,8 @@ struct ResolveONNXTensorNamesPass
       SmallVector<Value> operands(call.getOperands());
       operands[1] =
           arith::ConstantIntOp::create(builder, call.getLoc(), *index, 32);
-      operands.insert(operands.begin() + 1, model(builder, call.getLoc()));
+      operands.insert(operands.begin() + 1,
+                      modelOperand(builder, call.getLoc(), *binding));
       declareLike(module, symbols, call, indexed, operands);
       auto replacement = func::CallOp::create(builder, call.getLoc(), indexed,
                                               call.getResultTypes(), operands);

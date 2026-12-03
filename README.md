@@ -201,7 +201,12 @@ udoncl_add_unity_library(my_unity_library
   [MNIST tutorial](#compile-your-own-onnx-model-with-host-c-mnist) for a
   fixed dimension and the
   [TinyLlama tutorial](#chat-with-tinyllama) for a
-  bounded one.
+  bounded one. A Unity library may list the ONNX Host libraries of several
+  models in `HOST_LIBRARIES`: the build links them into one Host, the Host
+  creates one session per model by its name, and the manifest lists every
+  model under `onnx_bindings`. Keep the session of each model in its own
+  variable: the compiler finds the model of every bind and run from the
+  variable the session is loaded from.
 
 Build the target to write the importable artifact to
 `<build>/udoncl/<target>/artifact`. It contains `manifest.json`, the

@@ -41,11 +41,13 @@ set(_device_argument)
 if(DEFINED UDONCL_DEVICE_MODULE AND NOT "${UDONCL_DEVICE_MODULE}" STREQUAL "")
   set(_device_argument --device-llvm "${UDONCL_DEVICE_MODULE}")
 endif()
+# One static tensor directory per ONNX Host, in the order of the Hosts.
 set(_static_tensor_argument)
-if(DEFINED UDONCL_STATIC_TENSOR_DIRECTORY AND
-   NOT "${UDONCL_STATIC_TENSOR_DIRECTORY}" STREQUAL "")
-  set(_static_tensor_argument --static-tensor-directory
-      "${UDONCL_STATIC_TENSOR_DIRECTORY}")
+if(DEFINED UDONCL_STATIC_TENSOR_DIRECTORY)
+  foreach(_directory IN LISTS UDONCL_STATIC_TENSOR_DIRECTORY)
+    list(APPEND _static_tensor_argument --static-tensor-directory
+         "${_directory}")
+  endforeach()
 endif()
 set(_host_buffer_plan_argument)
 if(DEFINED UDONCL_HOST_BUFFER_PLAN AND
@@ -54,8 +56,11 @@ if(DEFINED UDONCL_HOST_BUFFER_PLAN AND
       "${UDONCL_HOST_BUFFER_PLAN}")
 endif()
 set(_host_arguments)
-if(DEFINED UDONCL_HOST_MLIR AND NOT "${UDONCL_HOST_MLIR}" STREQUAL "")
-  list(APPEND _host_arguments --host-mlir "${UDONCL_HOST_MLIR}")
+# The ONNX Host of each model; udonclc links several into one.
+if(DEFINED UDONCL_HOST_MLIR)
+  foreach(_host_mlir IN LISTS UDONCL_HOST_MLIR)
+    list(APPEND _host_arguments --host-mlir "${_host_mlir}")
+  endforeach()
 endif()
 if(DEFINED UDONCL_HOST_MODULE AND NOT "${UDONCL_HOST_MODULE}" STREQUAL "")
   list(APPEND _host_arguments --host-llvm "${UDONCL_HOST_MODULE}")

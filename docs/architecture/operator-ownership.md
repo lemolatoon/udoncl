@@ -496,6 +496,11 @@ Deviations, each forced by the Udon target or stated by a test:
 - One live session per model: a second CreateSession of a model before
   ReleaseSession is `UDONONNX_STATUS_INVALID_STATE`; CreateSession after
   ReleaseSession is allowed.
+- A Host of several models links their ONNX Hosts into one
+  (`vrc-link-onnx-hosts`); built for Udon, the session of each model is kept
+  in a variable of its own, since the compiler resolves the model of every
+  bind, run and release from the variable the session is loaded from
+  (`vrc-resolve-onnx-tensor-names`).
 - The session owns its binding; there is no `OrtIoBinding` object.
 - A bound tensor is a `cl_mem` with a rank and dimensions instead of an
   `OrtValue`; the element type is the model's. A static dimension must be the

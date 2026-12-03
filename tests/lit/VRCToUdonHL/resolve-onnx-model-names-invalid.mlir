@@ -49,3 +49,31 @@ module attributes {udoncl.onnx_binding = {inputs = [], model_index = 0 : i32, mo
     return
   }
 }
+
+// -----
+
+// A name no model of a linked Host has lists every model.
+module attributes {udoncl.onnx_bindings = [{inputs = [], model_index = 0 : i32, model_name = "unet", outputs = []}, {inputs = [], model_index = 1 : i32, model_name = "vae", outputs = []}]} {
+  "udonhl.global"() <{address_space = 0 : i32, alignment = 1 : i64, constant, initial_value = array<i8: 99, 108, 105, 112, 0>, linkage = "internal", storage_type = !llvm.array<5 x i8>, sym_name = "clip"}> : () -> ()
+  func.func private @udononnxCreateSession(!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func @Initialize(%context: !udonhl.ptr<0>) attributes {udoncl.export} {
+    %name = udonhl.address_of @clip : <0>
+    // expected-error @below {{udononnxCreateSession: the Host has no model "clip" (models: "unet", "vae")}}
+    %0 = func.call @udononnxCreateSession(%context, %context, %name, %context) : (!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    return
+  }
+}
+
+// -----
+
+// Linked bindings are indexed by their position.
+// expected-error @below {{linked ONNX binding 1 does not name its model with model index 1}}
+module attributes {udoncl.onnx_bindings = [{inputs = [], model_index = 0 : i32, model_name = "unet", outputs = []}, {inputs = [], model_index = 0 : i32, model_name = "vae", outputs = []}]} {
+}
+
+// -----
+
+// A Host is of one model or of linked models.
+// expected-error @below {{an ONNX Host has both udoncl.onnx_binding and udoncl.onnx_bindings}}
+module attributes {udoncl.onnx_binding = {inputs = [], model_index = 0 : i32, model_name = "unet", outputs = []}, udoncl.onnx_bindings = [{inputs = [], model_index = 0 : i32, model_name = "unet", outputs = []}]} {
+}

@@ -8,6 +8,7 @@
 // with elements share a buffer only as an in-place Concat pair (the metadata's
 // in_place_concats): the graph input and the Concat result, bound with the
 // same layout, to a CL_MEM_READ_WRITE buffer.
+#include "ONNXModels.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -82,27 +83,65 @@ struct VerifyONNXSessionBindingsPass
   void runOnOperation() override {
     ModuleOp module = getOperation();
     module->removeAttr(outputAttribute);
-    auto binding = module->getAttrOfType<DictionaryAttr>("udoncl.onnx_binding");
-    if (!binding)
+    FailureOr<ONNXModels> models = getONNXModels(module);
+    if (failed(models))
+      return signalPassFailure();
+    if (models->empty())
       return;
+    SmallVector<Attribute> records;
+    bool used = false, invalid = false;
+    for (auto [position, binding] : llvm::enumerate(models->bindings))
+      if (failed(verifyModel(module, *models, binding,
+                             static_cast<int64_t>(position), records, used)))
+        invalid = true;
+    if (invalid)
+      return signalPassFailure();
+    if (used)
+      module->setAttr(outputAttribute,
+                      Builder(module.getContext()).getArrayAttr(records));
+  }
+
+  /// Verifies the tensors of model `model` (of `binding`) and appends their
+  /// records to `records`; `used` is set when the model's session API is in
+  /// use.
+  LogicalResult verifyModel(ModuleOp module, const ONNXModels &models,
+                            DictionaryAttr binding, int64_t model,
+                            SmallVector<Attribute> &records, bool &used) {
     auto inputs = binding.getAs<ArrayAttr>("inputs");
     auto outputs = binding.getAs<ArrayAttr>("outputs");
-    if (!inputs || !outputs) {
-      module.emitError("ONNX binding has no input/output metadata");
-      return signalPassFailure();
-    }
+    if (!inputs || !outputs)
+      return module.emitError("ONNX binding has no input/output metadata");
+    std::string suffix = models.suffix(binding);
+    auto modelName = binding.getAs<StringAttr>("model_name");
+    // "ONNX graph", or `ONNX model "a" graph` of one of several models.
+    std::string graph =
+        models.linked
+            ? ("ONNX model \"" + modelName.getValue() + "\" graph").str()
+            : std::string("ONNX graph");
+    // A call of the session API names its model (vrc-resolve-onnx-tensor-
+    // names); a Host of one model has only its own.
+    auto ofModel = [&](func::CallOp call) {
+      APInt operand;
+      return !models.linked ||
+             (call.getNumOperands() > 1 &&
+              matchPattern(call.getOperand(1), m_ConstantInt(&operand)) &&
+              operand.getSExtValue() == model);
+    };
     // The UdonONNX session API is in use when the Host runs the graph or
     // binds a tensor.
     bool runs = false;
     SmallVector<func::CallOp> binds;
     module.walk([&](func::CallOp call) {
+      if (!ofModel(call))
+        return;
       runs |= call.getCallee() == "udononnxRunAt";
       if (call.getCallee() == "udononnxBindInputAt" ||
           call.getCallee() == "udononnxBindOutputAt")
         binds.push_back(call);
     });
     if (!runs && binds.empty())
-      return;
+      return success();
+    used = true;
     SymbolTable symbols(module);
     bool invalid = false;
     // The bytes of the largest constant buffer_dims each tensor is bound
@@ -142,7 +181,7 @@ struct VerifyONNXSessionBindingsPass
       if (!matchPattern(call.getOperand(4), m_ConstantInt(&rank)))
         continue;
       if (rank.getSExtValue() != tensorRank.getInt()) {
-        call.emitError() << "ONNX graph " << (output ? "output" : "input")
+        call.emitError() << graph << " " << (output ? "output" : "input")
                          << " \"" << name.getValue() << "\" has rank "
                          << tensorRank.getInt() << ", bound with rank "
                          << rank.getSExtValue();
@@ -164,7 +203,7 @@ struct VerifyONNXSessionBindingsPass
       };
       if (bound && !matches(*bound)) {
         InFlightDiagnostic diagnostic = call.emitError();
-        diagnostic << "ONNX graph " << (output ? "output" : "input") << " \""
+        diagnostic << graph << " " << (output ? "output" : "input") << " \""
                    << name.getValue() << "\" has dimensions [";
         llvm::interleaveComma(dimensions.asArrayRef(), diagnostic);
         diagnostic << "], bound with [";
@@ -194,7 +233,7 @@ struct VerifyONNXSessionBindingsPass
       }
       if (!consistent) {
         InFlightDiagnostic diagnostic = call.emitError();
-        diagnostic << "ONNX graph " << (output ? "output" : "input") << " \""
+        diagnostic << graph << " " << (output ? "output" : "input") << " \""
                    << name.getValue() << "\" is bound with buffer_dims [";
         llvm::interleaveComma(*layout, diagnostic);
         diagnostic << "], which must equal its static dimensions and hold "
@@ -351,7 +390,6 @@ struct VerifyONNXSessionBindingsPass
     };
 
     Builder builder(module.getContext());
-    SmallVector<Attribute> records;
     // The tensors bound to each Device buffer: (output, index, name).
     std::map<int64_t, SmallVector<std::tuple<bool, int64_t, StringAttr>>>
         sharing;
@@ -370,19 +408,19 @@ struct VerifyONNXSessionBindingsPass
           invalid = true;
           continue;
         }
-        std::string symbol = boundMemorySymbol(output, index.getInt());
+        std::string symbol = boundMemorySymbol(output, index.getInt()) + suffix;
         DictionaryAttr cell = cells.lookup(symbol);
         auto ids = cell ? cell.getAs<ArrayAttr>("resource_ids") : nullptr;
         auto unknown = cell ? cell.getAs<BoolAttr>("unknown") : nullptr;
         if (!ids || ids.empty()) {
           if (unknown && unknown.getValue()) {
-            module.emitError() << "the Device buffer bound to ONNX graph "
+            module.emitError() << "the Device buffer bound to " << graph << " "
                                << direction << " \"" << name.getValue()
                                << "\" is not known at compile time";
             invalid = true;
           } else if (runs) {
             module.emitError()
-                << "ONNX graph " << direction << " \"" << name.getValue()
+                << graph << " " << direction << " \"" << name.getValue()
                 << "\" is never bound; bind a Device buffer to it with "
                 << (output ? "udononnxBindOutput" : "udononnxBindInput")
                 << " before udononnxRun";
@@ -392,14 +430,14 @@ struct VerifyONNXSessionBindingsPass
         }
         if (!unknown || unknown.getValue()) {
           module.emitError()
-              << "the Device buffer bound to ONNX graph " << direction << " \""
-              << name.getValue() << "\" may be of unknown origin";
+              << "the Device buffer bound to " << graph << " " << direction
+              << " \"" << name.getValue() << "\" may be of unknown origin";
           invalid = true;
           continue;
         }
         if (ids.size() != 1) {
           InFlightDiagnostic diagnostic = module.emitError();
-          diagnostic << "ONNX graph " << direction << " \"" << name.getValue()
+          diagnostic << graph << " " << direction << " \"" << name.getValue()
                      << "\" is bound to the Device buffers of " << ids.size()
                      << " allocation contexts; bind exactly one buffer";
           noteBindSites(diagnostic, output, index.getInt());
@@ -410,8 +448,8 @@ struct VerifyONNXSessionBindingsPass
         auto capacity = capacities.find(resource);
         if (capacity == capacities.end()) {
           module.emitError()
-              << "the Device buffer bound to ONNX graph " << direction << " \""
-              << name.getValue() << "\" has no static capacity";
+              << "the Device buffer bound to " << graph << " " << direction
+              << " \"" << name.getValue() << "\" has no static capacity";
           invalid = true;
           continue;
         }
@@ -419,7 +457,7 @@ struct VerifyONNXSessionBindingsPass
             std::max(logical.getInt(), layoutBytes[{output, index.getInt()}]);
         if (capacity->second < needed) {
           module.emitError()
-              << "ONNX graph " << direction << " \"" << name.getValue()
+              << graph << " " << direction << " \"" << name.getValue()
               << "\" needs " << needed << " bytes, but its Device "
               << "buffer has " << capacity->second;
           invalid = true;
@@ -433,6 +471,8 @@ struct VerifyONNXSessionBindingsPass
                                  builder.getI64IntegerAttr(resource)),
             builder.getNamedAttr("tensor", name),
         };
+        if (models.linked)
+          fields.push_back(builder.getNamedAttr("model", modelName));
         auto variable = variables.find(resource);
         if (variable != variables.end()) {
           auto elementType =
@@ -440,10 +480,9 @@ struct VerifyONNXSessionBindingsPass
           if (elementType && elementType != dataType) {
             variable->second.emitError()
                 << "UDONCL_PUBLIC variable " << variable->second.getSymName()
-                << " holds " << elementType.getValue()
-                << " elements, but ONNX graph " << direction << " \""
-                << name.getValue() << "\" bound to it is "
-                << dataType.getValue();
+                << " holds " << elementType.getValue() << " elements, but "
+                << graph << " " << direction << " \"" << name.getValue()
+                << "\" bound to it is " << dataType.getValue();
             invalid = true;
             continue;
           }
@@ -485,7 +524,7 @@ struct VerifyONNXSessionBindingsPass
               pairs, std::make_pair(std::get<1>(first), std::get<1>(second)));
       if (!pair) {
         InFlightDiagnostic diagnostic = module.emitError();
-        diagnostic << "ONNX graph ";
+        diagnostic << graph << " ";
         for (auto [position, tensor] : llvm::enumerate(tensors)) {
           if (position)
             diagnostic << (position + 1 == tensors.size() ? " and " : ", ");
@@ -501,7 +540,7 @@ struct VerifyONNXSessionBindingsPass
       if (auto flags = memoryFlags.find(resource);
           flags != memoryFlags.end() && (flags->second & 6) != 0) {
         InFlightDiagnostic diagnostic = module.emitError();
-        diagnostic << "the Device buffer ONNX graph ";
+        diagnostic << "the Device buffer " << graph << " ";
         describe(diagnostic, first);
         diagnostic << " and ";
         describe(diagnostic, second);
@@ -517,7 +556,7 @@ struct VerifyONNXSessionBindingsPass
           if (inputLayout != outputLayout && !mismatch) {
             mismatch = true;
             InFlightDiagnostic diagnostic = module.emitError();
-            diagnostic << "ONNX graph ";
+            diagnostic << graph << " ";
             describe(diagnostic, first);
             diagnostic << " and ";
             describe(diagnostic, second);
@@ -531,9 +570,7 @@ struct VerifyONNXSessionBindingsPass
             invalid = true;
           }
     }
-    if (invalid)
-      return signalPassFailure();
-    module->setAttr(outputAttribute, builder.getArrayAttr(records));
+    return failure(invalid);
   }
 };
 } // namespace

@@ -41,3 +41,17 @@ module attributes {
   vrc.unrelated
 } {
 }
+
+// -----
+
+// A Host of several models describes every model, in model order.
+
+// CHECK-LABEL: module attributes
+// CHECK-SAME: vrc.onnx_binding_manifest = [{abi = "udononnx-runtime-v3", inputs = [], model_index = 0 : i64, model_name = "unet", outputs = []}, {abi = "udononnx-runtime-v3", inputs = [], model_index = 1 : i64, model_name = "vae", outputs = []}]
+module attributes {
+  udoncl.onnx_bindings = [
+    {abi = "udononnx-runtime-v3", inputs = [], model_index = 0 : i32, model_name = "unet", outputs = []},
+    {abi = "udononnx-runtime-v3", inputs = [], model_index = 1 : i32, model_name = "vae", outputs = []}
+  ]
+} {
+}

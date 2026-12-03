@@ -805,29 +805,31 @@ function(udoncl_add_unity_library target)
   set(_runtime_module)
   set(_static_tensor_directory)
   set(_mutable_handle_capacity)
+  # The ONNX Hosts of every model of the library link into one Host
+  # (udonclc --host-mlir per model, in HOST_LIBRARIES order), whose handle
+  # capacity is the sum of theirs.
   foreach(_library IN LISTS ARG_HOST_LIBRARIES)
     get_target_property(_library_capacity "${_library}"
                         UDONCL_MUTABLE_HANDLE_CAPACITY)
     if(_library_capacity MATCHES "^[0-9]+$")
-      if(NOT "${_mutable_handle_capacity}" STREQUAL "" AND
-         NOT _mutable_handle_capacity EQUAL _library_capacity)
-        message(FATAL_ERROR
-          "UdonCL Unity library contains incompatible mutable handle capacities")
+      if("${_mutable_handle_capacity}" STREQUAL "")
+        set(_mutable_handle_capacity 0)
       endif()
-      set(_mutable_handle_capacity "${_library_capacity}")
+      math(EXPR _mutable_handle_capacity
+           "${_mutable_handle_capacity} + ${_library_capacity}")
     endif()
   endforeach()
   foreach(_library IN LISTS ARG_HOST_LIBRARIES)
     get_target_property(_library_host_mlir "${_library}"
                         UDONCL_ONNX_HOST_MLIR)
     if(_library_host_mlir)
-      if(_host_mlir)
-        message(FATAL_ERROR
-          "UdonCL Unity libraries currently support one Host MLIR module")
+      if(_library_host_mlir IN_LIST _host_mlir)
+        continue()
       endif()
-      set(_host_mlir "${_library_host_mlir}")
-      get_target_property(_static_tensor_directory "${_library}"
+      get_target_property(_library_static_tensors "${_library}"
                           UDONCL_ONNX_STATIC_DATA_DIRECTORY)
+      list(APPEND _host_mlir ${_library_host_mlir})
+      list(APPEND _static_tensor_directory ${_library_static_tensors})
       continue()
     endif()
     set(_sources)
@@ -883,6 +885,9 @@ function(udoncl_add_unity_library target)
   endforeach()
   string(REPLACE ";" "$<SEMICOLON>" _host_link_list
          "${_host_link_libraries}")
+  string(REPLACE ";" "$<SEMICOLON>" _host_mlir_list "${_host_mlir}")
+  string(REPLACE ";" "$<SEMICOLON>" _static_tensor_list
+         "${_static_tensor_directory}")
 
   set(_device_module)
   if(ARG_DEVICE_LIBRARIES)
@@ -1008,10 +1013,10 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_COMPILER=${UDONCLC_EXECUTABLE}"
             "-DUDONCL_HOST_MODULE=${_host_module}"
             "-DUDONCL_HOST_RUNTIME_MODULE=${_runtime_module}"
-            "-DUDONCL_HOST_MLIR=${_host_mlir}"
+            "-DUDONCL_HOST_MLIR=${_host_mlir_list}"
             "-DUDONCL_HOST_LINK_LIBRARIES=${_host_link_list}"
             "-DUDONCL_HOST_BUFFER_PLAN=${_host_buffer_plan}"
-            "-DUDONCL_STATIC_TENSOR_DIRECTORY=${_static_tensor_directory}"
+            "-DUDONCL_STATIC_TENSOR_DIRECTORY=${_static_tensor_list}"
             "-DUDONCL_DEVICE_MODULE=${_device_module}"
             "-DUDONCL_OUTPUT_DIRECTORY=${_artifact_directory}"
             "-DUDONCL_BUILD_ROOT=${CMAKE_BINARY_DIR}"

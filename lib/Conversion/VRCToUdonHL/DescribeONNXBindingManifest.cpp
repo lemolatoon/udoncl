@@ -2,7 +2,10 @@
 // Host metadata (`udoncl.onnx_binding`, attached by
 // udoncl-attach-onnx-host-metadata) names the model, its graph inputs and
 // outputs and the symbols of the generated binding; this pass checks it and
-// records the manifest entry in its serialized form.
+// records the manifest entry in its serialized form. A Host of several
+// models (`udoncl.onnx_bindings`, vrc-link-onnx-hosts) has the
+// `onnx_bindings` entry instead: an array of the entry of every model.
+#include "ONNXModels.h"
 #include "VRC/Conversion/Passes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -11,7 +14,6 @@ namespace vrc {
 #define GEN_PASS_DEF_DESCRIBEONNXBINDINGMANIFESTPASS
 #include "VRC/Conversion/Passes.h.inc"
 namespace {
-constexpr StringLiteral bindingAttribute = "udoncl.onnx_binding";
 constexpr StringLiteral descriptionAttribute = "vrc.onnx_binding_manifest";
 
 struct DescribeONNXBindingManifestPass
@@ -84,9 +86,28 @@ struct DescribeONNXBindingManifestPass
   }
 
   LogicalResult describe(ModuleOp module) {
-    auto binding = module->getAttrOfType<DictionaryAttr>(bindingAttribute);
-    if (!binding)
+    FailureOr<ONNXModels> models = getONNXModels(module);
+    if (failed(models))
+      return failure();
+    if (models->empty())
       return success();
+    SmallVector<Attribute> entries;
+    for (DictionaryAttr binding : models->bindings) {
+      FailureOr<DictionaryAttr> entry = describeModel(module, binding);
+      if (failed(entry))
+        return failure();
+      entries.push_back(*entry);
+    }
+    Builder builder(module.getContext());
+    module->setAttr(descriptionAttribute,
+                    models->linked ? Attribute(builder.getArrayAttr(entries))
+                                   : entries.front());
+    return success();
+  }
+
+  /// The manifest entry of the model of `binding`.
+  FailureOr<DictionaryAttr> describeModel(ModuleOp module,
+                                          DictionaryAttr binding) {
     auto abi = binding.getAs<StringAttr>("abi");
     auto modelIndex = binding.getAs<IntegerAttr>("model_index");
     auto modelName = binding.getAs<StringAttr>("model_name");
@@ -135,8 +156,7 @@ struct DescribeONNXBindingManifestPass
       fields.push_back(builder.getNamedAttr("in_place_concats",
                                             builder.getArrayAttr(described)));
     }
-    module->setAttr(descriptionAttribute, builder.getDictionaryAttr(fields));
-    return success();
+    return builder.getDictionaryAttr(fields);
   }
 };
 } // namespace

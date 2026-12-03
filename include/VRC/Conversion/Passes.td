@@ -549,7 +549,9 @@ def ResolveONNXModelNamesPass : Pass<"vrc-resolve-onnx-model-names", "mlir::Modu
     is the address of a constant NUL-terminated byte global (moved by
     constant byte offsets) becomes
     `udononnxCreateSessionAt(context, queue, index, session)` with the index
-    of the model of that name, so no model is looked up at run time.
+    of the model of that name, so no model is looked up at run time. A Host
+    of several models (`udoncl.onnx_bindings`, vrc-link-onnx-hosts) names
+    every model there.
 
     A model name that is not known at compile time and a name no model has
     are errors at the call that list the models' names. A module without
@@ -573,6 +575,13 @@ def ResolveONNXTensorNamesPass : Pass<"vrc-resolve-onnx-tensor-names", "mlir::Mo
     `udononnxReleaseSessionAt(session, model)`. `model` is the constant
     `model_index` of the binding, the graph id of the session's model, so
     every generated dispatcher a session reaches is known at compile time.
+
+    In a Host of several models (`udoncl.onnx_bindings`) the model of a
+    session is found by the Host points-to analysis: the session is loaded
+    from a variable that only the `udononnxCreateSessionAt` of one model
+    creates sessions into, and binds that model's tensors. A session of no
+    such variable, and sessions of two models created into one variable,
+    are errors.
 
     A name that is not known at compile time, a name the graph has no input
     (output) of, the name of an output given to udononnxBindInput (or the
@@ -701,7 +710,8 @@ def DeriveONNXUnityBuffersPass : Pass<"vrc-derive-onnx-unity-buffers", "mlir::Mo
   let summary = "Derive the Unity buffers of an ONNX Host from its execution plan";
   let description = [{
     The ONNX execution plan of an ONNX Host (a module with
-    `udoncl.onnx_binding`) fixes every Device buffer of the Host: buffer ids
+    `udoncl.onnx_binding`, or `udoncl.onnx_bindings` of several models)
+    fixes every Device buffer of the Host: buffer ids
     1 to `udoncl.mutable_handle_capacity` with the capacities of
     `udoncl.mutable_buffer_bytes` (the planned ONNX buffers, then the ones
     the Host buffer plan adds for the user C Host). The pass records them in
@@ -740,8 +750,9 @@ def VerifyONNXSessionBindingsPass : Pass<"vrc-verify-onnx-session-bindings", "ml
     In a module with ONNX binding metadata (`udoncl.onnx_binding`) that uses
     the UdonONNX session API (calls udononnxRunAt, udononnxBindInputAt or
     udononnxBindOutputAt), reads what the generated memory cell of each
-    graph input and output (`__udon_onnx_bound_{input,output}_<index>`) may
-    hold from `vrc.static_device_global_cell_provenance` and requires, for
+    graph input and output (`__udon_onnx_bound_{input,output}_<index>`, with
+    the suffix `__<model name>` of its model in a Host of several models,
+    each checked with the calls naming it) may hold from `vrc.static_device_global_cell_provenance` and requires, for
     each tensor:
 
     - a bind, when the Host runs the graph (udononnxRun);
@@ -755,8 +766,8 @@ def VerifyONNXSessionBindingsPass : Pass<"vrc-verify-onnx-session-bindings", "ml
     the model's. Each violation is an error naming the tensor. On success the
     pass records `vrc.onnx_session_bindings`: per bound tensor its `access`,
     `index`, `tensor` name, `resource_id` and, when a UDONCL_PUBLIC variable
-    holds the buffer, `host_variable`. Run after
-    vrc-propagate-device-resource-provenance.
+    holds the buffer, `host_variable`; in a Host of several models also its
+    `model`. Run after vrc-propagate-device-resource-provenance.
   }];
 }
 def ClassifyStaticPublicDeviceResourcesPass : Pass<"vrc-classify-static-public-device-resources", "mlir::ModuleOp"> {
@@ -960,7 +971,9 @@ def DescribeONNXBindingManifestPass : Pass<"vrc-describe-onnx-binding-manifest",
     `vrc.onnx_binding_manifest`: the `abi`, `model_index` and `model_name`,
     the graph `inputs` and `outputs` (each with its `index`, `name`,
     `data_type`, `rank`, `dimensions`, `logical_bytes` and
-    `capacity_bytes`).
+    `capacity_bytes`). A Host of several models (`udoncl.onnx_bindings`)
+    records an array of the entry of every model, the manifest's
+    `onnx_bindings`.
 
     A module without ONNX binding metadata gets no description; metadata
     without one of these fields is an error. A description from an earlier

@@ -39,3 +39,25 @@ module {
     return
   }
 }
+
+// -----
+
+// In a Host of several models a session is created by the index of the
+// model of its name.
+// CHECK-LABEL: func.func @Initialize
+// CHECK: %[[VAE:.*]] = arith.constant 1 : i32
+// CHECK-NEXT: call @udononnxCreateSessionAt(%arg0, %arg1, %[[VAE]], %arg2)
+module attributes {
+  udoncl.onnx_bindings = [
+    {inputs = [], model_index = 0 : i32, model_name = "unet", outputs = []},
+    {inputs = [], model_index = 1 : i32, model_name = "vae", outputs = []}
+  ]
+} {
+  "udonhl.global"() <{address_space = 0 : i32, alignment = 1 : i64, constant, initial_value = array<i8: 118, 97, 101, 0>, linkage = "internal", storage_type = !llvm.array<4 x i8>, sym_name = "vae"}> : () -> ()
+  func.func private @udononnxCreateSession(!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func @Initialize(%context: !udonhl.ptr<0>, %queue: !udonhl.ptr<0>, %session: !udonhl.ptr<0>) attributes {udoncl.export} {
+    %name = udonhl.address_of @vae : <0>
+    %0 = func.call @udononnxCreateSession(%context, %queue, %name, %session) : (!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    return
+  }
+}

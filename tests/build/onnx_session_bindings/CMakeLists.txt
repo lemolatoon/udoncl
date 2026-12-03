@@ -67,3 +67,20 @@ udoncl_add_unity_library(onnx-session-bindings-bounded
     session_bounded_user_host
     UdonONNXRuntime::UdonONNXRuntime
     UdonCL::OpenCLRuntime)
+
+# Both models in one Host: each session is created by its model's name and
+# binds its own buffers (two_models_host.c).
+set(UDONCL_SESSION_BINDINGS_TWO_MODELS_HOST
+  "${CMAKE_CURRENT_SOURCE_DIR}/two_models_host.c"
+  CACHE FILEPATH "Host C source of the two-model library")
+udoncl_add_host_library(session_two_models_user_host
+  "${UDONCL_SESSION_BINDINGS_TWO_MODELS_HOST}")
+target_include_directories(session_two_models_user_host INTERFACE
+  "${UdonONNXRuntime_INCLUDE_DIRS}")
+udoncl_add_unity_library(onnx-session-bindings-two-models
+  HOST_LIBRARIES
+    session_model_host
+    session_bounded_model_host
+    session_two_models_user_host
+    UdonONNXRuntime::UdonONNXRuntime
+    UdonCL::OpenCLRuntime)

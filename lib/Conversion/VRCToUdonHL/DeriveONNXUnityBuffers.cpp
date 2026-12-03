@@ -25,7 +25,8 @@ struct DeriveONNXUnityBuffersPass
   }
 
   LogicalResult derive(ModuleOp module) {
-    if (!module->hasAttr("udoncl.onnx_binding"))
+    if (!module->hasAttr("udoncl.onnx_binding") &&
+        !module->hasAttr("udoncl.onnx_bindings"))
       return success();
     Builder builder(module.getContext());
     std::map<int64_t, DictionaryAttr> derived;
