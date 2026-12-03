@@ -84,3 +84,19 @@ udoncl_add_unity_library(onnx-session-bindings-two-models
     session_two_models_user_host
     UdonONNXRuntime::UdonONNXRuntime
     UdonCL::OpenCLRuntime)
+
+# Both models from one ONNX Host library: each MODEL <name> <model.onnx>
+# is compiled into its own ONNX Host, with the options after it, and the
+# Hosts link as those of two libraries do.
+udoncl_add_onnx_host_library(session_models_host
+  MODEL session_model_host "${model}"
+  MODEL bounded "${bounded_model}"
+    DIMENSION_BOUNDS past=15)
+target_include_directories(session_models_host INTERFACE
+  "${UdonONNXOperators_INCLUDE_DIRS}")
+udoncl_add_unity_library(onnx-session-bindings-one-library
+  HOST_LIBRARIES
+    session_models_host
+    session_two_models_user_host
+    UdonONNXRuntime::UdonONNXRuntime
+    UdonCL::OpenCLRuntime)

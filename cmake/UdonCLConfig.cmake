@@ -169,41 +169,20 @@ function(udoncl_add_onnx_mlir target)
                "${_generated_mlir}")
 endfunction()
 
-# MODEL <name> <model.onnx> names the model udononnxCreateSession creates a
-# session of by <name>, a C identifier. MODEL <model.onnx> names it by the
-# target name.
-function(udoncl_add_onnx_host_library target)
-  set(_multi_value MODEL DIMENSIONS DIMENSION_BOUNDS DIMENSION_ALIASES
-      INPUT_SHAPES)
-  cmake_parse_arguments(PARSE_ARGV 1 _ARG "" "" "${_multi_value}")
+# Compiles the ONNX model `model_path`, named `model_name`, into an ONNX Host
+# in `generated_dir` with the dimension and input-shape options of that
+# model; sets <out>_HOST_MLIR, <out>_STATIC_DATA, <out>_METADATA, <out>_MODEL
+# and <out>_CAPACITY in the caller.
+function(_udoncl_compile_onnx_model out generated_dir model_name model_path)
+  cmake_parse_arguments(PARSE_ARGV 4 _ARG "" ""
+    "DIMENSIONS;DIMENSION_BOUNDS;DIMENSION_ALIASES;INPUT_SHAPES")
   if(_ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
       "udoncl_add_onnx_host_library received unknown arguments: ${_ARG_UNPARSED_ARGUMENTS}")
   endif()
-  # MODEL takes every argument up to the next keyword: past <name>
-  # <model.onnx>, or past <model.onnx> when the first is no C identifier,
-  # they are unknown arguments.
-  list(LENGTH _ARG_MODEL _model_arguments)
-  if(_model_arguments EQUAL 0)
-    message(FATAL_ERROR
-      "udoncl_add_onnx_host_library requires MODEL <name> <model.onnx> "
-      "or MODEL <model.onnx>")
-  elseif(_model_arguments EQUAL 1)
-    set(_model_name "${target}")
-    set(_ARG_MODEL_PATH "${_ARG_MODEL}")
-  elseif(_model_arguments EQUAL 2)
-    list(GET _ARG_MODEL 0 _model_name)
-    list(GET _ARG_MODEL 1 _ARG_MODEL_PATH)
-  else()
-    list(GET _ARG_MODEL 0 _model_first)
-    if(_model_first MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
-      list(SUBLIST _ARG_MODEL 2 -1 _model_unknown)
-    else()
-      list(SUBLIST _ARG_MODEL 1 -1 _model_unknown)
-    endif()
-    message(FATAL_ERROR
-      "udoncl_add_onnx_host_library received unknown arguments: ${_model_unknown}")
-  endif()
+  set(_generated_dir "${generated_dir}")
+  set(_model_name "${model_name}")
+  set(_ARG_MODEL_PATH "${model_path}")
   if(NOT _model_name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
     message(FATAL_ERROR
       "ONNX model name '${_model_name}' is not a C identifier; name the "
@@ -280,7 +259,6 @@ function(udoncl_add_onnx_host_library target)
       "Udon ONNX MLIR Host pipeline is incomplete")
   endif()
   find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
-  set(_generated_dir "${CMAKE_CURRENT_BINARY_DIR}/udoncl-onnx/${target}")
   set(_generated_host_mlir "${_generated_dir}/host.mlir")
   set(_generated_host_metadata "${_generated_dir}/host-metadata.json")
   set(_generated_static_data "${_generated_dir}/static-tensors")
@@ -328,20 +306,155 @@ function(udoncl_add_onnx_host_library target)
   endif()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${_model}" "${_UDONCL_ONNX_MLIR_COMPILER}")
+  set(${out}_HOST_MLIR "${_generated_host_mlir}" PARENT_SCOPE)
+  set(${out}_STATIC_DATA "${_generated_static_data}" PARENT_SCOPE)
+  set(${out}_METADATA "${_generated_host_metadata}" PARENT_SCOPE)
+  set(${out}_MODEL "${_model}" PARENT_SCOPE)
+  set(${out}_CAPACITY "${_mutable_handle_capacity}" PARENT_SCOPE)
+endfunction()
+
+# MODEL <name> <model.onnx> names the model udononnxCreateSession creates a
+# session of by <name>, a C identifier. MODEL <model.onnx> names it by the
+# target name. Several MODEL <name> <model.onnx> make a library of several
+# models, each compiled into its own ONNX Host (linked into one when a Unity
+# library is built); the DIMENSIONS, DIMENSION_BOUNDS, DIMENSION_ALIASES and
+# INPUT_SHAPES after a MODEL are that model's.
+function(udoncl_add_onnx_host_library target)
+  set(_option_keywords DIMENSIONS DIMENSION_BOUNDS DIMENSION_ALIASES
+      INPUT_SHAPES)
+  set(_model_count 0)
+  foreach(_argument IN LISTS ARGN)
+    if(_argument STREQUAL "MODEL")
+      math(EXPR _model_count "${_model_count} + 1")
+    endif()
+  endforeach()
+  if(_model_count LESS_EQUAL 1)
+    set(_multi_value MODEL ${_option_keywords})
+    cmake_parse_arguments(PARSE_ARGV 1 _ARG "" "" "${_multi_value}")
+    if(_ARG_UNPARSED_ARGUMENTS)
+      message(FATAL_ERROR
+        "udoncl_add_onnx_host_library received unknown arguments: ${_ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    set(_groups 0)
+    set(_group_0_MODEL ${_ARG_MODEL})
+    set(_group_0_OPTIONS)
+    foreach(_keyword IN LISTS _option_keywords)
+      if(DEFINED _ARG_${_keyword})
+        list(APPEND _group_0_OPTIONS ${_keyword} ${_ARG_${_keyword}})
+      endif()
+    endforeach()
+  else()
+    # Each MODEL starts the group of one model; the options after it are
+    # that model's.
+    set(_groups)
+    set(_group -1)
+    set(_in_model FALSE)
+    foreach(_argument IN LISTS ARGN)
+      if(_argument STREQUAL "MODEL")
+        math(EXPR _group "${_group} + 1")
+        list(APPEND _groups ${_group})
+        set(_group_${_group}_MODEL)
+        set(_group_${_group}_OPTIONS)
+        set(_in_model TRUE)
+      elseif(_argument IN_LIST _option_keywords)
+        if(_group LESS 0)
+          message(FATAL_ERROR
+            "udoncl_add_onnx_host_library: ${_argument} must follow the "
+            "MODEL it applies to")
+        endif()
+        list(APPEND _group_${_group}_OPTIONS ${_argument})
+        set(_in_model FALSE)
+      elseif(_group LESS 0)
+        message(FATAL_ERROR
+          "udoncl_add_onnx_host_library received unknown arguments: ${_argument}")
+      elseif(_in_model)
+        list(APPEND _group_${_group}_MODEL "${_argument}")
+      else()
+        list(APPEND _group_${_group}_OPTIONS "${_argument}")
+      endif()
+    endforeach()
+  endif()
+  # MODEL takes every argument up to the next keyword: past <name>
+  # <model.onnx>, or past <model.onnx> when the first is no C identifier,
+  # they are unknown arguments.
+  set(_model_names)
+  foreach(_group IN LISTS _groups)
+    set(_ARG_MODEL ${_group_${_group}_MODEL})
+    list(LENGTH _ARG_MODEL _model_arguments)
+    if(_model_arguments EQUAL 0)
+      message(FATAL_ERROR
+        "udoncl_add_onnx_host_library requires MODEL <name> <model.onnx> "
+        "or MODEL <model.onnx>")
+    elseif(_model_arguments EQUAL 1 AND _model_count LESS_EQUAL 1)
+      set(_model_name "${target}")
+      set(_model_path "${_ARG_MODEL}")
+    elseif(_model_arguments EQUAL 1)
+      message(FATAL_ERROR
+        "udoncl_add_onnx_host_library: each of several models needs a name: "
+        "MODEL <name> <model.onnx>")
+    elseif(_model_arguments EQUAL 2)
+      list(GET _ARG_MODEL 0 _model_name)
+      list(GET _ARG_MODEL 1 _model_path)
+    else()
+      list(GET _ARG_MODEL 0 _model_first)
+      if(_model_first MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+        list(SUBLIST _ARG_MODEL 2 -1 _model_unknown)
+      else()
+        list(SUBLIST _ARG_MODEL 1 -1 _model_unknown)
+      endif()
+      message(FATAL_ERROR
+        "udoncl_add_onnx_host_library received unknown arguments: ${_model_unknown}")
+    endif()
+    if(_model_name IN_LIST _model_names)
+      message(FATAL_ERROR
+        "ONNX model name '${_model_name}' is given to two models")
+    endif()
+    list(APPEND _model_names "${_model_name}")
+    set(_group_${_group}_NAME "${_model_name}")
+    set(_group_${_group}_PATH "${_model_path}")
+  endforeach()
+
+  set(_host_mlirs)
+  set(_static_data)
+  set(_metadata)
+  set(_models)
+  set(_capacity 0)
+  foreach(_group IN LISTS _groups)
+    # One model keeps the directory of its library; several have one each.
+    set(_generated_dir "${CMAKE_CURRENT_BINARY_DIR}/udoncl-onnx/${target}")
+    if(_model_count GREATER 1)
+      string(APPEND _generated_dir "/${_group_${_group}_NAME}")
+    endif()
+    _udoncl_compile_onnx_model(_compiled "${_generated_dir}"
+      "${_group_${_group}_NAME}" "${_group_${_group}_PATH}"
+      ${_group_${_group}_OPTIONS})
+    list(APPEND _host_mlirs "${_compiled_HOST_MLIR}")
+    list(APPEND _static_data "${_compiled_STATIC_DATA}")
+    list(APPEND _metadata "${_compiled_METADATA}")
+    list(APPEND _models "${_compiled_MODEL}")
+    math(EXPR _capacity "${_capacity} + ${_compiled_CAPACITY}")
+  endforeach()
+  # The options of a library of one model, as given.
+  set(_ARG_DIMENSIONS)
+  set(_ARG_DIMENSION_BOUNDS)
+  set(_ARG_DIMENSION_ALIASES)
+  set(_ARG_INPUT_SHAPES)
+  if(_model_count LESS_EQUAL 1)
+    cmake_parse_arguments(_ARG "" "" "${_option_keywords}"
+                          ${_group_0_OPTIONS})
+  endif()
   add_library("${target}" INTERFACE)
-  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL "${_model}")
+  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL "${_models}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL_NAME
-               "${_model_name}")
-  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_HOST
-               "${_generated_host_mlir}")
+               "${_model_names}")
+  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_HOST "${_host_mlirs}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_HOST_MLIR
-               "${_generated_host_mlir}")
+               "${_host_mlirs}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_STATIC_DATA_DIRECTORY
-               "${_generated_static_data}")
+               "${_static_data}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_HOST_METADATA
-               "${_generated_host_metadata}")
-  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MLIR
-               "${_generated_host_mlir}")
+               "${_metadata}")
+  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MLIR "${_host_mlirs}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_DIMENSIONS
                "${_ARG_DIMENSIONS}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_DIMENSION_BOUNDS
@@ -351,7 +464,7 @@ function(udoncl_add_onnx_host_library target)
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_INPUT_SHAPES
                "${_ARG_INPUT_SHAPES}")
   set_property(TARGET "${target}" PROPERTY UDONCL_MUTABLE_HANDLE_CAPACITY
-               "${_mutable_handle_capacity}")
+               "${_capacity}")
 endfunction()
 
 if(NOT TARGET udoncl_opencl_runtime)
@@ -807,27 +920,36 @@ function(udoncl_add_unity_library target)
   set(_mutable_handle_capacity)
   # The ONNX Hosts of every model of the library link into one Host
   # (udonclc --host-mlir per model, in HOST_LIBRARIES order), whose handle
-  # capacity is the sum of theirs.
+  # capacity is the sum of theirs. Every model has a name of its own.
+  set(_onnx_libraries)
+  set(_onnx_model_names)
   foreach(_library IN LISTS ARG_HOST_LIBRARIES)
-    get_target_property(_library_capacity "${_library}"
-                        UDONCL_MUTABLE_HANDLE_CAPACITY)
-    if(_library_capacity MATCHES "^[0-9]+$")
+    get_target_property(_library_host_mlir "${_library}"
+                        UDONCL_ONNX_HOST_MLIR)
+    if(_library_host_mlir)
+      if(_library IN_LIST _onnx_libraries)
+        continue()
+      endif()
+      list(APPEND _onnx_libraries "${_library}")
+      get_target_property(_library_static_tensors "${_library}"
+                          UDONCL_ONNX_STATIC_DATA_DIRECTORY)
+      get_target_property(_library_model_names "${_library}"
+                          UDONCL_ONNX_MODEL_NAME)
+      get_target_property(_library_capacity "${_library}"
+                          UDONCL_MUTABLE_HANDLE_CAPACITY)
+      foreach(_model_name IN LISTS _library_model_names)
+        if(_model_name IN_LIST _onnx_model_names)
+          message(FATAL_ERROR
+            "ONNX model name '${_model_name}' is given to two models of "
+            "UdonCL Unity library ${target}")
+        endif()
+        list(APPEND _onnx_model_names "${_model_name}")
+      endforeach()
       if("${_mutable_handle_capacity}" STREQUAL "")
         set(_mutable_handle_capacity 0)
       endif()
       math(EXPR _mutable_handle_capacity
            "${_mutable_handle_capacity} + ${_library_capacity}")
-    endif()
-  endforeach()
-  foreach(_library IN LISTS ARG_HOST_LIBRARIES)
-    get_target_property(_library_host_mlir "${_library}"
-                        UDONCL_ONNX_HOST_MLIR)
-    if(_library_host_mlir)
-      if(_library_host_mlir IN_LIST _host_mlir)
-        continue()
-      endif()
-      get_target_property(_library_static_tensors "${_library}"
-                          UDONCL_ONNX_STATIC_DATA_DIRECTORY)
       list(APPEND _host_mlir ${_library_host_mlir})
       list(APPEND _static_tensor_directory ${_library_static_tensors})
       continue()

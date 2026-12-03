@@ -359,38 +359,48 @@ UDONCL_EXPORT udononnxStatus_t run(void) {'''),
     restored = compile_bounded(bounded_host)
     assert restored.returncode == 0, restored.stdout + restored.stderr
 
+    def check_two_models(library):
+        """Builds the two-model library `library` and checks its artifact."""
+        run([args.cmake, '--build', consumer, '--target', library])
+        two_artifact = consumer / 'udoncl' / library / 'artifact'
+        two_manifest = json.loads(
+            (two_artifact / 'manifest.json').read_text(encoding='utf-8'))
+        assert 'onnx_binding' not in two_manifest, two_manifest.keys()
+        assert [(entry['model_index'], entry['model_name'])
+                for entry in two_manifest['onnx_bindings']] == [
+                    (0, 'session_model_host'), (1, 'bounded')], (
+                        two_manifest['onnx_bindings'])
+        two_buffers = {
+            buffer['name']: buffer
+            for buffer in two_manifest['device']['buffers']
+            if 'public_access' in buffer
+        }
+        assert set(two_buffers) == {
+            'a', 'b', 'c', 'sum', 'past', 'step', 'present'}, two_buffers
+        for name, access in [('a', 'input'), ('sum', 'output'),
+                             ('past', 'input'), ('present', 'output')]:
+            assert two_buffers[name]['public_access'] == access, two_buffers[name]
+            assert two_buffers[name]['source'] == {
+                'kind': 'host_variable', 'symbol': name, 'onnx_tensors': [name],
+            }, two_buffers[name]
+        two_recovered = (two_artifact / 'frontend.recovered.mlir').read_text(
+            encoding='utf-8')
+        readiness = next(
+            line for line in two_recovered.splitlines()
+            if 'vrc.static_unity_resource_lowering_readiness' in line)
+        assert 'applied = true' in readiness, readiness
+        assert '@udononnxBindInput(' not in two_recovered
+
     # Both models in one Host: udonclc links their ONNX Hosts, each session
     # is created by its model's name and the manifest lists every model.
-    run([args.cmake, '--build', consumer, '--target',
-         'onnx-session-bindings-two-models'])
-    two_artifact = consumer / 'udoncl/onnx-session-bindings-two-models/artifact'
-    two_manifest = json.loads(
-        (two_artifact / 'manifest.json').read_text(encoding='utf-8'))
-    assert 'onnx_binding' not in two_manifest, two_manifest.keys()
-    assert [(entry['model_index'], entry['model_name'])
-            for entry in two_manifest['onnx_bindings']] == [
-                (0, 'session_model_host'), (1, 'bounded')], (
-                    two_manifest['onnx_bindings'])
-    two_buffers = {
-        buffer['name']: buffer
-        for buffer in two_manifest['device']['buffers']
-        if 'public_access' in buffer
-    }
-    assert set(two_buffers) == {
-        'a', 'b', 'c', 'sum', 'past', 'step', 'present'}, two_buffers
-    for name, access in [('a', 'input'), ('sum', 'output'),
-                         ('past', 'input'), ('present', 'output')]:
-        assert two_buffers[name]['public_access'] == access, two_buffers[name]
-        assert two_buffers[name]['source'] == {
-            'kind': 'host_variable', 'symbol': name, 'onnx_tensors': [name],
-        }, two_buffers[name]
-    two_recovered = (two_artifact / 'frontend.recovered.mlir').read_text(
-        encoding='utf-8')
-    readiness = next(
-        line for line in two_recovered.splitlines()
-        if 'vrc.static_unity_resource_lowering_readiness' in line)
-    assert 'applied = true' in readiness, readiness
-    assert '@udononnxBindInput(' not in two_recovered
+    # The models come from two ONNX Host libraries or from one library of
+    # two MODEL pairs, each compiled into a directory of its own.
+    for model in ['session_model_host', 'bounded']:
+        assert (consumer / 'udoncl-onnx/session_models_host' / model /
+                'host.mlir').is_file(), model
+    for library in ['onnx-session-bindings-two-models',
+                    'onnx-session-bindings-one-library']:
+        check_two_models(library)
 
     # ONNX_PUBLIC_TENSOR_BUFFERS, which made the planned graph inputs and
     # outputs public, is removed: configuring it fails with the migration.

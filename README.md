@@ -201,10 +201,14 @@ udoncl_add_unity_library(my_unity_library
   [MNIST tutorial](#compile-your-own-onnx-model-with-host-c-mnist) for a
   fixed dimension and the
   [TinyLlama tutorial](#chat-with-tinyllama) for a
-  bounded one. A Unity library may list the ONNX Host libraries of several
-  models in `HOST_LIBRARIES`: the build links them into one Host, the Host
-  creates one session per model by its name, and the manifest lists every
-  model under `onnx_bindings`. Keep the session of each model in its own
+  bounded one. One library may compile several models, each with the
+  options after its `MODEL`:
+  `udoncl_add_onnx_host_library(sd_host MODEL text_encoder text_encoder.onnx
+  MODEL unet unet.onnx DIMENSIONS batch=2 MODEL vae vae_decoder.onnx)`, and a
+  Unity library may list the ONNX Host libraries of several models in
+  `HOST_LIBRARIES`. Every model needs a name of its own; the build links
+  their Hosts into one, the Host creates one session per model by its name,
+  and the manifest lists every model under `onnx_bindings`. Keep the session of each model in its own
   variable: the compiler finds the model of every bind and run from the
   variable the session is loaded from.
 

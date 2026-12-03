@@ -582,6 +582,34 @@ def main():
             'udoncl_add_onnx_host_library(probe-host MODEL model.onnx)',
             "'probe-host' is not a C identifier",
         ),
+        (
+            'model-duplicate',
+            'udoncl_add_onnx_host_library(probe MODEL a model.onnx '
+            'MODEL a model.onnx)',
+            "ONNX model name 'a' is given to two models",
+        ),
+        (
+            'models-unnamed',
+            'udoncl_add_onnx_host_library(probe MODEL a model.onnx '
+            'MODEL model.onnx)',
+            'udoncl_add_onnx_host_library: each of several models',
+        ),
+        (
+            'models-option-first',
+            'udoncl_add_onnx_host_library(probe DIMENSIONS batch=1 '
+            'MODEL a model.onnx MODEL b model.onnx)',
+            'udoncl_add_onnx_host_library: DIMENSIONS must follow',
+        ),
+        (
+            'library-duplicate',
+            'udoncl_add_onnx_host_library(first MODEL a model.onnx '
+            'DIMENSIONS batch=1 sequence=4)\n'
+            'udoncl_add_onnx_host_library(second MODEL b model.onnx '
+            'DIMENSIONS batch=1 sequence=4 MODEL a model.onnx '
+            'DIMENSIONS batch=1 sequence=4)\n'
+            'udoncl_add_unity_library(probe HOST_LIBRARIES first second)',
+            "ONNX model name 'a' is given to two models of",
+        ),
     ]:
         invalid_source = output / f'onnx-{case}-source'
         invalid_build = output / f'onnx-{case}-build'
