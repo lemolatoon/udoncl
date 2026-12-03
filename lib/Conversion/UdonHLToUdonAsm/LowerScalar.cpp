@@ -2676,54 +2676,68 @@ private:
     for (auto [ordinal, descriptor] : llvm::enumerate(descriptors))
       descriptorOrdinals.try_emplace(descriptor, ordinal);
 
-    Liveness liveness(function);
-    function.walk([&](Operation *operation) {
-      const LivenessBlockInfo *blockInfo =
-          liveness.getLiveness(operation->getBlock());
-      if (!blockInfo)
+    // Values interfere within their Udon type (a value without one has the
+    // empty type), dispatch descriptors among themselves.
+    llvm::StringMap<unsigned> typePartitions;
+    DenseMap<Value, unsigned> valuePartitions;
+    for (Value value : colorableValues)
+      valuePartitions.try_emplace(
+          value,
+          typePartitions
+              .try_emplace(valueUdonTypes.lookup(value), typePartitions.size())
+              .first->second);
+    unsigned descriptorPartition = typePartitions.size();
+    auto partitionOf = [&](Value value) -> std::optional<unsigned> {
+      auto found = valuePartitions.find(value);
+      if (found != valuePartitions.end())
+        return found->second;
+      if (descriptorOrdinals.contains(value))
+        return descriptorPartition;
+      return std::nullopt;
+    };
+    auto addPair = [&](Value left, Value right) {
+      std::optional<unsigned> partition = partitionOf(left);
+      if (left == right || partition != partitionOf(right))
         return;
-      SmallVector<Value> live;
-      for (Value value : blockInfo->currentlyLiveValues(operation))
-        if (valueOrdinals.contains(value))
-          live.push_back(value);
-      for (Value operand : operation->getOperands())
-        if (valueOrdinals.contains(operand))
-          live.push_back(operand);
-      for (Value result : operation->getResults())
-        if (valueOrdinals.contains(result))
-          live.push_back(result);
-      llvm::sort(live, [&](Value left, Value right) {
-        return valueOrdinals.lookup(left) < valueOrdinals.lookup(right);
-      });
-      live.erase(std::unique(live.begin(), live.end()), live.end());
-      for (auto [leftIndex, left] : llvm::enumerate(live))
-        for (Value right : ArrayRef<Value>(live).drop_front(leftIndex + 1))
-          if (valueUdonTypes.lookup(left) == valueUdonTypes.lookup(right)) {
-            interference[left].insert(right);
-            interference[right].insert(left);
+      auto &graph = *partition == descriptorPartition ? descriptorInterference
+                                                      : interference;
+      graph[left].insert(right);
+      graph[right].insert(left);
+    };
+    auto before = [&](Value left, Value right) {
+      auto rank = [&](Value value) {
+        auto ordinal = valueOrdinals.find(value);
+        return ordinal != valueOrdinals.end()
+                   ? uint64_t(ordinal->second)
+                   : (uint64_t(1) << 32) + descriptorOrdinals.lookup(value);
+      };
+      return rank(left) < rank(right);
+    };
+    Liveness liveness(function);
+    forEachSimultaneouslyLive(
+        function, liveness, partitionOf, before, addPair,
+        [&](Operation *operation, ArrayRef<Value> live) {
+          // Operands dying here, and the results of values, are live here
+          // already; one that is not is paired here.
+          SmallVector<Value> extra;
+          auto addExtra = [&](Value value, bool descriptorToo) {
+            if ((valuePartitions.contains(value) ||
+                 (descriptorToo && descriptorOrdinals.contains(value))) &&
+                !llvm::is_contained(live, value) &&
+                !llvm::is_contained(extra, value))
+              extra.push_back(value);
+          };
+          for (Value operand : operation->getOperands())
+            addExtra(operand, true);
+          for (Value result : operation->getResults())
+            addExtra(result, false);
+          for (auto [index, value] : llvm::enumerate(extra)) {
+            for (Value other : live)
+              addPair(value, other);
+            for (Value other : ArrayRef<Value>(extra).drop_front(index + 1))
+              addPair(value, other);
           }
-
-      SmallVector<Value> liveDescriptors;
-      for (Value value : blockInfo->currentlyLiveValues(operation))
-        if (descriptorOrdinals.contains(value))
-          liveDescriptors.push_back(value);
-      for (Value operand : operation->getOperands())
-        if (descriptorOrdinals.contains(operand))
-          liveDescriptors.push_back(operand);
-      llvm::sort(liveDescriptors, [&](Value left, Value right) {
-        return descriptorOrdinals.lookup(left) <
-               descriptorOrdinals.lookup(right);
-      });
-      liveDescriptors.erase(
-          std::unique(liveDescriptors.begin(), liveDescriptors.end()),
-          liveDescriptors.end());
-      for (auto [leftIndex, left] : llvm::enumerate(liveDescriptors))
-        for (Value right :
-             ArrayRef<Value>(liveDescriptors).drop_front(leftIndex + 1)) {
-          descriptorInterference[left].insert(right);
-          descriptorInterference[right].insert(left);
-        }
-    });
+        });
     SmallVector<Value> coloringOrder(colorableValues);
     llvm::sort(coloringOrder, [&](Value left, Value right) {
       size_t leftDegree = interference[left].size();
