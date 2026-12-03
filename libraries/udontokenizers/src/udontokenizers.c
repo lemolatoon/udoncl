@@ -9,6 +9,10 @@
 #define UDONTOKENIZERS_PHASE_MERGE 2
 #define UDONTOKENIZERS_PHASE_EMIT 3
 #define UDONTOKENIZERS_PHASE_FINISHED 4
+/* Normalizing the appended text (models with a normalizer). */
+#define UDONTOKENIZERS_PHASE_NORMALIZE 5
+/* The text is symbols; the pre-tokenizer's last piece ends. */
+#define UDONTOKENIZERS_PHASE_END_TEXT 6
 
 /* ByteLevel split scanner states (udontokenizers_encoder_t.split_state).
  * Each state is the part of the current piece seen so far. */
@@ -501,28 +505,41 @@ static int32_t valid_model(const udontokenizers_model_t *model) {
   return model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_NONE;
 }
 
-/* Text sources are either an immutable Udon string or model-owned UTF-16
- * code units. The string reference stays a function argument; it is never
- * stored in C memory. */
+/* Text sources are an immutable Udon string, model-owned UTF-16 code
+ * units, or normalized code units in the workspace (`words`, one per int32).
+ * The string reference stays a function argument; it is never stored in C
+ * memory. */
 static int32_t source_length(udon_string_t string, const uint16_t *units,
                              int32_t units_length, int32_t use_units) {
   return use_units ? units_length : udonStringLength(string);
 }
 
 static uint32_t source_unit(udon_string_t string, const uint16_t *units,
-                            int32_t use_units, int32_t index) {
+                            const int32_t *words, int32_t use_units,
+                            int32_t index) {
+  if (words)
+    return (uint32_t)words[index];
   return use_units ? (uint32_t)units[index]
                    : (uint32_t)udonStringCodeUnitAt(string, index);
 }
 
-/* Returns the index of the longest added token starting at `position`, whose
- * code unit is `first`, or -1. */
+/* Which added tokens a text matches: all of them, only raw ones (in text
+ * that is normalized afterwards) or only normalized ones (in normalized
+ * text). */
+#define UDONTOKENIZERS_ADDED_ALL (-1)
+#define UDONTOKENIZERS_ADDED_RAW 0
+#define UDONTOKENIZERS_ADDED_NORMALIZED 1
+
+/* Returns the index of the longest added token of `kind` starting at
+ * `position`, whose code unit is `first`, or -1. */
 static int32_t match_added_token(const udontokenizers_model_t *model,
                                  udon_string_t string, const uint16_t *units,
-                                 int32_t use_units, int32_t length,
-                                 int32_t position, uint32_t first) {
+                                 const int32_t *words, int32_t use_units,
+                                 int32_t length, int32_t position,
+                                 uint32_t first, int32_t kind) {
   const int32_t *offsets = model->added_token_offsets;
   const uint16_t *code_units = model->added_token_code_units;
+  const int32_t *normalized = model->added_token_normalized;
   int32_t token_count = model->added_token_count;
   int32_t available = length - position;
   int32_t token;
@@ -533,8 +550,12 @@ static int32_t match_added_token(const udontokenizers_model_t *model,
     if (token_length <= 0 || token_length > available ||
         (uint32_t)code_units[begin] != first)
       continue;
+    if (kind != UDONTOKENIZERS_ADDED_ALL &&
+        (normalized && normalized[token] ? UDONTOKENIZERS_ADDED_NORMALIZED
+                                         : UDONTOKENIZERS_ADDED_RAW) != kind)
+      continue;
     for (index = 1; index < token_length; ++index)
-      if (source_unit(string, units, use_units, position + index) !=
+      if (source_unit(string, units, words, use_units, position + index) !=
           (uint32_t)code_units[begin + index])
         break;
     if (index == token_length)
@@ -776,13 +797,14 @@ static udontokenizersStatus_t fail(udontokenizers_encoder_t *encoder,
 }
 
 /* Converts text to symbols from *position until the source ends or at least
- * `max_code_units` code units were consumed. */
+ * `max_code_units` code units were consumed, matching added tokens of
+ * `kind`. */
 static udontokenizersStatus_t
-encoder_append(const udontokenizers_model_t *model,
-               udontokenizers_encoder_t *encoder, udon_string_t string,
-               const uint16_t *units, int32_t units_length, int32_t use_units,
-               int32_t *workspace, int32_t *position_io,
-               int32_t max_code_units) {
+encoder_scan(const udontokenizers_model_t *model,
+             udontokenizers_encoder_t *encoder, udon_string_t string,
+             const uint16_t *units, const int32_t *words, int32_t units_length,
+             int32_t use_units, int32_t *workspace, int32_t *position_io,
+             int32_t max_code_units, int32_t kind) {
   int32_t length;
   int32_t position;
   int32_t stop;
@@ -791,17 +813,6 @@ encoder_append(const udontokenizers_model_t *model,
   int32_t byte_level;
   split_sink_t sink;
   udontokenizersStatus_t status;
-  if (!model || !encoder || !workspace || !position_io || max_code_units <= 0)
-    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
-  if (encoder->status != UDONTOKENIZERS_STATUS_SUCCESS)
-    return (udontokenizersStatus_t)encoder->status;
-#if !(defined(__clang__) && defined(__SPIR__))
-  if (use_units ? (!units && units_length) : !string)
-    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
-#endif
-  if (encoder->phase != UDONTOKENIZERS_PHASE_TEXT ||
-      (use_units && units_length < 0))
-    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
   length = source_length(string, units, units_length, use_units);
   position = *position_io;
   if (position < 0 || position > length)
@@ -818,9 +829,9 @@ encoder_append(const udontokenizers_model_t *model,
   sink.count = 0;
   sink.capacity = 0;
   for (; position < stop; ++position) {
-    uint32_t scalar = source_unit(string, units, use_units, position);
-    int32_t added = match_added_token(model, string, units, use_units, length,
-                                      position, scalar);
+    uint32_t scalar = source_unit(string, units, words, use_units, position);
+    int32_t added = match_added_token(model, string, units, words, use_units,
+                                      length, position, scalar, kind);
     if (added >= 0) {
       if (byte_level)
         split_end(encoder, &sink);
@@ -837,7 +848,7 @@ encoder_append(const udontokenizers_model_t *model,
       uint32_t low;
       if (position + 1 >= length)
         return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_UTF16);
-      low = source_unit(string, units, use_units, ++position);
+      low = source_unit(string, units, words, use_units, ++position);
       if (low < 0xdc00 || low > 0xdfff)
         return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_UTF16);
       scalar = 0x10000 + ((scalar - 0xd800) << 10) + (low - 0xdc00);
@@ -869,6 +880,150 @@ encoder_append(const udontokenizers_model_t *model,
       return fail(encoder, status);
   }
   *position_io = position;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+/* A model with a normalizer appends text first and normalizes it in Step,
+ * because NFC and normalized added tokens look ahead. For an encoder of
+ * capacity n the workspace then holds, until merging reuses it:
+ *   [n, 2n)  the composed code points of the text between raw added tokens
+ *   [2n, 4n) the waiting non-starters, then the normalized UTF-16 code units
+ *   [4n, 6n) the appended text: code points, and -1 - ID for each raw added
+ *            token */
+#define UDONTOKENIZERS_NORMALIZE_COMPOSE 0
+#define UDONTOKENIZERS_NORMALIZE_EMIT 1
+#define UDONTOKENIZERS_NORMALIZE_SCAN 2
+
+static udontokenizersStatus_t
+encoder_append(const udontokenizers_model_t *model,
+               udontokenizers_encoder_t *encoder, udon_string_t string,
+               const uint16_t *units, int32_t units_length, int32_t use_units,
+               int32_t *workspace, int32_t *position_io,
+               int32_t max_code_units) {
+  int32_t length;
+  int32_t position;
+  int32_t stop;
+  int32_t *text;
+  int32_t text_capacity;
+  if (!model || !encoder || !workspace || !position_io || max_code_units <= 0)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+  if (encoder->status != UDONTOKENIZERS_STATUS_SUCCESS)
+    return (udontokenizersStatus_t)encoder->status;
+#if !(defined(__clang__) && defined(__SPIR__))
+  if (use_units ? (!units && units_length) : !string)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+#endif
+  if (encoder->phase != UDONTOKENIZERS_PHASE_TEXT ||
+      (use_units && units_length < 0))
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+  if (!model->normalizer_flags)
+    return encoder_scan(model, encoder, string, units, 0, units_length,
+                        use_units, workspace, position_io, max_code_units,
+                        UDONTOKENIZERS_ADDED_ALL);
+  length = source_length(string, units, units_length, use_units);
+  position = *position_io;
+  if (position < 0 || position > length)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+  stop = length;
+  if (max_code_units < length - position)
+    stop = position + max_code_units;
+  text = workspace + 4 * encoder->capacity;
+  text_capacity = 2 * encoder->capacity;
+  for (; position < stop; ++position) {
+    uint32_t scalar = source_unit(string, units, 0, use_units, position);
+    int32_t added =
+        match_added_token(model, string, units, 0, use_units, length, position,
+                          scalar, UDONTOKENIZERS_ADDED_RAW);
+    int32_t item;
+    if (added >= 0) {
+      item = -1 - model->added_token_ids[added];
+      position += model->added_token_offsets[added + 1] -
+                  model->added_token_offsets[added] - 1;
+    } else {
+      if (scalar >= 0xd800 && scalar <= 0xdbff) {
+        uint32_t low;
+        if (position + 1 >= length)
+          return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_UTF16);
+        low = source_unit(string, units, 0, use_units, ++position);
+        if (low < 0xdc00 || low > 0xdfff)
+          return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_UTF16);
+        scalar = 0x10000 + ((scalar - 0xd800) << 10) + (low - 0xdc00);
+      } else if (scalar >= 0xdc00 && scalar <= 0xdfff) {
+        return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_UTF16);
+      }
+      item = (int32_t)scalar;
+    }
+    if (encoder->text_count >= text_capacity)
+      return fail(encoder, UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL);
+    text[encoder->text_count++] = item;
+  }
+  *position_io = position;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+/* Normalizes the appended text, one unit of work per appended character,
+ * composed code point or normalized character: each text between raw added
+ * tokens is composed, then replaced and lowercased into UTF-16, then
+ * converted to symbols with the normalized added tokens; each raw added
+ * token then becomes its symbol. *done is set once the whole text is
+ * symbols. */
+static udontokenizersStatus_t
+encoder_normalize(const udontokenizers_model_t *model,
+                  udontokenizers_encoder_t *encoder, int32_t *workspace,
+                  int32_t max_work, int32_t *work, int32_t *done) {
+  int32_t capacity = encoder->capacity;
+  int32_t *composed = workspace + capacity;
+  int32_t *normalized = workspace + 2 * capacity;
+  int32_t *text = workspace + 4 * capacity;
+  udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
+  *done = 0;
+  while (*work < max_work) {
+    int32_t stage = encoder->normalize_stage;
+    int32_t position = encoder->normalize_position;
+    int32_t cursor = encoder->normalize_cursor;
+    ++*work;
+    if (stage == UDONTOKENIZERS_NORMALIZE_COMPOSE) {
+      if (cursor < encoder->text_count && text[cursor] >= 0) {
+        status = normalizer_append(model, encoder, composed, capacity,
+                                   normalized, 2 * capacity, text[cursor]);
+        encoder->normalize_cursor = cursor + 1;
+      } else {
+        status =
+            normalizer_finish(model, encoder, composed, capacity, normalized);
+        encoder->normalize_stage = UDONTOKENIZERS_NORMALIZE_EMIT;
+        encoder->normalize_position = 0;
+        encoder->normalize_units = 0;
+        encoder->normalized_space_run = 0;
+      }
+    } else if (stage == UDONTOKENIZERS_NORMALIZE_EMIT) {
+      if (position < encoder->nfc_count) {
+        status = normalizer_emit(model, encoder, composed[position], normalized,
+                                 2 * capacity, &encoder->normalize_units);
+        encoder->normalize_position = position + 1;
+      } else {
+        encoder->normalize_stage = UDONTOKENIZERS_NORMALIZE_SCAN;
+        encoder->normalize_position = 0;
+      }
+    } else if (position < encoder->normalize_units) {
+      status = encoder_scan(model, encoder, (udon_string_t)0, 0, normalized,
+                            encoder->normalize_units, 1, workspace, &position,
+                            1, UDONTOKENIZERS_ADDED_NORMALIZED);
+      encoder->normalize_position = position;
+    } else if (cursor >= encoder->text_count) {
+      *done = 1;
+      return UDONTOKENIZERS_STATUS_SUCCESS;
+    } else {
+      /* A raw added token ends the text before it. */
+      split_end_encoder(model, encoder, workspace);
+      status = append_symbol(encoder, workspace, text[cursor]);
+      encoder->segment_started = 0;
+      encoder->normalize_cursor = cursor + 1;
+      encoder->normalize_stage = UDONTOKENIZERS_NORMALIZE_COMPOSE;
+      normalizer_reset(encoder);
+    }
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return fail(encoder, status);
+  }
   return UDONTOKENIZERS_STATUS_SUCCESS;
 }
 
@@ -966,11 +1121,23 @@ static udontokenizersStatus_t encoder_step(const udontokenizers_model_t *model,
   next = previous + capacity;
   candidates = next + capacity;
   heap = candidates + capacity;
-  if (encoder->phase == UDONTOKENIZERS_PHASE_TEXT) {
+  if (encoder->phase == UDONTOKENIZERS_PHASE_TEXT)
+    encoder->phase = model->normalizer_flags ? UDONTOKENIZERS_PHASE_NORMALIZE
+                                             : UDONTOKENIZERS_PHASE_END_TEXT;
+  if (encoder->phase == UDONTOKENIZERS_PHASE_NORMALIZE) {
+    int32_t done = 0;
+    status =
+        encoder_normalize(model, encoder, workspace, max_work, &work, &done);
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS || !done)
+      return status;
+    encoder->phase = UDONTOKENIZERS_PHASE_END_TEXT;
+  }
+  if (encoder->phase == UDONTOKENIZERS_PHASE_END_TEXT) {
     split_end_encoder(model, encoder, workspace);
     encoder->phase = UDONTOKENIZERS_PHASE_LINK;
     encoder->cursor = 0;
     encoder->heap_count = 0;
+    count = encoder->count;
   }
   if (encoder->phase == UDONTOKENIZERS_PHASE_LINK) {
     int32_t cursor = encoder->cursor;
@@ -1109,9 +1276,14 @@ udontokenizersStatus_t udontokenizersEncoderBeginRaw(
   encoder->position_bits = 31;
   encoder->position_mask = 0x7fffffff;
   encoder->status = UDONTOKENIZERS_STATUS_SUCCESS;
+  encoder->text_count = 0;
+  encoder->normalize_stage = UDONTOKENIZERS_NORMALIZE_COMPOSE;
+  encoder->normalize_cursor = 0;
+  encoder->normalize_position = 0;
+  encoder->normalize_units = 0;
   split_reset(encoder);
-  /* Encoding normalized text is not implemented yet. */
-  if (!valid_model(model) || model->normalizer_flags)
+  normalizer_reset(encoder);
+  if (!valid_model(model))
     return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_MODEL);
   /* Ranks are below merge_count. Every bit they need is taken from the
    * position field of a non-negative heap key. */

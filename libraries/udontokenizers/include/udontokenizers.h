@@ -235,6 +235,14 @@ typedef struct udontokenizers_encoder {
   int32_t nfc_last_class;
   int32_t nfc_pending;
   int32_t normalized_space_run;
+  /* Models with a normalizer: the appended words in the workspace, and the
+   * progress of Step through them (stage, next appended word, position in
+   * the composed or normalized text, normalized code units). */
+  int32_t text_count;
+  int32_t normalize_stage;
+  int32_t normalize_cursor;
+  int32_t normalize_position;
+  int32_t normalize_units;
 } udontokenizers_encoder_t;
 
 udontokenizersStatus_t udontokenizersEncoderBeginRaw(
@@ -256,7 +264,10 @@ udontokenizersStatus_t udontokenizersEncoderAppendCodeUnitsRaw(
     const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
     const uint16_t *code_units, int32_t length, int32_t *workspace);
 /* Does at most `max_work` units of merge work. One unit links one symbol,
- * resolves one queued pair, or emits one token. */
+ * resolves one queued pair, or emits one token. With a model that has a
+ * normalizer, Append only records the text (at most 2 * capacity code
+ * points and raw added tokens) and Step first normalizes it, one unit per
+ * appended character, composed code point or normalized code unit. */
 udontokenizersStatus_t udontokenizersEncoderStepRaw(
     const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
     int32_t *workspace, int32_t max_work, int32_t *finished);
