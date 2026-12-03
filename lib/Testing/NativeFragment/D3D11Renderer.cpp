@@ -1,17 +1,142 @@
 #include "Renderer.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <dxgi1_6.h>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <wrl/client.h>
 using Microsoft::WRL::ComPtr;
 namespace {
-void check(HRESULT result) {
-  if (FAILED(result))
-    throw std::runtime_error("D3D11 native fragment operation failed: " +
-                             std::to_string(result));
+std::string hex(HRESULT result) {
+  char text[16];
+  std::snprintf(text, sizeof text, "0x%08lX",
+                static_cast<unsigned long>(result));
+  return text;
+}
+std::string reasonName(HRESULT reason) {
+  switch (reason) {
+  case DXGI_ERROR_DEVICE_HUNG:
+    return "DXGI_ERROR_DEVICE_HUNG (the GPU timed out: TDR)";
+  case DXGI_ERROR_DEVICE_REMOVED:
+    return "DXGI_ERROR_DEVICE_REMOVED (the adapter was removed)";
+  case DXGI_ERROR_DEVICE_RESET:
+    return "DXGI_ERROR_DEVICE_RESET (a badly formed command reset the device)";
+  case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+    return "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
+  case DXGI_ERROR_INVALID_CALL:
+    return "DXGI_ERROR_INVALID_CALL";
+  case E_OUTOFMEMORY:
+    return "E_OUTOFMEMORY (out of video or system memory)";
+  case S_OK:
+    return "S_OK";
+  default:
+    return hex(reason);
+  }
+}
+// A failure names its HRESULT; once the device is gone it also names
+// GetDeviceRemovedReason, so a TDR or an out-of-memory removal reads as one
+// instead of as garbage output.
+void check(HRESULT result, ID3D11Device *device = nullptr) {
+  if (SUCCEEDED(result))
+    return;
+  std::string message =
+      "D3D11 native fragment operation failed: " + reasonName(result);
+  if (device &&
+      (result == DXGI_ERROR_DEVICE_REMOVED ||
+       result == DXGI_ERROR_DEVICE_HUNG || result == DXGI_ERROR_DEVICE_RESET ||
+       FAILED(device->GetDeviceRemovedReason())))
+    message +=
+        "; device removed: " + reasonName(device->GetDeviceRemovedReason());
+  throw std::runtime_error(message);
+}
+std::string narrow(const wchar_t *text) {
+  std::string result;
+  for (; *text; ++text)
+    result += *text < 0x80 ? char(*text) : '?';
+  return result;
+}
+std::string lower(std::string text) {
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  return text;
+}
+// UDONCL_NATIVE_D3D11_DEVICE selects the device: unset or "warp" keeps the
+// WARP software device; "hardware" takes the high-performance hardware
+// adapter; "hardware:NAME" takes the first hardware adapter whose name
+// contains NAME (case-insensitive). WARP renderers keep a device each, as
+// before; hardware renderers share one device so a model with hundreds of
+// kernels opens the GPU once.
+struct Device {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  std::string name;
+};
+Device createWarp() {
+  Device result;
+  D3D_FEATURE_LEVEL requested = D3D_FEATURE_LEVEL_11_0, actual;
+  check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &requested,
+                          1, D3D11_SDK_VERSION, &result.device, &actual,
+                          &result.context));
+  result.name = "Direct3D11 WARP (software)";
+  return result;
+}
+Device createHardware(const std::string &wanted) {
+  ComPtr<IDXGIFactory6> factory;
+  check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+  std::string needle = lower(wanted);
+  std::string seen;
+  ComPtr<IDXGIAdapter1> adapter;
+  for (UINT index = 0;; ++index) {
+    ComPtr<IDXGIAdapter1> candidate;
+    HRESULT found = factory->EnumAdapterByGpuPreference(
+        index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&candidate));
+    if (found == DXGI_ERROR_NOT_FOUND)
+      break;
+    check(found);
+    DXGI_ADAPTER_DESC1 desc{};
+    check(candidate->GetDesc1(&desc));
+    std::string name = narrow(desc.Description);
+    seen += (seen.empty() ? "" : ", ") + name;
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+      continue;
+    if (needle.empty() || lower(name).find(needle) != std::string::npos) {
+      adapter = candidate;
+      break;
+    }
+  }
+  if (!adapter)
+    throw std::runtime_error(
+        "UDONCL_NATIVE_D3D11_DEVICE: no hardware adapter" +
+        (needle.empty() ? std::string() : " matching '" + wanted + "'") +
+        " among: " + (seen.empty() ? std::string("none") : seen));
+  DXGI_ADAPTER_DESC1 desc{};
+  check(adapter->GetDesc1(&desc));
+  Device result;
+  D3D_FEATURE_LEVEL requested = D3D_FEATURE_LEVEL_11_0, actual;
+  check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                          &requested, 1, D3D11_SDK_VERSION, &result.device,
+                          &actual, &result.context));
+  result.name = "Direct3D11 " + narrow(desc.Description) + " (hardware)";
+  return result;
+}
+Device openDevice() {
+  const char *setting = std::getenv("UDONCL_NATIVE_D3D11_DEVICE");
+  std::string value = setting ? setting : "";
+  if (value.empty() || value == "warp")
+    return createWarp();
+  if (value != "hardware" && value.rfind("hardware:", 0) != 0)
+    throw std::runtime_error("UDONCL_NATIVE_D3D11_DEVICE must be warp, "
+                             "hardware or hardware:NAME, not '" +
+                             value + "'");
+  static Device shared =
+      createHardware(value == "hardware" ? "" : value.substr(9));
+  return shared;
 }
 ComPtr<ID3DBlob> compile(const std::string &source, const char *entry,
                          const char *target) {
@@ -42,6 +167,8 @@ class Renderer final : public FragmentRenderer {
   ComPtr<ID3D11RenderTargetView> view;
   ComPtr<ID3D11Buffer> uniform;
   ComPtr<ID3D11RasterizerState> raster;
+  std::string name;
+  void verify(HRESULT result) const { check(result, device.Get()); }
 
 public:
   explicit Renderer(const std::string &path, uint32_t x = 0, uint32_t y = 1,
@@ -55,10 +182,10 @@ public:
         inputCount > 13 || (gather && !inputCount) ||
         (texelWords != 1 && texelWords != 4) || width % texelWords != 0)
       throw std::runtime_error("gather extent exceeds supported profile");
-    D3D_FEATURE_LEVEL requested = D3D_FEATURE_LEVEL_11_0, actual;
-    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-                            &requested, 1, D3D11_SDK_VERSION, &device, &actual,
-                            &context));
+    Device opened = openDevice();
+    device = opened.device;
+    context = opened.context;
+    name = opened.name;
     std::ifstream file(path, std::ios::binary);
     if (!file)
       throw std::runtime_error("cannot read HLSL");
@@ -68,11 +195,11 @@ public:
         "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id "
         "== 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }",
         "vert", "vs_5_0");
-    check(device->CreatePixelShader(
+    verify(device->CreatePixelShader(
         pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &fragment));
-    check(device->CreateVertexShader(triangle->GetBufferPointer(),
-                                     triangle->GetBufferSize(), nullptr,
-                                     &vertex));
+    verify(device->CreateVertexShader(triangle->GetBufferPointer(),
+                                      triangle->GetBufferSize(), nullptr,
+                                      &vertex));
     D3D11_TEXTURE2D_DESC texture{};
     texture.Width = width / texelWords;
     texture.Height = height;
@@ -81,37 +208,35 @@ public:
                                      : DXGI_FORMAT_R8G8B8A8_UNORM;
     texture.SampleDesc.Count = 1;
     texture.BindFlags = D3D11_BIND_RENDER_TARGET;
-    check(device->CreateTexture2D(&texture, nullptr, &target));
-    check(device->CreateRenderTargetView(target.Get(), nullptr, &view));
+    verify(device->CreateTexture2D(&texture, nullptr, &target));
+    verify(device->CreateRenderTargetView(target.Get(), nullptr, &view));
     if (gather) {
       texture.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       texture.Height = inputHeight;
       inputs.resize(inputCount);
       inputViews.resize(inputCount);
       for (uint32_t index = 0; index < inputCount; ++index) {
-        check(device->CreateTexture2D(&texture, nullptr, &inputs[index]));
-        check(device->CreateShaderResourceView(inputs[index].Get(), nullptr,
-                                               &inputViews[index]));
+        verify(device->CreateTexture2D(&texture, nullptr, &inputs[index]));
+        verify(device->CreateShaderResourceView(inputs[index].Get(), nullptr,
+                                                &inputViews[index]));
       }
     }
     texture.BindFlags = 0;
     texture.Height = height;
     texture.Usage = D3D11_USAGE_STAGING;
     texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    check(device->CreateTexture2D(&texture, nullptr, &staging));
+    verify(device->CreateTexture2D(&texture, nullptr, &staging));
     D3D11_BUFFER_DESC buffer{};
     buffer.ByteWidth = 64;
     buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    check(device->CreateBuffer(&buffer, nullptr, &uniform));
+    verify(device->CreateBuffer(&buffer, nullptr, &uniform));
     D3D11_RASTERIZER_DESC rasterDesc{};
     rasterDesc.FillMode = D3D11_FILL_SOLID;
     rasterDesc.CullMode = D3D11_CULL_NONE;
     rasterDesc.DepthClipEnable = TRUE;
-    check(device->CreateRasterizerState(&rasterDesc, &raster));
+    verify(device->CreateRasterizerState(&rasterDesc, &raster));
   }
-  std::string deviceName() const override {
-    return "Direct3D11 WARP (software)";
-  }
+  std::string deviceName() const override { return name; }
   std::array<uint8_t, 4> draw(float value) override {
     auto bytes = drawWords(
         {},
@@ -167,7 +292,7 @@ public:
     context->Draw(3, 0);
     context->CopyResource(staging.Get(), target.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    verify(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
     std::vector<uint8_t> result(width * height * 4);
     for (uint32_t row = 0; row < height; ++row)
       std::memcpy(result.data() + size_t(row) * width * 4,

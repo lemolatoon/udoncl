@@ -110,6 +110,11 @@ CI enables this option. CTest checks square and a source mutation to x+x: 16
 actual draws/readbacks, eight invalid handle/kernel/generation requests, and
 four native-lowering rejection cases. Linux uses the Mesa CPU device explicitly,
 so a physical GPU or display server is not needed. Windows uses WARP explicitly.
+Setting `UDONCL_NATIVE_D3D11_DEVICE=hardware` runs the Windows draws on the
+high-performance hardware adapter instead (`hardware:NAME` picks the first
+hardware adapter whose name contains NAME), and the renderer line names that
+adapter. A removed device (TDR or out of memory) fails with its
+`GetDeviceRemovedReason`. Hardware results need not be bit-identical to WARP.
 
 This is a synchronous, serialized native validation adapter with one buffer and
 one descriptor. It does not implement the OpenCL queue API, suspension, Udon
