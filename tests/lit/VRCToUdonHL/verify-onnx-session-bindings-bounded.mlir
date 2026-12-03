@@ -18,15 +18,17 @@ module attributes {
 } {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "dims"}> : () -> ()
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "buffer_dims"}> : () -> ()
-  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-  func.func private @udononnxRun(!udonhl.ptr<0>) -> i32
+  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxRunAt(!udonhl.ptr<0>, i32) -> i32
   func.func @Run(%session: !udonhl.ptr<0>, %memory: !udonhl.ptr<0>) attributes {udoncl.export} {
     %c0 = arith.constant 0 : i32
     %c2 = arith.constant 2 : i32
     %dims = udonhl.address_of @dims : <0>
     %buffer_dims = udonhl.address_of @buffer_dims : <0>
-    %0 = func.call @udononnxBindInputAt(%session, %c0, %memory, %c2, %dims, %buffer_dims) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-    %1 = func.call @udononnxRun(%session) : (!udonhl.ptr<0>) -> i32
+    %model4 = arith.constant 0 : i32
+    %0 = func.call @udononnxBindInputAt(%session, %model4, %c0, %memory, %c2, %dims, %buffer_dims) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %model5 = arith.constant 0 : i32
+    %1 = func.call @udononnxRunAt(%session, %model5) : (!udonhl.ptr<0>, i32) -> i32
     return
   }
 }

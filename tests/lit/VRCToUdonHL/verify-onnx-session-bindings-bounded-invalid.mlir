@@ -8,13 +8,14 @@ module attributes {
   }
 } {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "dims"}> : () -> ()
-  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
   func.func @Bind(%session: !udonhl.ptr<0>, %memory: !udonhl.ptr<0>, %none: !udonhl.ptr<0>) attributes {udoncl.export} {
     %c0 = arith.constant 0 : i32
     %c2 = arith.constant 2 : i32
     %dims = udonhl.address_of @dims : <0>
+    %model0 = arith.constant 0 : i32
     // expected-error @below {{ONNX graph input "past" has dimensions [1, -1], bound with [1, 9]; a -1 dimension takes an extent up to [0, 7]}}
-    %0 = func.call @udononnxBindInputAt(%session, %c0, %memory, %c2, %dims, %none) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %0 = func.call @udononnxBindInputAt(%session, %model0, %c0, %memory, %c2, %dims, %none) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
     return
   }
 }
@@ -30,14 +31,15 @@ module attributes {
 } {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "dims"}> : () -> ()
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "buffer_dims"}> : () -> ()
-  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
   func.func @Bind(%session: !udonhl.ptr<0>, %memory: !udonhl.ptr<0>) attributes {udoncl.export} {
     %c0 = arith.constant 0 : i32
     %c2 = arith.constant 2 : i32
     %dims = udonhl.address_of @dims : <0>
     %buffer_dims = udonhl.address_of @buffer_dims : <0>
+    %model1 = arith.constant 0 : i32
     // expected-error @below {{ONNX graph input "past" is bound with buffer_dims [1, 4], which must equal its static dimensions and hold its dimensions on the dynamic axis}}
-    %0 = func.call @udononnxBindInputAt(%session, %c0, %memory, %c2, %dims, %buffer_dims) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %0 = func.call @udononnxBindInputAt(%session, %model1, %c0, %memory, %c2, %dims, %buffer_dims) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
     return
   }
 }
@@ -61,15 +63,17 @@ module attributes {
 } {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "dims"}> : () -> ()
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "buffer_dims"}> : () -> ()
-  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-  func.func private @udononnxRun(!udonhl.ptr<0>) -> i32
+  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxRunAt(!udonhl.ptr<0>, i32) -> i32
   func.func @Run(%session: !udonhl.ptr<0>, %memory: !udonhl.ptr<0>) attributes {udoncl.export} {
     %c0 = arith.constant 0 : i32
     %c2 = arith.constant 2 : i32
     %dims = udonhl.address_of @dims : <0>
     %buffer_dims = udonhl.address_of @buffer_dims : <0>
-    %0 = func.call @udononnxBindInputAt(%session, %c0, %memory, %c2, %dims, %buffer_dims) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-    %1 = func.call @udononnxRun(%session) : (!udonhl.ptr<0>) -> i32
+    %model2 = arith.constant 0 : i32
+    %0 = func.call @udononnxBindInputAt(%session, %model2, %c0, %memory, %c2, %dims, %buffer_dims) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %model3 = arith.constant 0 : i32
+    %1 = func.call @udononnxRunAt(%session, %model3) : (!udonhl.ptr<0>, i32) -> i32
     return
   }
 }

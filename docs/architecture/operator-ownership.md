@@ -521,7 +521,9 @@ Deviations, each forced by the Udon target or stated by a test:
 - Built for Udon, every tensor name is a compile-time constant
   (`vrc-resolve-onnx-tensor-names` folds it to the graph index;
   `udononnxBindInputAt`/`udononnxBindOutputAt` are the private indexed
-  binds), every graph input and output of a Host that calls udononnxRun is
+  binds; they, `udononnxRunAt` and `udononnxReleaseSessionAt` also take
+  the model of the session, so each reaches its model's generated code
+  directly), every graph input and output of a Host that calls udononnxRun is
   bound, each to exactly one Device buffer of sufficient capacity and, for a
   UDONCL_PUBLIC variable, of the tensor's element type, a constant extent of
   a bounded dimension is within its bound, and two tensors share a buffer

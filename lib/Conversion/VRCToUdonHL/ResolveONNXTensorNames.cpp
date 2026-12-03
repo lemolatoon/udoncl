@@ -3,7 +3,9 @@
 // index of its graph input or output. A session or a bind whose name is only
 // known at run time would need a run-time lookup and would store into a
 // session slot the static Device resource analysis cannot tell apart, so it
-// is rejected.
+// is rejected. Every bind, run and release then names the model of its
+// session, so the generated dispatcher each reaches is a compile-time
+// constant.
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -165,14 +167,44 @@ struct ResolveONNXTensorNamesPass
       module.emitError("ONNX binding has no input/output metadata");
       return signalPassFailure();
     }
+    auto modelIndex = binding.getAs<IntegerAttr>("model_index");
+    if (!modelIndex) {
+      module.emitError("ONNX binding has no model index");
+      return signalPassFailure();
+    }
     SymbolTable symbols(module);
-    SmallVector<func::CallOp> binds;
+    SmallVector<func::CallOp> binds, sessionCalls;
     module.walk([&](func::CallOp call) {
       if (call.getCallee() == "udononnxBindInput" ||
           call.getCallee() == "udononnxBindOutput")
         binds.push_back(call);
+      if (call.getCallee() == "udononnxRun" ||
+          call.getCallee() == "udononnxReleaseSession")
+        sessionCalls.push_back(call);
     });
+    // The model of a session: the Host's one model.
+    auto model = [&](OpBuilder &builder, Location location) -> Value {
+      return arith::ConstantIntOp::create(builder, location,
+                                          modelIndex.getInt(), 32);
+    };
     bool failedBind = false;
+    for (func::CallOp call : sessionCalls) {
+      StringRef callee = call.getCallee();
+      if (call.getNumOperands() != 1 || call.getNumResults() != 1) {
+        call.emitError() << callee << " requires (session)";
+        failedBind = true;
+        continue;
+      }
+      OpBuilder builder(call);
+      std::string modeled = (callee + "At").str();
+      SmallVector<Value> operands{call.getOperand(0),
+                                  model(builder, call.getLoc())};
+      declareLike(module, symbols, call, modeled, operands);
+      auto replacement = func::CallOp::create(builder, call.getLoc(), modeled,
+                                              call.getResultTypes(), operands);
+      call.replaceAllUsesWith(replacement.getResults());
+      call.erase();
+    }
     for (func::CallOp call : binds) {
       bool output = call.getCallee() == "udononnxBindOutput";
       StringRef callee = call.getCallee();
@@ -213,17 +245,8 @@ struct ResolveONNXTensorNamesPass
       SmallVector<Value> operands(call.getOperands());
       operands[1] =
           arith::ConstantIntOp::create(builder, call.getLoc(), *index, 32);
-      if (!symbols.lookup(indexed)) {
-        OpBuilder declarationBuilder(module.getBodyRegion());
-        declarationBuilder.setInsertionPointToEnd(module.getBody());
-        auto declaration = func::FuncOp::create(
-            declarationBuilder, call.getLoc(), indexed,
-            FunctionType::get(module.getContext(),
-                              ValueRange(operands).getTypes(),
-                              call.getResultTypes()));
-        declaration.setPrivate();
-        symbols.insert(declaration);
-      }
+      operands.insert(operands.begin() + 1, model(builder, call.getLoc()));
+      declareLike(module, symbols, call, indexed, operands);
       auto replacement = func::CallOp::create(builder, call.getLoc(), indexed,
                                               call.getResultTypes(), operands);
       call.replaceAllUsesWith(replacement.getResults());

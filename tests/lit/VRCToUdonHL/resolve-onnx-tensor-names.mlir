@@ -1,21 +1,34 @@
 // RUN: %vrc-opt --split-input-file --vrc-resolve-onnx-tensor-names %s | %FileCheck %s
 
 // A bind whose name is a constant string (or a constant offset into one)
-// binds the graph input or output of that name by its index.
+// binds the graph input or output of that name by its index, of the model
+// of the session; a run and a release name that model too.
 // CHECK-LABEL: func.func @Initialize
 // CHECK: %[[INDEX0:.*]] = arith.constant 0 : i32
-// CHECK-NEXT: call @udononnxBindInputAt(%arg0, %[[INDEX0]], %arg1, %{{.*}}, %arg2, %arg2)
+// CHECK-NEXT: %[[MODEL0:.*]] = arith.constant 2 : i32
+// CHECK-NEXT: call @udononnxBindInputAt(%arg0, %[[MODEL0]], %[[INDEX0]], %arg1, %{{.*}}, %arg2, %arg2)
 // CHECK: %[[INDEX1:.*]] = arith.constant 1 : i32
-// CHECK-NEXT: call @udononnxBindInputAt(%arg0, %[[INDEX1]], %arg1,
+// CHECK-NEXT: %[[MODEL1:.*]] = arith.constant 2 : i32
+// CHECK-NEXT: call @udononnxBindInputAt(%arg0, %[[MODEL1]], %[[INDEX1]], %arg1,
 // CHECK: %[[OUTPUT0:.*]] = arith.constant 0 : i32
-// CHECK-NEXT: call @udononnxBindOutputAt(%arg0, %[[OUTPUT0]], %arg1,
+// CHECK-NEXT: %[[MODEL2:.*]] = arith.constant 2 : i32
+// CHECK-NEXT: call @udononnxBindOutputAt(%arg0, %[[MODEL2]], %[[OUTPUT0]], %arg1,
+// CHECK: %[[MODEL3:.*]] = arith.constant 2 : i32
+// CHECK-NEXT: call @udononnxRunAt(%arg0, %[[MODEL3]]) : (!udonhl.ptr<0>, i32) -> i32
+// CHECK: %[[MODEL4:.*]] = arith.constant 2 : i32
+// CHECK-NEXT: call @udononnxReleaseSessionAt(%arg0, %[[MODEL4]]) : (!udonhl.ptr<0>, i32) -> i32
 // CHECK-NOT: call @udononnxBindInput(
 // CHECK-NOT: call @udononnxBindOutput(
-// CHECK: func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-// CHECK: func.func private @udononnxBindOutputAt(
+// CHECK-NOT: call @udononnxRun(
+// CHECK-NOT: call @udononnxReleaseSession(
+// CHECK-DAG: func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+// CHECK-DAG: func.func private @udononnxBindOutputAt(
+// CHECK-DAG: func.func private @udononnxRunAt(!udonhl.ptr<0>, i32) -> i32
+// CHECK-DAG: func.func private @udononnxReleaseSessionAt(!udonhl.ptr<0>, i32) -> i32
 module attributes {
   udoncl.onnx_binding = {
     inputs = [{index = 0 : i32, name = "input_ids"}, {index = 1 : i32, name = "past_key_values.0.key"}],
+    model_index = 2 : i32,
     outputs = [{index = 0 : i32, name = "logits"}]
   }
 } {
@@ -25,6 +38,8 @@ module attributes {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 1 : i64, constant, initial_value = array<i8: 108, 111, 103, 105, 116, 115, 0>, linkage = "internal", storage_type = !llvm.array<7 x i8>, sym_name = "logits"}> : () -> ()
   func.func private @udononnxBindInput(!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
   func.func private @udononnxBindOutput(!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxRun(!udonhl.ptr<0>) -> i32
+  func.func private @udononnxReleaseSession(!udonhl.ptr<0>) -> i32
   func.func @Initialize(%session: !udonhl.ptr<0>, %memory: !udonhl.ptr<0>, %dims: !udonhl.ptr<0>) attributes {udoncl.export} {
     %c1 = arith.constant 1 : i32
     %c2 = arith.constant 2 : i32
@@ -35,6 +50,8 @@ module attributes {
     %1 = func.call @udononnxBindInput(%session, %past, %memory, %c2, %dims, %dims) : (!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
     %logits = udonhl.address_of @logits : <0>
     %2 = func.call @udononnxBindOutput(%session, %logits, %memory, %c2, %dims, %dims) : (!udonhl.ptr<0>, !udonhl.ptr<0>, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %3 = func.call @udononnxRun(%session) : (!udonhl.ptr<0>) -> i32
+    %4 = func.call @udononnxReleaseSession(%session) : (!udonhl.ptr<0>) -> i32
     return
   }
 }

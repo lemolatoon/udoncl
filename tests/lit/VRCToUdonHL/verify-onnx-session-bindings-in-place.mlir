@@ -22,19 +22,23 @@ module attributes {
 } {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "buffer_dims"}> : () -> ()
   "udonhl.global"() <{address_space = 0 : i32, alignment = 8 : i64, constant, initial_value = array<i8: 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0>, linkage = "internal", storage_type = !llvm.array<2 x i64>, sym_name = "past_buffer_dims"}> : () -> ()
-  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-  func.func private @udononnxBindOutputAt(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-  func.func private @udononnxRun(!udonhl.ptr<0>) -> i32
+  func.func private @udononnxBindInputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxBindOutputAt(!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+  func.func private @udononnxRunAt(!udonhl.ptr<0>, i32) -> i32
   func.func @Run(%session: !udonhl.ptr<0>, %kv: !udonhl.ptr<0>, %step: !udonhl.ptr<0>, %past_dims: !udonhl.ptr<0>, %present_dims: !udonhl.ptr<0>, %none: !udonhl.ptr<0>) attributes {udoncl.export} {
     %c0 = arith.constant 0 : i32
     %c1 = arith.constant 1 : i32
     %c2 = arith.constant 2 : i32
     %buffer_dims = udonhl.address_of @buffer_dims : <0>
     %past_buffer_dims = udonhl.address_of @past_buffer_dims : <0>
-    %0 = func.call @udononnxBindInputAt(%session, %c0, %kv, %c2, %past_dims, %past_buffer_dims) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-    %1 = func.call @udononnxBindInputAt(%session, %c1, %step, %c2, %none, %none) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-    %2 = func.call @udononnxBindOutputAt(%session, %c0, %kv, %c2, %present_dims, %buffer_dims) : (!udonhl.ptr<0>, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
-    %3 = func.call @udononnxRun(%session) : (!udonhl.ptr<0>) -> i32
+    %model19 = arith.constant 0 : i32
+    %0 = func.call @udononnxBindInputAt(%session, %model19, %c0, %kv, %c2, %past_dims, %past_buffer_dims) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %model20 = arith.constant 0 : i32
+    %1 = func.call @udononnxBindInputAt(%session, %model20, %c1, %step, %c2, %none, %none) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %model21 = arith.constant 0 : i32
+    %2 = func.call @udononnxBindOutputAt(%session, %model21, %c0, %kv, %c2, %present_dims, %buffer_dims) : (!udonhl.ptr<0>, i32, i32, !udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
+    %model22 = arith.constant 0 : i32
+    %3 = func.call @udononnxRunAt(%session, %model22) : (!udonhl.ptr<0>, i32) -> i32
     return
   }
 }

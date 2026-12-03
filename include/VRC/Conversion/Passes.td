@@ -564,14 +564,21 @@ def ResolveONNXTensorNamesPass : Pass<"vrc-resolve-onnx-tensor-names", "mlir::Mo
     `udononnxBindInput(session, name, memory, rank, dims, buffer_dims)` and
     `udononnxBindOutput(...)` call whose name is the address of a constant
     NUL-terminated byte global (moved by constant byte offsets) becomes
-    `udononnxBindInputAt` or `udononnxBindOutputAt` with the index of that
+    `udononnxBindInputAt(session, model, index, memory, rank, dims,
+    buffer_dims)` or `udononnxBindOutputAt(...)` with the index of that
     graph input or output instead of the name, so the static Device resource
-    analysis sees which session slot each bind writes.
+    analysis sees which session slot each bind writes. Every
+    `udononnxRun(session)` and `udononnxReleaseSession(session)` becomes
+    `udononnxRunAt(session, model)` and
+    `udononnxReleaseSessionAt(session, model)`. `model` is the constant
+    `model_index` of the binding, the graph id of the session's model, so
+    every generated dispatcher a session reaches is known at compile time.
 
     A name that is not known at compile time, a name the graph has no input
-    (output) of, and the name of an output given to udononnxBindInput (or
-    the reverse) are errors at the call. A module without ONNX binding
-    metadata is unchanged.
+    (output) of, the name of an output given to udononnxBindInput (or the
+    reverse) and a run or release of other than one session are errors at
+    the call; a binding without a model index is an error. A module without
+    ONNX binding metadata is unchanged.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect", "mlir::func::FuncDialect"];
 }
@@ -731,7 +738,7 @@ def VerifyONNXSessionBindingsPass : Pass<"vrc-verify-onnx-session-bindings", "ml
   let summary = "Verify the Device buffers a UdonONNX session binds";
   let description = [{
     In a module with ONNX binding metadata (`udoncl.onnx_binding`) that uses
-    the UdonONNX session API (calls udononnxRun, udononnxBindInputAt or
+    the UdonONNX session API (calls udononnxRunAt, udononnxBindInputAt or
     udononnxBindOutputAt), reads what the generated memory cell of each
     graph input and output (`__udon_onnx_bound_{input,output}_<index>`) may
     hold from `vrc.static_device_global_cell_provenance` and requires, for

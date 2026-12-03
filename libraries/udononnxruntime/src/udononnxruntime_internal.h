@@ -69,6 +69,13 @@ udononnxStatus_t udononnxGeneratedDispose(uint32_t graph_id);
 /* The most models a Host has: one session slot each. */
 #define UDONONNX_MAX_MODELS 8
 
+/* The entries below name the model a session runs by its index in the
+ * registry, which is also its graph_id, and pass it to the generated
+ * dispatchers as given: building for Udon, udonclc resolves the model of
+ * every session at compile time, so each dispatch is a direct call of that
+ * model's code. A session that is not the model's is
+ * UDONONNX_STATUS_INVALID_VALUE. */
+
 /* Creates the session of model `index` of the registry. Building for Udon,
  * udonclc folds the constant model name of every udononnxCreateSession call
  * to this index. */
@@ -76,17 +83,22 @@ udononnxStatus_t udononnxCreateSessionAt(cl_context context,
                                          cl_command_queue queue, size_t index,
                                          udononnxSession_t **session);
 
-/* The UdonONNX session bind of graph input or output `index`. Building for
- * Udon, udonclc folds the constant tensor name of every udononnxBindInput
- * and udononnxBindOutput call to this index. */
-udononnxStatus_t udononnxBindInputAt(udononnxSession_t *session, int index,
-                                     cl_mem memory, int rank,
+/* The UdonONNX session bind of graph input or output `index` of model
+ * `model`. Building for Udon, udonclc folds the constant tensor name of
+ * every udononnxBindInput and udononnxBindOutput call to this index. */
+udononnxStatus_t udononnxBindInputAt(udononnxSession_t *session, int model,
+                                     int index, cl_mem memory, int rank,
                                      const int64_t *dims,
                                      const int64_t *buffer_dims);
-udononnxStatus_t udononnxBindOutputAt(udononnxSession_t *session, int index,
-                                      cl_mem memory, int rank,
+udononnxStatus_t udononnxBindOutputAt(udononnxSession_t *session, int model,
+                                      int index, cl_mem memory, int rank,
                                       const int64_t *dims,
                                       const int64_t *buffer_dims);
+
+/* udononnxRun and udononnxReleaseSession of a session of model `model`. */
+udononnxStatus_t udononnxRunAt(udononnxSession_t *session, int model);
+udononnxStatus_t udononnxReleaseSessionAt(udononnxSession_t *session,
+                                          int model);
 
 #ifdef __cplusplus
 }

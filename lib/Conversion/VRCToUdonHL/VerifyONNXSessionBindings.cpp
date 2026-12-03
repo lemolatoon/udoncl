@@ -96,7 +96,7 @@ struct VerifyONNXSessionBindingsPass
     bool runs = false;
     SmallVector<func::CallOp> binds;
     module.walk([&](func::CallOp call) {
-      runs |= call.getCallee() == "udononnxRun";
+      runs |= call.getCallee() == "udononnxRunAt";
       if (call.getCallee() == "udononnxBindInputAt" ||
           call.getCallee() == "udononnxBindOutputAt")
         binds.push_back(call);
@@ -116,8 +116,8 @@ struct VerifyONNXSessionBindingsPass
     for (func::CallOp call : binds) {
       bool output = call.getCallee() == "udononnxBindOutputAt";
       APInt index, rank;
-      if (call.getNumOperands() != 6 ||
-          !matchPattern(call.getOperand(1), m_ConstantInt(&index)))
+      if (call.getNumOperands() != 7 ||
+          !matchPattern(call.getOperand(2), m_ConstantInt(&index)))
         continue;
       DictionaryAttr tensor;
       for (Attribute attribute : output ? outputs : inputs) {
@@ -139,7 +139,7 @@ struct VerifyONNXSessionBindingsPass
         invalid = true;
         continue;
       }
-      if (!matchPattern(call.getOperand(3), m_ConstantInt(&rank)))
+      if (!matchPattern(call.getOperand(4), m_ConstantInt(&rank)))
         continue;
       if (rank.getSExtValue() != tensorRank.getInt()) {
         call.emitError() << "ONNX graph " << (output ? "output" : "input")
@@ -150,7 +150,7 @@ struct VerifyONNXSessionBindingsPass
         continue;
       }
       auto bound =
-          constantDimensions(call.getOperand(4), tensorRank.getInt(), symbols);
+          constantDimensions(call.getOperand(5), tensorRank.getInt(), symbols);
       // A dynamic axis (-1) takes any extent within its bound.
       auto matches = [&](ArrayRef<int64_t> values) {
         for (auto [axis, value] : llvm::enumerate(values)) {
@@ -181,7 +181,7 @@ struct VerifyONNXSessionBindingsPass
       // A constant buffer_dims is never smaller than the tensor and is
       // larger only on the dynamic axis; the buffer must hold it.
       auto layout =
-          constantDimensions(call.getOperand(5), tensorRank.getInt(), symbols);
+          constantDimensions(call.getOperand(6), tensorRank.getInt(), symbols);
       if (!layout)
         continue;
       bool consistent = true;
@@ -269,11 +269,11 @@ struct VerifyONNXSessionBindingsPass
       for (func::CallOp call : binds) {
         APInt bound;
         if ((call.getCallee() == "udononnxBindOutputAt") != output ||
-            call.getNumOperands() != 6 ||
-            !matchPattern(call.getOperand(1), m_ConstantInt(&bound)) ||
+            call.getNumOperands() != 7 ||
+            !matchPattern(call.getOperand(2), m_ConstantInt(&bound)) ||
             bound.getSExtValue() != index)
           continue;
-        // The provenance of the bound memory, the third operand.
+        // The provenance of the bound memory, the fourth operand.
         std::set<int64_t> resources;
         std::set<std::string> roots;
         bool known = false, unknown = false;
@@ -283,7 +283,7 @@ struct VerifyONNXSessionBindingsPass
             auto position =
                 operand ? operand.getAs<IntegerAttr>("index") : nullptr;
             auto cases = operand ? operand.getAs<ArrayAttr>("cases") : nullptr;
-            if (!position || position.getInt() != 2 || !cases)
+            if (!position || position.getInt() != 3 || !cases)
               continue;
             for (Attribute entry : cases) {
               auto record = dyn_cast<DictionaryAttr>(entry);

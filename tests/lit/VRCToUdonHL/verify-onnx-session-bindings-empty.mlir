@@ -16,9 +16,10 @@ module attributes {
     {capacity_bytes = 4 : i64, memory_flags = 4 : i64, resource_id = 0 : i32}
   ], schema_version = 1 : i32}
 } {
-  func.func private @udononnxRun(!udonhl.ptr<0>) -> i32
+  func.func private @udononnxRunAt(!udonhl.ptr<0>, i32) -> i32
   func.func @Run(%session: !udonhl.ptr<0>) attributes {udoncl.export} {
-    %0 = func.call @udononnxRun(%session) : (!udonhl.ptr<0>) -> i32
+    %model6 = arith.constant 0 : i32
+    %0 = func.call @udononnxRunAt(%session, %model6) : (!udonhl.ptr<0>, i32) -> i32
     return
   }
 }

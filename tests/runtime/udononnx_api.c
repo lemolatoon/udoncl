@@ -16,8 +16,10 @@
 
 int udononnx_api_conformance(void);
 
-/* Model 3: input "x" and output "y", float32 [2, 2]. Model 4: input "mask"
- * [2, d] with a dynamic dimension d of bound 8, and output "y". */
+/* Model "copy": input "x" and output "y", float32 [2, 2]. Model "dynamic":
+ * input "mask" [2, d] with a dynamic dimension d of bound 8, and output "y".
+ * A model's graph id is its registry index, so "dynamic" has graph id 0
+ * alone and 1 after "copy". */
 static const int64_t static_dimensions[2] = {2, 2};
 static const int64_t dynamic_dimensions[2] = {2, -1};
 static const int64_t dynamic_bounds[2] = {0, 8};
@@ -27,10 +29,12 @@ static const udononnxTensorMetadata_t copy_outputs[1] = {
     {"y", UDONCL_DATA_FLOAT32, 2, static_dimensions, 0}};
 static const udononnxTensorMetadata_t dynamic_inputs[1] = {
     {"mask", UDONCL_DATA_FLOAT32, 2, dynamic_dimensions, dynamic_bounds}};
-static const udononnxModel_t copy_model = {"copy",       3, copy_inputs, 1,
+static const udononnxModel_t copy_model = {"copy",       0, copy_inputs, 1,
                                            copy_outputs, 1};
 static const udononnxModel_t dynamic_model = {
-    "dynamic", 4, dynamic_inputs, 1, copy_outputs, 1};
+    "dynamic", 1, dynamic_inputs, 1, copy_outputs, 1};
+static const udononnxModel_t lone_dynamic_model = {
+    "dynamic", 0, dynamic_inputs, 1, copy_outputs, 1};
 
 /* The registry the stubbed Host links: one model, or both. */
 static const udononnxModel_t *models[2] = {&copy_model, &dynamic_model};
@@ -300,7 +304,7 @@ int main(void) {
 
   /* A dimension the model bounds takes any extent from 0 to its bound, and
    * the binding passes it with its pitch (the extent for NULL buffer_dims). */
-  models[0] = &dynamic_model;
+  models[0] = &lone_dynamic_model;
   EXPECT(udononnxCreateSession(context, queue, "dynamic", &session) ==
          UDONONNX_STATUS_SUCCESS);
   EXPECT(udononnxBindInput(session, "mask", input, 2, mask_dims, 0) ==
@@ -370,6 +374,22 @@ int main(void) {
   EXPECT(udononnxBindOutput(session, "y", output, 2, dims, 0) ==
          UDONONNX_STATUS_SUCCESS);
   EXPECT(udononnxRun(second) == UDONONNX_STATUS_MISSING_BINDING);
+  /* The entries udonclc resolves name the session's model; a session of
+   * another model, or no model, is invalid. */
+  EXPECT(udononnxBindInputAt(second, 0, 0, input, 2, mask_dims, 0) ==
+         UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxBindOutputAt(session, 1, 0, output, 2, dims, 0) ==
+         UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxRunAt(session, 1) == UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxRunAt(session, -1) == UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxRunAt(session, UDONONNX_MAX_MODELS) ==
+         UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxReleaseSessionAt(second, 0) == UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxRunAt(second, 1) == UDONONNX_STATUS_MISSING_BINDING);
+  EXPECT(udononnxBindInputAt(second, 1, 0, input, 2, mask_dims, 0) ==
+             UDONONNX_STATUS_SUCCESS &&
+         bound_inputs[1] == input);
+  bound_inputs[1] = 0;
   EXPECT(udononnxBindInput(second, "mask", input, 2, mask_dims, 0) ==
              UDONONNX_STATUS_SUCCESS &&
          bound_inputs[1] == input);
@@ -387,6 +407,13 @@ int main(void) {
   EXPECT(udononnxRun(session) == UDONONNX_STATUS_SUCCESS);
   EXPECT(udononnxReleaseSession(session) == UDONONNX_STATUS_SUCCESS);
   model_count = 1;
+
+  /* A registry whose model's graph id is not its index is not a Host's. */
+  models[0] = &dynamic_model;
+  EXPECT(udononnxCreateSession(context, queue, "dynamic", &session) ==
+             UDONONNX_STATUS_INVALID_STATE &&
+         !session);
+  models[0] = &copy_model;
 
   EXPECT(clReleaseMemObject(output) == CL_SUCCESS);
   EXPECT(clReleaseMemObject(input) == CL_SUCCESS);
