@@ -13,6 +13,7 @@ from __future__ import annotations
 import array
 import json
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -176,6 +177,54 @@ class UnetGeneratorTests(unittest.TestCase):
             path = Path(directory) / "m.onnx"
             unet.write_model(path, nodes, initializers, inputs, outputs)
             self.assertEqual(path.read_bytes(), want)
+
+    def int4_model(self, name, shape, values, axis):
+        """The generator's int4 weight `name` alone, as an opset 21 model
+        whose output is its DequantizeLinear."""
+        import numpy as np
+        import generate_unet_onnx as unet
+        from generate_vae_onnx import node_proto, value_info_proto
+
+        model = unet.UNet({}, "int4", 1)
+        output = model.dequantized(name, list(shape), np.asarray(values, "<f4").tobytes(), axis)
+        model.nodes.append(node_proto("Identity", [output], ["out"], "out"))
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = Path(directory) / "m.onnx"
+        unet.write_model(path, model.nodes, model.initializers, [], [value_info_proto("out", list(shape))],
+                         opset=21)
+        return path
+
+    def test_int4_blocks_follow_the_input_channels(self):
+        import numpy as np
+        import onnxruntime
+
+        # A convolution weight [out 2, in 40, 1, 1]: blocks of 32 input
+        # channels, the second block padded; one value per block rounds half
+        # to even and one is the block's maximum.
+        rng = np.random.default_rng(3)
+        values = rng.uniform(-1, 1, (2, 40, 1, 1)).astype("<f4")
+        values[0, 0, 0, 0] = 1.0
+        values[0, 1, 0, 0] = 2.5 / 7  # 2.5 steps of scale 1/7
+        path = self.int4_model("down.0.weight", values.shape, values, 0)
+        got = onnxruntime.InferenceSession(str(path)).run(None, {})[0]
+        moved = values.reshape(2, 40).astype(np.float64)
+        want = np.zeros_like(moved)
+        for row in range(2):
+            for start in range(0, 40, 32):
+                block = moved[row, start : start + 32]
+                scale = np.float32(np.abs(block).max() / 7.0)
+                want[row, start : start + 32] = np.clip(np.rint(block / np.float64(scale)), -8, 7) * scale
+        self.assertEqual(got.shape, values.shape)
+        np.testing.assert_allclose(got.reshape(2, 40), want, rtol=0, atol=1e-7)
+        self.assertAlmostEqual(float(got[0, 1, 0, 0]), 2 / 7, places=6)
+
+    def test_int4_keeps_conv_in_int8(self):
+        import onnx
+
+        path = self.int4_model("conv_in.weight", (2, 4, 1, 1), [0.5] * 8, 0)
+        types = {item.name: item.data_type for item in onnx.load(str(path)).graph.initializer}
+        self.assertEqual(types["conv_in.weight.quantized"], onnx.TensorProto.INT8)
 
 class GateTests(unittest.TestCase):
     EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"

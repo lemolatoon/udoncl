@@ -1,7 +1,7 @@
 """Write the Stable Diffusion 1.5 UNet as an ONNX model.
 
 usage: generate_unet_onnx.py WEIGHTS.safetensors -o MODEL.onnx
-           [--latent-side 64] [--batch 2] [--weight-type int8|float32]
+           [--latent-side 64] [--batch 2] [--weight-type int4|int8|float32]
            [--inputs-raw PREFIX] [--inputs-header HEADER.h]
 
 The graph is diffusers' UNet2DConditionModel for the SD 1.5 configuration
@@ -21,6 +21,10 @@ It reads the fp16 weights (scripts/fetch_sd15_weights.py unet) and writes
 them as float32 initializers, or with --weight-type int8 every convolution
 and linear weight as int8 with one scale per output channel read through a
 DequantizeLinear (as examples/sd/generate_vae_onnx.py does for the VAE).
+--weight-type int4 writes those weights as int4 (opset 21) with one
+float32 scale per 32 consecutive input channels and no zero point, except
+conv_in and conv_out, which stay int8 per output channel; the model then
+declares opset 21, whose operators used here mean what they do in 17.
 The operators are those of PyTorch's opset 17 export of these modules:
 GroupNorm as Reshape -> InstanceNormalization -> Reshape -> Mul -> Add,
 SiLU as x * Sigmoid(x), attention as MatMul, scale, Softmax and MatMul
@@ -58,6 +62,7 @@ from generate_vae_onnx import (  # noqa: E402
     attribute_string,
     fixed_latent,
     bytes_field,
+    packed_ints_field,
     varint_field,
     node_proto,
     raw_tensor,
@@ -70,6 +75,8 @@ GROUPS = 32
 CONTEXT = 768
 TOKENS = 77
 TIMESTEP = 981.0
+INT4 = 22
+INT4_BLOCK = 32
 
 
 class SafeTensors:
@@ -107,14 +114,50 @@ def read_safetensors(path: Path):
 
 class UNet(Decoder):
     def __init__(self, tensors, weight_type, batch):
-        super().__init__(tensors, weight_type)
+        super().__init__(tensors, "int8" if weight_type == "int4" else weight_type)
         self.batch = batch
+        self.int4 = weight_type == "int4"
+
+    def blocked_int4(self, name, shape, raw, axis):
+        """The weight `name` as symmetric int4 values in blocks of
+        INT4_BLOCK consecutive elements along `axis` (its input channels),
+        each with a float32 scale max |w| / 7, round half to even, clamped
+        to [-8, 7], read through an opset 21 DequantizeLinear."""
+        values = np.frombuffer(raw, "<f4").reshape(shape).astype(np.float64)
+        moved = np.moveaxis(values, axis, -1)
+        extent = moved.shape[-1]
+        blocks = -(-extent // INT4_BLOCK)
+        padded = np.zeros(moved.shape[:-1] + (blocks * INT4_BLOCK,))
+        padded[..., :extent] = moved
+        grouped = padded.reshape(moved.shape[:-1] + (blocks, INT4_BLOCK))
+        scales = (np.abs(grouped).max(axis=-1) / 7.0).astype(np.float32)
+        safe = np.where(scales == 0, 1.0, scales.astype(np.float64))
+        quantized = np.clip(np.rint(grouped / safe[..., None]), -8, 7)
+        quantized = quantized.reshape(moved.shape[:-1] + (blocks * INT4_BLOCK,))[..., :extent]
+        quantized = np.moveaxis(quantized, -1, axis).astype(np.int8)
+        flat = (quantized.ravel() & 0xF).astype(np.uint8)
+        if flat.size % 2:
+            flat = np.append(flat, np.uint8(0))
+        packed = (flat[0::2] | (flat[1::2] << 4)).astype(np.uint8).tobytes()
+        scale_values = np.moveaxis(scales, -1, axis)
+        self.initializers.append(
+            packed_ints_field(1, list(shape)) + varint_field(2, INT4) + bytes_field(8, name + ".quantized")
+            + bytes_field(9, packed))
+        self.initializers.append(raw_tensor(name + ".scale", list(scale_values.shape),
+                                            np.ascontiguousarray(scale_values, "<f4").tobytes()))
+        return self.op("DequantizeLinear", [name + ".quantized", name + ".scale"],
+                       [attribute_int("axis", axis), attribute_int("block_size", INT4_BLOCK)])
 
     def dequantized(self, name, shape, raw, axis):
         """generate_vae_onnx's per-channel int8 weights, computed with NumPy:
         scale = max |w| / 127 in float32, round(w / scale) half to even."""
         if not self.quantize:
             return super().dequantized(name, shape, raw, axis)
+        # int4 blocks along the input channels (axis 1 of a convolution
+        # weight, axis 0 of a transposed linear weight), except the first
+        # and last convolutions, which keep int8 per output channel.
+        if self.int4 and not name.startswith(("conv_in.", "conv_out.")):
+            return self.blocked_int4(name, shape, raw, 1 - axis)
         values = np.frombuffer(raw, "<f4").reshape(shape)
         moved = np.moveaxis(values, axis, 0).reshape(shape[axis], -1)
         scales = (np.abs(moved).max(axis=1).astype(np.float64) / 127.0).astype(np.float32)
@@ -338,7 +381,7 @@ def main():
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--latent-side", type=int, default=64)
     parser.add_argument("--batch", type=int, default=2)
-    parser.add_argument("--weight-type", choices=("int8", "float32"), default="int8")
+    parser.add_argument("--weight-type", choices=("int4", "int8", "float32"), default="int8")
     parser.add_argument("--inputs-raw", type=Path)
     parser.add_argument("--inputs-header", type=Path)
     args = parser.parse_args()
@@ -357,6 +400,7 @@ def main():
         [value_info_proto("sample", [batch, 4, side, side]), value_info_proto("timestep", [1]),
          value_info_proto("encoder_hidden_states", [batch, TOKENS, CONTEXT])],
         [value_info_proto("out", [batch, 4, side, side])],
+        opset=21 if args.weight_type == "int4" else 17,
     )
     sample, timestep, context = fixed_inputs(side, batch)
     if args.inputs_raw:
