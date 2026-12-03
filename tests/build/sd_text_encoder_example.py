@@ -224,6 +224,38 @@ class ExampleTests(unittest.TestCase):
             self.assertIn(required, host)
 
 
+class FixtureTests(unittest.TestCase):
+    EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
+
+    def test_gate_prepares_and_runs_the_fixture(self):
+        controller = (self.EDITOR / "Examples/sd-text-encoder-test-controller.cs.txt").read_text(
+            encoding="utf-8")
+        for required in ("UdonclSdTextEncoderBinding binding", "StartInitialize(", "TryTokenize(",
+                         "StartRun(", "TryReadTokenIds(", "StartReadHiddenStates(", "TryDispose(",
+                         "UdonclSdTextEncoderBinding.HiddenStatesElementCount"):
+            self.assertIn(required, controller)
+        test = (self.EDITOR / "Examples/sd-text-encoder-lifecycle-test.cs.txt").read_text(encoding="utf-8")
+        for required in ('"Assets/udoncl-generated/sd_text_encoder"',
+                         "UDONCL_PUBLIC_SD_TEXT_ENCODER_UNITY_BUNDLE", "UDONCL_PUBLIC_SD_TEXT_ENCODER_ORACLE",
+                         "IEnumerator GeneratedUSharpBindingEncodesTheFixedPrompt()", "ReadInt64Values()",
+                         '"udoncl sd_text_encoder compare token_id_mismatches='):
+            self.assertIn(required, test)
+        self.assertNotIn("Unet", test + controller)
+        self.assertIn('InternalsVisibleTo("Udoncl.SdTextEncoder.Focused.Tests")',
+                      (self.EDITOR / "AssemblyInfo.cs").read_text(encoding="utf-8"))
+        importer = (self.EDITOR / "UdonclPackagedExampleImporter.cs").read_text(encoding="utf-8")
+        precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
+        for text in (importer, precommit):
+            self.assertIn("Prepare Public SD Text Encoder Validation", text)
+        self.assertIn('manifest.program.name != "sd_text_encoder"', importer)
+        self.assertIn("PublicSdTextEncoderLifecycleTests.", precommit)
+        for name in ("test-controller", "lifecycle-test"):
+            self.assertTrue((self.EDITOR / f"Examples/sd-text-encoder-{name}.cs.txt.meta").is_file())
+        agents = " ".join((ROOT / "AGENTS.md").read_text(encoding="utf-8").split())
+        self.assertIn("`sd-text-encoder` build targets", agents)
+        self.assertIn("`sdtext` gates", agents)
+
+
 class OracleTests(unittest.TestCase):
     def test_oracle_pads_token_ids_and_runs_the_graph(self):
         """The oracle tokenizes the prompts with the bundle's truncation and

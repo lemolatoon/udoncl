@@ -42,6 +42,10 @@ namespace Lemolatoon.Udoncl.Editor
         private const string SdVaeLifecycleTestTemplate = "sd-vae-lifecycle-test.cs.txt";
         private const string SdUnetControllerTemplate = "sd-unet-test-controller.cs.txt";
         private const string SdUnetLifecycleTestTemplate = "sd-unet-lifecycle-test.cs.txt";
+        private const string SdTextEncoderControllerTemplate =
+            "sd-text-encoder-test-controller.cs.txt";
+        private const string SdTextEncoderLifecycleTestTemplate =
+            "sd-text-encoder-lifecycle-test.cs.txt";
         private const string SampleValidationRoot = "Assets/UdonclSampleValidation";
         private const string TinyLlamaChatSample = "TinyLlama Chat";
         private const string Lfm2ChatSample = "LFM2 Chat";
@@ -767,6 +771,93 @@ namespace Lemolatoon.Udoncl.Editor
                 editorRoot + "/Udoncl.SdUnet.Focused.Tests.asmdef",
                 "{\n"
                     + "  \"name\": \"Udoncl.SdUnet.Focused.Tests\",\n"
+                    + "  \"references\": [\"Udoncl.Editor\", "
+                    + "\"VRC.Udon\", \"VRC.Udon.Editor\", \"UdonSharp.Runtime\"],\n"
+                    + "  \"includePlatforms\": [\"Editor\"],\n"
+                    + "  \"overrideReferences\": true,\n"
+                    + "  \"precompiledReferences\": [\"nunit.framework.dll\", "
+                    + "\"VRC.Udon.Common.dll\"],\n"
+                    + "  \"autoReferenced\": false,\n"
+                    + "  \"optionalUnityReferences\": [\"TestAssemblies\"]\n"
+                    + "}\n"
+            );
+            AssetDatabase.ImportAsset(
+                validationRoot,
+                ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate
+            );
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation();
+        }
+
+        // The artifact of examples/sd, program sd_text_encoder (the text encoder).
+        [MenuItem("Tools/udoncl/Internal/Prepare Public SD Text Encoder Validation")]
+        public static void PreparePublicSdTextEncoderValidation()
+        {
+            string artifact = Environment.GetEnvironmentVariable(
+                "UDONCL_PUBLIC_SD_TEXT_ENCODER_UNITY_BUNDLE"
+            );
+            if (string.IsNullOrWhiteSpace(artifact))
+                throw new InvalidOperationException(
+                    "UDONCL_PUBLIC_SD_TEXT_ENCODER_UNITY_BUNDLE is required."
+                );
+            artifact = Path.GetFullPath(artifact);
+            if (!File.Exists(Path.Combine(artifact, "manifest.json")))
+                throw new FileNotFoundException(
+                    "The SD text encoder example artifact is missing.",
+                    artifact
+                );
+            UdonclManifest manifest = JsonUtility.FromJson<UdonclManifest>(
+                File.ReadAllText(Path.Combine(artifact, "manifest.json"))
+            );
+            if (
+                manifest == null
+                || manifest.program == null
+                || manifest.program.name != "sd_text_encoder"
+            )
+                throw new InvalidDataException(
+                    "The SD text encoder example artifact has an unexpected program."
+                );
+            const string root = "Assets/udoncl-generated/sd_text_encoder";
+            AssetDatabase.DeleteAsset(root);
+            if (UdonclArtifactImporter.Import(artifact) != root)
+                throw new InvalidDataException(
+                    "SD text encoder example validation imported to an unexpected path."
+                );
+            UnityEditor.PackageManager.PackageInfo package =
+                UnityEditor.PackageManager.PackageInfo.FindForAssembly(
+                    typeof(UdonclPackagedExampleImporter).Assembly
+                );
+            if (package == null || string.IsNullOrEmpty(package.resolvedPath))
+                throw new InvalidOperationException(
+                    "Could not resolve the installed UdonCL package."
+                );
+            const string validationRoot = "Assets/UdonclSampleValidation";
+            string editorRoot = validationRoot + "/Editor";
+            Directory.CreateDirectory(editorRoot);
+            File.Copy(
+                Path.Combine(
+                    package.resolvedPath,
+                    "Editor",
+                    "Examples",
+                    SdTextEncoderControllerTemplate
+                ),
+                validationRoot + "/UdonclSdTextEncoderTestController.cs",
+                true
+            );
+            File.Copy(
+                Path.Combine(
+                    package.resolvedPath,
+                    "Editor",
+                    "Examples",
+                    SdTextEncoderLifecycleTestTemplate
+                ),
+                editorRoot + "/PublicSdTextEncoderLifecycleTests.cs",
+                true
+            );
+            File.WriteAllText(
+                editorRoot + "/Udoncl.SdTextEncoder.Focused.Tests.asmdef",
+                "{\n"
+                    + "  \"name\": \"Udoncl.SdTextEncoder.Focused.Tests\",\n"
                     + "  \"references\": [\"Udoncl.Editor\", "
                     + "\"VRC.Udon\", \"VRC.Udon.Editor\", \"UdonSharp.Runtime\"],\n"
                     + "  \"includePlatforms\": [\"Editor\"],\n"

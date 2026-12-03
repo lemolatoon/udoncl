@@ -1,0 +1,246 @@
+using System;
+using System.Collections;
+using System.IO;
+using Lemolatoon.Udoncl.Editor;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+using VRC.Udon;
+
+namespace Lemolatoon.Udoncl.Editor.Tests
+{
+    // The examples/sd text encoder tokenizes its fixed prompts with the CLIP
+    // tokenizer in the C Host and encodes them through the generated
+    // binding; the token IDs must equal Hugging Face's and the hidden states
+    // must match the ONNX Runtime oracle of the same graph on those IDs
+    // (tests/boundary/sd_text_encoder_oracle.py).
+    public sealed class PublicSdTextEncoderLifecycleTests
+    {
+        private const string GeneratedRoot = "Assets/udoncl-generated/sd_text_encoder";
+        private const string BindingClass = "UdonclSdTextEncoderBinding";
+        private const string ControllerClass = "UdonclSdTextEncoderTestController";
+        private const string GeneratedNamespace = "Lemolatoon.Udoncl.Generated.";
+        private const string ControllerSource =
+            "Assets/UdonclSampleValidation/" + ControllerClass + ".cs";
+        private const string ControllerProgram =
+            GeneratedRoot + "/Tests/" + ControllerClass + ".asset";
+        // The tolerance of the SD VAE and UNet fixtures; the hidden states
+        // reach about 33 in magnitude.
+        private const float AbsoluteTolerance = 0.005f;
+        private const float RelativeTolerance = 0.005f;
+        private ValidatedOnnxOracle oracle;
+
+        [OneTimeSetUp]
+        public void ImportSdTextEncoderArtifact()
+        {
+            string artifactDirectory = Environment.GetEnvironmentVariable(
+                "UDONCL_PUBLIC_SD_TEXT_ENCODER_UNITY_BUNDLE"
+            );
+            Assert.IsFalse(
+                string.IsNullOrWhiteSpace(artifactDirectory),
+                "The SD text encoder example artifact path is required."
+            );
+            artifactDirectory = Path.GetFullPath(artifactDirectory);
+            ValidatedArtifact artifact = ArtifactManifestValidator.Validate(artifactDirectory);
+            Assert.AreEqual("sd_text_encoder", artifact.ProgramName);
+            if (!AssetDatabase.IsValidFolder(GeneratedRoot))
+                Assert.AreEqual(GeneratedRoot, UdonclArtifactImporter.Import(artifactDirectory));
+            CollectionAssert.AreEqual(
+                File.ReadAllBytes(Path.Combine(artifactDirectory, "binding.cs")),
+                File.ReadAllBytes(GeneratedRoot + "/Bindings/" + BindingClass + ".cs")
+            );
+            Assert.NotNull(AssetDatabase.LoadAssetAtPath<MonoScript>(ControllerSource));
+            if (!AssetDatabase.IsValidFolder(GeneratedRoot + "/Tests"))
+                AssetDatabase.CreateFolder(GeneratedRoot, "Tests");
+            UdonclArtifactImporter.EnsureCompiledUdonSharpProgramAsset(
+                GeneratedRoot + "/Bindings/" + BindingClass + ".cs",
+                GeneratedRoot + "/Bindings/" + BindingClass + ".asset"
+            );
+            UdonclArtifactImporter.EnsureCompiledUdonSharpProgramAsset(
+                ControllerSource,
+                ControllerProgram
+            );
+            GeneratedBindingFinalizer.FinalizeAvailableBindings();
+
+            string oracleDirectory = Environment.GetEnvironmentVariable(
+                "UDONCL_PUBLIC_SD_TEXT_ENCODER_ORACLE"
+            );
+            Assert.IsFalse(
+                string.IsNullOrWhiteSpace(oracleDirectory),
+                "The SD text encoder oracle directory is required."
+            );
+            oracle = OnnxOracleSidecar.Load(oracleDirectory);
+            Assert.AreEqual(1, oracle.Inputs.Count);
+            Assert.AreEqual("input_ids", oracle.Inputs[0].Name);
+            Assert.AreEqual("int64", oracle.Inputs[0].DataType);
+            Assert.AreEqual(1, oracle.Outputs.Count);
+            Assert.AreEqual("last_hidden_state", oracle.Outputs[0].Name);
+            // The Host binds its public buffers input_ids to the graph's input
+            // and hidden_states to its output.
+            ValidatedDeviceBuffer inputIds = OnnxPublicBuffers.Find(
+                artifact.DeviceBuffers,
+                "input",
+                0,
+                "input_ids"
+            );
+            Assert.AreEqual("int64", inputIds.ElementType);
+            Assert.AreEqual(oracle.Inputs[0].Values.Length * sizeof(long), inputIds.LogicalBytes);
+            ValidatedDeviceBuffer hiddenStates = OnnxPublicBuffers.Find(
+                artifact.DeviceBuffers,
+                "output",
+                0,
+                "hidden_states"
+            );
+            Assert.AreEqual("float32", hiddenStates.ElementType);
+            Assert.AreEqual(
+                oracle.Outputs[0].ElementCount * sizeof(float),
+                hiddenStates.LogicalBytes
+            );
+        }
+
+        [UnityTest]
+        public IEnumerator GeneratedUSharpBindingEncodesTheFixedPrompt()
+        {
+            yield return new EnterPlayMode();
+
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            GameObject instance = UnityEngine.Object.Instantiate(prefab);
+            UdonBehaviour controller = UdonclArtifactImporter.AddCompiledUdonSharpBehaviour(
+                instance,
+                ControllerProgram
+            );
+            UdonclArtifactImporter.InitializeUdonBehaviours(instance);
+            yield return null;
+
+            UdonBehaviour binding = UdonclArtifactImporter.FindUdonSharpBacking(
+                instance,
+                GeneratedNamespace + BindingClass
+            );
+            Assert.NotNull(binding);
+            Assert.NotNull(controller);
+            long[] expectedIds = oracle.Inputs[0].ReadInt64Values();
+            UdonclArtifactImporter.SetUdonProgramVariable(controller, "binding", binding);
+            UdonclArtifactImporter.SetUdonProgramVariable(
+                controller,
+                "tokenIds",
+                new int[expectedIds.Length]
+            );
+            UdonclArtifactImporter.SetUdonProgramVariable(
+                controller,
+                "hiddenStates",
+                new float[oracle.Outputs[0].ElementCount]
+            );
+
+            // Controller phases: 1 initialize, 2 tokenize, 3 run, 4 hidden
+            // states readback, 5 read, 6 disposed.
+            UdonclFixtureTiming timing = new UdonclFixtureTiming("sd_text_encoder");
+            const int timeoutFrames = 72000;
+            int frame = 0;
+            bool completed = false;
+            try
+            {
+                timing.Begin("initialize", 0);
+                UdonclArtifactImporter.SendUdonCustomEvent(controller, "Run");
+                while (frame < timeoutFrames && !completed)
+                {
+                    ++frame;
+                    yield return null;
+                    timing.Frame();
+                    completed = (bool)
+                        UdonclArtifactImporter.GetUdonProgramVariable(controller, "completed");
+                    int currentPhase = (int)
+                        UdonclArtifactImporter.GetUdonProgramVariable(controller, "phase");
+                    timing.Readbacks(
+                        currentPhase >= 5 ? 1 : 0,
+                        currentPhase == 4 && !completed,
+                        currentPhase < 5 ? "hidden_states" : null
+                    );
+                    if (currentPhase >= 5)
+                        timing.Phase("done", 0);
+                    else if (currentPhase == 4)
+                        timing.Phase("read-hidden-states", 0);
+                    else if (currentPhase == 3)
+                        timing.Phase("run", 1);
+                    else if (currentPhase == 2)
+                        timing.Phase("tokenize", 0);
+                }
+            }
+            finally
+            {
+                timing.End();
+            }
+            int phase = (int)UdonclArtifactImporter.GetUdonProgramVariable(controller, "phase");
+            int status = (int)UdonclArtifactImporter.GetUdonProgramVariable(controller, "status");
+            int libraryStatus = (int)
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "libraryStatus");
+            int tokenCount = (int)
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "tokenCount");
+            int tokenizeCalls = (int)
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "tokenizeCalls");
+            int[] actualIds = (int[])
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "tokenIds");
+            float[] actual = (float[])
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "hiddenStates");
+            UnityEngine.Object.Destroy(instance);
+            yield return new ExitPlayMode();
+
+            Assert.IsTrue(completed, "SD text encoder timed out at phase " + phase + ".");
+            Assert.AreEqual(0, status, "Generated binding failed at phase " + phase + ".");
+            Assert.AreEqual(0, libraryStatus, "C Host failed at phase " + phase + ".");
+            Assert.AreEqual(6, phase);
+            Assert.AreEqual(expectedIds.Length, tokenCount);
+            int idMismatches = 0;
+            for (int index = 0; index < expectedIds.Length; ++index)
+            {
+                if (actualIds[index] != expectedIds[index])
+                    ++idMismatches;
+            }
+            float[] expected = oracle.ReadFloat32Output(0);
+            float maxError = 0.0f;
+            int mismatches = 0;
+            for (int index = 0; index < expected.Length; ++index)
+            {
+                float error = Math.Abs(actual[index] - expected[index]);
+                if (float.IsNaN(error) || float.IsInfinity(error))
+                    error = float.PositiveInfinity;
+                maxError = Math.Max(maxError, error);
+                if (error > AbsoluteTolerance + RelativeTolerance * Math.Abs(expected[index]))
+                    ++mismatches;
+            }
+            string comparison = string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "udoncl sd_text_encoder compare token_id_mismatches={0}/{1} "
+                    + "output=last_hidden_state max_abs_error={2:R} mismatches={3}/{4}",
+                idMismatches,
+                expectedIds.Length,
+                maxError,
+                mismatches,
+                expected.Length
+            );
+            TestContext.Progress.WriteLine(comparison);
+            Debug.Log(comparison);
+            for (int index = 0; index < expectedIds.Length; ++index)
+                Assert.AreEqual(
+                    expectedIds[index],
+                    (long)actualIds[index],
+                    "Token ID " + index + " differs from Hugging Face's."
+                );
+            oracle.RequireFloat32Close(0, actual, AbsoluteTolerance, RelativeTolerance);
+            string result = string.Format(
+                "sd_text_encoder frames={0} tokenize_calls={1} outputs={2}{3} run_frames={4}",
+                frame,
+                tokenizeCalls,
+                oracle.Outputs.Count,
+                timing.Summary,
+                timing.PhaseFrames("run")
+            );
+            TestContext.Progress.WriteLine(result);
+            // NUnit progress output does not reach the Editor log.
+            Debug.Log("udoncl " + result);
+        }
+    }
+}

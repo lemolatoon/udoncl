@@ -171,6 +171,30 @@ assert command[1:] == [
     Path("s") / "tests/boundary/sd_unet_oracle.py",
     Path("e") / "sd_unet.onnx", str(Path("e") / "sd_unet_inputs"), Path("o"),
 ], command
+# The text encoder shares the examples/sd tree too, configured with its
+# weights and the CLIP tokenizer.
+assert gates.parse_targets("sd-text-encoder,sd-vae") == ["sd-vae", "sd-text-encoder"]
+assert gates.TARGET_ORACLES["sd-text-encoder"] == "sd-text-encoder"
+assert gates.target_capacity("sd-text-encoder", 512) is None
+assert not gates.uses_tinyllama(["sd-text-encoder"])
+assert gates.GATES["sdtext"] == (
+    "sd-text-encoder",
+    "sd_text_encoder",
+    "Udoncl.SdTextEncoder.Focused.Tests",
+    "PublicSdTextEncoderLifecycleTests.GeneratedUSharpBindingEncodesTheFixedPrompt",
+)
+command = gates.sd_example_configure_command(
+    Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("w.safetensors"),
+    text_encoder_weights=Path("t.safetensors"), tokenizer=Path("clip"),
+)
+assert "-DUDONCL_SD_TEXT_ENCODER_WEIGHTS=t.safetensors" in command, command
+assert "-DUDONCL_SD_TOKENIZER_DIRECTORY=clip" in command, command
+assert not any("UNET" in item for item in command), command
+command = gates.sd_text_encoder_oracle_command(Path("s"), Path("e"), Path("clip"), Path("o"))
+assert command[1:] == [
+    Path("s") / "tests/boundary/sd_text_encoder_oracle.py",
+    Path("e") / "sd_text_encoder.onnx", Path("e") / "sd_prompts.json", Path("clip"), Path("o"),
+], command
 command = gates.sd_vae_oracle_command(Path("s"), Path("e"), Path("o"))
 assert command[1:] == [
     Path("s") / "tests/boundary/sd_vae_oracle.py",
@@ -609,6 +633,23 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates run ") as temporary:
         },
         ["sdunet"],
     ) == {"sd_unet_artifact": str(artifact_unet), "sd_unet_oracle": str(oracle_unet)}
+    artifact_text = build / "ex-sd" / "udoncl" / "sd-text-encoder" / "artifact"
+    artifact_text.mkdir(parents=True)
+    (artifact_text / "manifest.json").write_text("{}", encoding="utf-8")
+    oracle_text = build / "oracle" / "sd-text-encoder"
+    oracle_text.mkdir(parents=True)
+    (oracle_text / "oracle.json").write_text("{}", encoding="utf-8")
+    assert gates.session_artifacts(
+        build,
+        {
+            "targets": {"sd-text-encoder": {"artifact": artifact_text.relative_to(build).as_posix()}},
+            "oracles": {"sd-text-encoder": "oracle/sd-text-encoder"},
+        },
+        ["sdtext"],
+    ) == {
+        "sd_text_encoder_artifact": str(artifact_text),
+        "sd_text_encoder_oracle": str(oracle_text),
+    }
     assert "no sd-vae artifact" in refused(
         gates.session_artifacts, build, build_manifest_chat, ["sdvae"]
     )
