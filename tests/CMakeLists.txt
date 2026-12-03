@@ -1812,6 +1812,65 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     target_compile_options(onnx-host-trace PRIVATE /fp:precise)
   endif()
   target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
+  # Natively compiled Host C programs with UdonONNX sessions
+  # (boundary/onnx_native_host.h): the UdonONNX runtime, the OpenCL AOT
+  # runtime and the Host libraries over replayed model files.
+  add_library(onnx-native-host STATIC
+    boundary/onnx_native_host.cpp
+    boundary/onnx_native_normal.c
+    "${PROJECT_SOURCE_DIR}/lib/Runtime/OpenCL/OpenCLAOT.c"
+    "${PROJECT_SOURCE_DIR}/lib/Runtime/OpenCL/DeviceMemory.c"
+    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src/udononnxruntime.c"
+    "${PROJECT_SOURCE_DIR}/libraries/udonblas/src/udonblas.c"
+    "${PROJECT_SOURCE_DIR}/libraries/udondnn/src/udondnn.c"
+    "${PROJECT_SOURCE_DIR}/libraries/udonaten/src/udonaten.c"
+    "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/src/matmul_nbits.c")
+  target_compile_features(onnx-native-host PUBLIC cxx_std_20)
+  set_target_properties(onnx-native-host PROPERTIES
+    CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+  if(MSVC)
+    target_compile_options(onnx-native-host PRIVATE
+      $<$<COMPILE_LANGUAGE:CXX>:/fp:precise>)
+  endif()
+  target_include_directories(onnx-native-host PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary"
+    "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/libraries/udonblas/include"
+    "${PROJECT_SOURCE_DIR}/libraries/udondnn/include"
+    "${PROJECT_SOURCE_DIR}/libraries/udonaten/include"
+    "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/include"
+    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/include"
+    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_compile_definitions(onnx-native-host PUBLIC
+    CL_TARGET_OPENCL_VERSION=120
+    UDONBLAS_AOT_DIRECT_DISPATCH=1
+    UDONBLAS_DEVICE_POINTERS=1
+    UDONDNN_AOT_LARGE_ONLY=1
+    UDONDNN_DEVICE_POINTERS=1
+    UDONCL_AOT_RUNTIME_VALIDATION=1
+    UDONCL_AOT_ENABLE_DNN=1
+    UDONCL_AOT_ENABLE_ONNX=1)
+  target_link_libraries(onnx-native-host PUBLIC VRCNativeOpenCLRuntime)
+  if(NOT WIN32)
+    target_link_libraries(onnx-native-host PUBLIC m)
+  endif()
+  add_executable(onnx-native-sessions runtime/onnx_native_sessions.c)
+  set_target_properties(onnx-native-sessions PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+  target_link_libraries(onnx-native-sessions PRIVATE onnx-native-host)
+  # Two models of one Host, found by name and chained, natively against
+  # ONNX Runtime.
+  add_test(NAME onnx-native-sessions
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_native_sessions.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      $<TARGET_FILE:onnx-native-sessions>
+      "${PROJECT_BINARY_DIR}/tests/onnx-native-sessions")
+  set_tests_properties(onnx-native-sessions PROPERTIES TIMEOUT 600)
   add_test(NAME onnx-bounded-kv-execution
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_bounded_kv.py"
