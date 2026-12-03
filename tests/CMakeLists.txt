@@ -1879,6 +1879,15 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-attention-split")
   set_tests_properties(onnx-attention-split-execution PROPERTIES TIMEOUT 1800)
+  # A Gather beyond the library kernel as a synthesized re-indexing node.
+  add_test(NAME onnx-gather-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_gather.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-gather")
+  set_tests_properties(onnx-gather-execution PROPERTIES TIMEOUT 600)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

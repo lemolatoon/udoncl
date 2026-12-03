@@ -117,6 +117,9 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
     for (bool reduced : deviceReduceMean(graph, node)->reduced)
       os << (reduced ? 'r' : 'k');
     os << '}';
+  } else if (kind == DeviceFusionKind::Gather) {
+    os << '{' << *synthesizedGatherAxis(graph, node) << ';'
+       << graph.tensors[node.inputs[1]].type.getElementType() << '}';
   } else if (kind == DeviceFusionKind::Dequantize) {
     // The element type of the values is not in the leaf shapes below.
     DeviceDequantize dequantize = *deviceDequantize(graph, node);
@@ -1293,6 +1296,56 @@ private:
                                    value);
   }
 
+  /// Gather along `axis`: the data element whose `axis` coordinate is the
+  /// index at the output's index coordinates (int32, or the low word of an
+  /// int64), a negative index counting from the end and clamped into the
+  /// axis (ONNX leaves an out-of-range index undefined).
+  Emitted emitGather(unsigned nodeIndex, IndexMap &map) {
+    const NodeRecord &node = graph.nodes[nodeIndex];
+    int64_t axis = *synthesizedGatherAxis(graph, node);
+    ArrayRef<int64_t> data = shapeOf(graph, node.inputs[0]);
+    ArrayRef<int64_t> indices = shapeOf(graph, node.inputs[1]);
+    ArrayRef<Bounded> output = coordinatesOf(map);
+    Bounded position = constant(0);
+    for (auto [offset, extent] : llvm::enumerate(indices))
+      position = add(multiply(position, extent), output[axis + offset]);
+    unsigned tensor = fusion.operand(nodeIndex, 1).tensor;
+    bool wide = graph.tensors[tensor].type.getElementType().isInteger(64);
+    Bounded word = wide ? multiply(position, 2) : position;
+    unsigned argument = llvm::find(leaves, tensor) - leaves.begin();
+    Value index =
+        word.constant
+            ? Value(arith::ConstantIndexOp::create(builder, location,
+                                                   *word.constant))
+            : Value(arith::IndexCastOp::create(
+                  builder, location, builder.getIndexType(), word.value));
+    Value raw = arith::BitcastOp::create(
+        builder, location, builder.getI32Type(),
+        memref::LoadOp::create(builder, location, buffers[argument],
+                               ValueRange{index}));
+    int64_t rows = data[axis];
+    Value negative = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::slt, raw, i32Constant(0));
+    Value wrapped = arith::SelectOp::create(
+        builder, location, negative,
+        arith::AddIOp::create(builder, location, raw, i32Constant(rows)), raw);
+    Bounded row =
+        rows == 1 ? constant(0)
+                  : Bounded{arith::MinUIOp::create(builder, location, wrapped,
+                                                   i32Constant(rows - 1)),
+                            rows - 1, std::nullopt};
+    IndexMap &element = newMap(data);
+    element.coordinates.emplace();
+    for (int64_t dimension = 0; dimension < axis; ++dimension)
+      element.coordinates->push_back(output[dimension]);
+    element.coordinates->push_back(row);
+    for (size_t dimension = axis + indices.size(); dimension < output.size();
+         ++dimension)
+      element.coordinates->push_back(output[dimension]);
+    Emitted sample = emitOperand(nodeIndex, 0, element);
+    return {sample.value, sample.loads + 1};
+  }
+
   /// DequantizeLinear: (x - zero_point) * scale, with the scale and zero
   /// point of the element's index of the axis (or the only ones).
   Emitted emitDequantize(unsigned nodeIndex, IndexMap &map) {
@@ -1536,6 +1589,9 @@ private:
       break;
     case DeviceFusionKind::Dequantize:
       result = emitDequantize(nodeIndex, map);
+      break;
+    case DeviceFusionKind::Gather:
+      result = emitGather(nodeIndex, map);
       break;
     case DeviceFusionKind::Expand:
       result = emitOperand(nodeIndex, 0, broadcast(map, input));

@@ -39,6 +39,8 @@ enum class DeviceFusionKind {
   Sub,
   Pow,
   Dequantize,
+  /// Operand 0 at the row operand 1 (int32 or int64 indices) names.
+  Gather,
   Relu,
   Sigmoid,
   Tanh,

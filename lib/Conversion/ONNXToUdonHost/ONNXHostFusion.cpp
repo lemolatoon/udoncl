@@ -49,6 +49,7 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   case DeviceFusionKind::Div:
   case DeviceFusionKind::Sub:
   case DeviceFusionKind::Pow:
+  case DeviceFusionKind::Gather:
   case DeviceFusionKind::Concat:
   case DeviceFusionKind::Conv:
   case DeviceFusionKind::MatMul:
@@ -70,6 +71,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Sub", DeviceFusionKind::Sub},
       {"Pow", DeviceFusionKind::Pow},
       {"DequantizeLinear", DeviceFusionKind::Dequantize},
+      {"Gather", DeviceFusionKind::Gather},
       {"Relu", DeviceFusionKind::Relu},
       {"Sigmoid", DeviceFusionKind::Sigmoid},
       {"Tanh", DeviceFusionKind::Tanh},
@@ -110,6 +112,10 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
   // zero point; supportsDeviceNode has checked its contract.
   if (*kind == DeviceFusionKind::Dequantize)
     return kind;
+  // A Gather reads its indices from a leaf; only a Gather beyond the
+  // library kernel is a synthesized re-indexing node.
+  if (*kind == DeviceFusionKind::Gather)
+    return isSynthesizedDeviceNode(graph, node) ? kind : std::nullopt;
   unsigned operands = deviceFusionValueOperands(*kind);
   if (node.inputs.size() < operands)
     return std::nullopt;

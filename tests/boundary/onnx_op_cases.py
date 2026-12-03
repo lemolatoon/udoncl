@@ -266,10 +266,13 @@ def dequantize_matmul(rng, m, k, n, *, bits=8, axis=1, block_size=0, zero_point=
 
 
 def words_of(array):
-    """The Device words of a tensor: float32 bit patterns, int64 as two."""
+    """The Device words of a tensor: float32 bit patterns, int64 as two,
+    int32 as its bits."""
     array = np.ascontiguousarray(array)
     if array.dtype == np.int64:
         return list(struct.unpack(f"<{array.size * 2}I", array.tobytes()))
+    if array.dtype == np.int32:
+        return list(struct.unpack(f"<{array.size}I", array.tobytes()))
     return list(struct.unpack(f"<{array.size}I", array.astype(np.float32).tobytes()))
 
 

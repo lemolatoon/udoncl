@@ -383,6 +383,11 @@ struct DeviceReduceMean {
 llvm::FailureOr<DeviceReduceMean>
 deviceReduceMean(const GraphRecord &graph, const NodeRecord &node,
                  std::string *reason = nullptr);
+/// A Gather a synthesized kernel evaluates: an f32 tensor of static shape
+/// gathered along any axis by int32 or int64 indices (a negative index
+/// counts from the end), its result within the synthesized surface.
+std::optional<int64_t> synthesizedGatherAxis(const GraphRecord &graph,
+                                             const NodeRecord &node);
 /// Device words of the buffer of `tensorIndex`: elements, or bytes / 4
 /// rounded up for a byte tensor packed four to a word.
 int64_t deviceTensorWords(const GraphRecord &graph, unsigned tensorIndex);

@@ -1633,10 +1633,43 @@ FailureOr<DeviceReduceMean> deviceReduceMean(const GraphRecord &graph,
   return result;
 }
 
+std::optional<int64_t> synthesizedGatherAxis(const GraphRecord &graph,
+                                             const NodeRecord &node) {
+  if (node.operation != "Gather" || node.provider != "udononnxGather" ||
+      node.inputs.size() != 2 || node.inputs[0] < 0 || node.inputs[1] < 0)
+    return std::nullopt;
+  RankedTensorType data = graph.tensors[node.inputs[0]].type;
+  RankedTensorType indices = graph.tensors[node.inputs[1]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  int64_t rank = data.getRank();
+  int64_t axis = integerAttribute(node, "axis", 0);
+  if (axis < 0)
+    axis += rank;
+  if (!data.getElementType().isF32() || !output.getElementType().isF32() ||
+      !data.hasStaticShape() || !indices.hasStaticShape() ||
+      !output.hasStaticShape() || axis < 0 || axis >= rank ||
+      (!indices.getElementType().isInteger(32) &&
+       !indices.getElementType().isInteger(64)) ||
+      data.getNumElements() < 1 ||
+      data.getNumElements() > deviceSynthesizedSurfaceWords ||
+      output.getNumElements() < 1 ||
+      output.getNumElements() > deviceSynthesizedSurfaceWords ||
+      deviceTensorWords(graph, node.inputs[1]) > deviceSynthesizedSurfaceWords)
+    return std::nullopt;
+  SmallVector<int64_t> shape(data.getShape().take_front(axis));
+  llvm::append_range(shape, indices.getShape());
+  llvm::append_range(shape, data.getShape().drop_front(axis + 1));
+  if (output.getShape() != ArrayRef<int64_t>(shape))
+    return std::nullopt;
+  return axis;
+}
+
 int64_t deviceTensorWords(const GraphRecord &graph, unsigned tensorIndex) {
   RankedTensorType type = graph.tensors[tensorIndex].type;
   if (type.getElementType().isInteger(8))
     return (type.getNumElements() + 3) / 4;
+  if (type.getElementType().isInteger(64))
+    return 2 * type.getNumElements();
   return type.getNumElements();
 }
 
@@ -1811,6 +1844,10 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
     return deviceConcatShape(graph, node, limits).has_value();
   if (node.operation == "MatMul" && synthesized)
     return isSynthesizedMatMulNode(graph, node);
+  // A Gather beyond the library kernel is a re-indexing node of the
+  // synthesized kernels.
+  if (node.operation == "Gather" && synthesized)
+    return synthesizedGatherAxis(graph, node).has_value();
   if (synthesized)
     return false;
   if (node.operation == "MatMulNBits")

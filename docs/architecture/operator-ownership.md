@@ -194,6 +194,14 @@ kernels with NumPy broadcasting, like Add and Mul. ONNX `Sub` keeps its
 UdonATen `udonatenSub` provider (ATen `sub.Tensor`, alpha 1) and is such a
 node as well.
 
+A Gather beyond the UdonONNXOperators library gather kernel (more than
+16384 result words, such as the token embedding of a text encoder for a
+batch of prompts) keeps its `udononnxGather` provider and is a re-indexing
+node of the synthesized kernels along any axis: each output element reads
+its int32 index (or the low word of an int64 one), counts a negative index
+from the end, clamps it into the axis (ONNX leaves an index outside it
+undefined) and reads that element of the f32 data.
+
 ONNX `Sqrt` of f32 tensors is ATen `sqrt`, owned by UdonATen as the
 provider `udonatenSqrt`: a per-element node of the synthesized kernels
 (HLSL `sqrt`) with no Host library function and no library Device kernel.
