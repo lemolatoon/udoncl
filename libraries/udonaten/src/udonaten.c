@@ -44,6 +44,10 @@ udonatenStatus_t udonatenBackendEmbedding(
     udonatenHandle_t handle, udonatenTensorDescriptor_t weight_descriptor,
     const float *weight, const int32_t *indices, int indices_count,
     udonatenTensorDescriptor_t output_descriptor, float *output);
+udonatenStatus_t udonatenBackendNormal(udonatenHandle_t handle, int numel,
+                                       int threads, uint64_t seed,
+                                       uint64_t offset, float mean, float std,
+                                       float *self);
 
 static udonatenStatus_t
 udonatenBinary(udonatenHandle_t handle, udondnnOpTensorOp_t operation,
@@ -382,4 +386,42 @@ udonatenStatus_t udonatenTile(udonatenHandle_t handle,
   return udonatenBackendTile(handle, input_n, input_c, input_h, input_w, input,
                              repeats[0], repeats[1], repeats[2], repeats[3],
                              output_n * output_c * output_h * output_w, output);
+}
+
+/* The block size of PyTorch's distribution kernels (block_size_bound) and
+ * the largest tensor one Device row holds. */
+#define UDONATEN_NORMAL_BLOCK 256
+#define UDONATEN_NORMAL_WORDS 16384
+
+udonatenStatus_t udonatenNormal_(udonatenHandle_t handle,
+                                 udonatenTensorDescriptor_t self_descriptor,
+                                 float *self, float mean, float std,
+                                 udonatenGenerator_t *generator) {
+  udondnnDataType_t type;
+  int n, c, h, w, n_stride, c_stride, h_stride, w_stride;
+  int64_t numel;
+  int threads, passes;
+  udonatenStatus_t status;
+  if (!self || !generator || !(std >= 0.0f) ||
+      (generator->philox_offset_per_thread & 3u) != 0 ||
+      udondnnGetTensor4dDescriptor(self_descriptor, &type, &n, &c, &h, &w,
+                                   &n_stride, &c_stride, &h_stride,
+                                   &w_stride) != UDONDNN_STATUS_SUCCESS)
+    return UDONDNN_STATUS_BAD_PARAM;
+  if (type != UDONDNN_DATA_FLOAT)
+    return UDONDNN_STATUS_NOT_SUPPORTED;
+  numel = (int64_t)n * c * h * w;
+  if (numel < 1 || numel > UDONATEN_NORMAL_WORDS)
+    return UDONDNN_STATUS_NOT_SUPPORTED;
+  /* calc_execution_policy without the resident-block cap: one thread per
+   * element, in whole blocks, and counter_offset per call. */
+  threads = (int)((numel + UDONATEN_NORMAL_BLOCK - 1) / UDONATEN_NORMAL_BLOCK *
+                  UDONATEN_NORMAL_BLOCK);
+  passes = (int)((numel - 1) / ((int64_t)threads * 4) + 1);
+  status = udonatenBackendNormal(handle, (int)numel, threads, generator->seed,
+                                 generator->philox_offset_per_thread, mean, std,
+                                 self);
+  if (status == UDONDNN_STATUS_SUCCESS)
+    generator->philox_offset_per_thread += (uint64_t)passes * 4u;
+  return status;
 }

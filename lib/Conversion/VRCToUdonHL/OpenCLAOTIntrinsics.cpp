@@ -152,6 +152,7 @@ struct LowerOpenCLAOTIntrinsicsPass
           name == "__vrc_opencl_dispatch_udonaten_arena_rms_norm_finalize" ||
           name == "__vrc_opencl_dispatch_udonaten_argmax_reduce" ||
           name == "__vrc_opencl_dispatch_udonaten_argmax_finalize" ||
+          name == "__vrc_opencl_dispatch_udonaten_normal" ||
           name == "__vrc_opencl_dispatch_udondnn_arena_softmax" ||
           name == "__vrc_opencl_dispatch_udononnx_matmul_nbits" ||
           name == "__vrc_opencl_dispatch_udononnx_matmul_nbits_q4" ||
@@ -241,6 +242,8 @@ struct LowerOpenCLAOTIntrinsicsPass
         arguments = {i32, i32, i32, i32};
       else if (name == "__vrc_opencl_dispatch_udonaten_argmax_finalize")
         arguments = {i32, i32, i32, i32, i32, i32};
+      else if (name == "__vrc_opencl_dispatch_udonaten_normal")
+        arguments = {i32, i32, i32, i32, i32, i32, i32, i32, f32, f32};
       else if (name == "__vrc_opencl_dispatch_udondnn_arena_softmax")
         arguments = {i32, i32, i32, i32, i32, i32, i32, i32};
       else if (name == "__vrc_opencl_dispatch_udononnx_matmul_nbits")
@@ -528,6 +531,7 @@ struct LowerOpenCLAOTIntrinsicsPass
             name == "__vrc_opencl_dispatch_udonaten_argmax_reduce";
         bool argmaxFinalize =
             name == "__vrc_opencl_dispatch_udonaten_argmax_finalize";
+        bool normal = name == "__vrc_opencl_dispatch_udonaten_normal";
         bool arenaSoftmax =
             name == "__vrc_opencl_dispatch_udondnn_arena_softmax";
         bool matmulNBits =
@@ -582,6 +586,7 @@ struct LowerOpenCLAOTIntrinsicsPass
                            : rmsFinalize             ? 218
                            : argmaxReduce            ? 247
                            : argmaxFinalize          ? 248
+                           : normal                  ? 254
                            : arenaSoftmax            ? 236
                            : matmulNBits             ? 219
                            : matmulNBitsQ4           ? 235
@@ -636,6 +641,9 @@ struct LowerOpenCLAOTIntrinsicsPass
           scalarKinds.append(2, rewriter.getStringAttr("i32"));
         } else if (argmaxFinalize) {
           scalarKinds.append(3, rewriter.getStringAttr("i32"));
+        } else if (normal) {
+          scalarKinds.append(6, rewriter.getStringAttr("i32"));
+          scalarKinds.append(2, rewriter.getStringAttr("f32"));
         } else if (arenaSoftmax) {
           scalarKinds.append(6, rewriter.getStringAttr("i32"));
         } else if (matmulNBitsQ4 || matmulNBitsQ4ZeroPoints) {
@@ -691,7 +699,7 @@ struct LowerOpenCLAOTIntrinsicsPass
           globalSize = rewriter.getDenseI32ArrayAttr({8192, 128, 1});
         else if (matmulNBits || unary || slice || concat || axis0Gather ||
                  gatherBlockQuantized || castI64F32 || equalF32 || whereF32 ||
-                 scatterNDF32)
+                 scatterNDF32 || normal)
           globalSize = rewriter.getDenseI32ArrayAttr({16384, 1, 1});
         else
           globalSize = rewriter.getDenseI32ArrayAttr({10800, 1, 1});

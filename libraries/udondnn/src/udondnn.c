@@ -19,6 +19,9 @@ extern cl_int __vrc_enqueue_udondnn_large_op_tensor_device_args(
     cl_command_queue, cl_mem, cl_mem, cl_mem, cl_mem, cl_int, cl_int, cl_int,
     cl_int, cl_int, cl_int, cl_int, cl_int, cl_float, cl_float, cl_float,
     cl_uint, const cl_event *, cl_event *);
+extern cl_int __vrc_enqueue_udonaten_normal_device_args(
+    cl_command_queue, cl_mem, cl_mem, cl_int, cl_int, cl_int, cl_int, cl_int,
+    cl_int, cl_float, cl_float, cl_uint, const cl_event *, cl_event *);
 #endif
 
 #ifdef UDONDNN_AOT_RAW_INTRINSICS
@@ -2361,6 +2364,42 @@ udondnnStatus_t udonatenBackendArenaPointwise(udondnnHandle_t handle, int words,
 
 /* Private ATen embedding backend. The public operation is udonatenEmbedding;
  * this implementation intentionally does not appear in udondnn.h. */
+/* ATen normal_ (udonaten_normal) draws into a temporary buffer, because a
+ * Device pass never reads the words it writes, and copies it into self. */
+udondnnStatus_t udonatenBackendNormal(udondnnHandle_t handle, int numel,
+                                      int threads, uint64_t seed,
+                                      uint64_t offset, float mean, float std,
+                                      float *self) {
+  if (handle != UDONDNN_HANDLE || !context)
+    return UDONDNN_STATUS_NOT_INITIALIZED;
+#ifdef UDONDNN_DEVICE_POINTERS
+  {
+    size_t bytes = (size_t)numel * sizeof(float);
+    cl_int cl_status;
+    cl_mem result;
+    if (!self || numel < 1 || numel > 16384 || threads < 1 || threads > 16384)
+      return UDONDNN_STATUS_BAD_PARAM;
+    result = clCreateBuffer(context, CL_MEM_READ_WRITE, bytes, 0, &cl_status);
+    if (!result || cl_status != CL_SUCCESS)
+      return device_status(cl_status);
+    cl_status = __vrc_enqueue_udonaten_normal_device_args(
+        queue, (cl_mem)self, result, numel, threads, (cl_int)(cl_uint)seed,
+        (cl_int)(cl_uint)(seed >> 32), (cl_int)(cl_uint)offset,
+        (cl_int)(cl_uint)(offset >> 32), mean, std, 0, 0, 0);
+    return finish_device_operation(result, self, bytes, cl_status);
+  }
+#else
+  (void)numel;
+  (void)threads;
+  (void)seed;
+  (void)offset;
+  (void)mean;
+  (void)std;
+  (void)self;
+  return UDONDNN_STATUS_NOT_SUPPORTED;
+#endif
+}
+
 udondnnStatus_t udonatenBackendEmbedding(
     udondnnHandle_t handle, udondnnTensorDescriptor_t weight_descriptor,
     const float *weight, const int32_t *indices, int indices_count,

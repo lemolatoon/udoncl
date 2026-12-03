@@ -62,6 +62,7 @@ bool isLibraryKernel(llvm::StringRef name) {
       "udonaten_arena_rms_norm_finalize",
       "udonaten_argmax_reduce",
       "udonaten_argmax_finalize",
+      "udonaten_normal",
       "udononnx_matmul_nbits",
       "udononnx_matmul_nbits_q4",
       "udononnx_matmul_nbits_q4_zero_points",

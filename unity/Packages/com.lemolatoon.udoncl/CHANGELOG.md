@@ -12,6 +12,9 @@ All notable changes to this package are recorded here.
 - `udoncl_add_onnx_host_library` compiles several models given by
   `MODEL <name> <model.onnx>` pairs, each with the dimension options after
   it.
+- `udonatenNormal_`, ATen `normal_` with the seed and Philox offset of
+  PyTorch's CUDA generator: the same values as `torch.randn` on CUDA for
+  tensors of up to 16,384 elements.
 - One-click Editor import for the packaged C/OpenCL SAXPY artifact,
   including its generated typed U# binding and a ready-to-run U# controller
   attached to its binding prefab.

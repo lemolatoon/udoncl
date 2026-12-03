@@ -287,6 +287,13 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {10, 0, 1},
         {11, 0, 1}},
        FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+      // ATen normal_: numel and the PyTorch thread count within one
+      // 16384-word row; the previous words past numel are its input.
+      {254,
+       "udonaten_normal",
+       {16384},
+       {{2, 1, 16384}, {3, 1, 16384}},
+       std::nullopt},
   };
   return contracts;
 }

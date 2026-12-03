@@ -82,6 +82,25 @@ udonatenStatus_t udonatenTile(udonatenHandle_t handle,
                               udonatenTensorDescriptor_t output_descriptor,
                               float *output);
 
+/* The state of PyTorch's CUDA generator (at::CUDAGeneratorImpl): its seed
+ * (current_seed) and its Philox offset (philox_offset_per_thread), which
+ * every draw advances in steps of four.  {seed, 0} is manual_seed(seed). */
+typedef struct udonatenGenerator {
+  uint64_t seed;
+  uint64_t philox_offset_per_thread;
+} udonatenGenerator_t;
+
+/* ATen: normal_(self, mean=0, std=1, *, generator) on CUDA, in place, with
+ * mean and std in the float accumulation type ATen casts them to.  The
+ * values are PyTorch's for a float tensor on a GPU whose resident threads
+ * cover numel rounded up to 256 (normal_kernel in DistributionTemplates.h).
+ * std must not be negative, as in ATen.  On success the generator's offset
+ * advances by four per grid-stride pass, as PyTorch's does. */
+udonatenStatus_t udonatenNormal_(udonatenHandle_t handle,
+                                 udonatenTensorDescriptor_t self_descriptor,
+                                 float *self, float mean, float std,
+                                 udonatenGenerator_t *generator);
+
 #ifdef __cplusplus
 }
 #endif

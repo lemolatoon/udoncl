@@ -16,6 +16,7 @@ change, and every other word stays as it was (HLSL `discard`).
 """
 
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -56,6 +57,7 @@ sources = {
     "udonaten_arena_rms_norm_finalize": "udonaten/device/arena_rms_norm.cl",
     "udonaten_argmax_reduce": "udonaten/device/argmax.cl",
     "udonaten_argmax_finalize": "udonaten/device/argmax.cl",
+    "udonaten_normal": "udonaten/device/normal.cl",
     "udonblas_arena_sgemm": "udonblas/device/arena_sgemm.cl",
     "udonblas_arena_sgemm_strided_batched": "udonblas/device/arena_sgemm.cl",
     "udondnn_arena_softmax_forward": "udondnn/device/arena_softmax.cl",
@@ -325,6 +327,32 @@ for name, first, count in (("partial_block", 37, 5), ("partial_straddle", 120, 2
                    "16384", str(target)])
     )
     partial_cases.append((name, first, count, source, destination, target))
+# ATen normal_ draws onto a zero target, so the runner keeps its words:
+# (case name, numel, PyTorch threads, seed, Philox offset, mean, std).
+normal_narrow, _ = lower("udonaten_normal", None, "rgba8_unorm")
+normal_wide, _ = lower("udonaten_normal", None, "rgba32_float")
+normal_cases = [
+    ("normal_randn", 10, 256, 0, 0, 0.0, 1.0),
+    ("normal_row", 16000, 16128, 0x0123456789ABCDEF, 0x400000010, 2.0, 0.5),
+    ("normal_capped", 9000, 1024, 42, 4 * 0xFFFFFFFF, 0.0, 1.0),
+]
+normal_previous = {}
+for name, numel, threads, seed, offset, mean, std in normal_cases:
+    previous = words("u", 16384)
+    normal_previous[name] = previous
+    path = output / f"{name}.bin"
+    path.write_bytes(struct.pack("<16384I", *previous))
+    target = output / f"{name}.target"
+    target.write_bytes(bytes(16384 * 4))
+    scalars = struct.pack(
+        "<iiiiiiff", numel, threads,
+        *[struct.unpack("<i", struct.pack("<I", (value >> shift) & 0xFFFFFFFF))[0]
+          for value in (seed, offset) for shift in (0, 32)],
+        mean, std)
+    lines.append(
+        "\t".join([name, str(normal_narrow), str(normal_wide), "1", scalars.hex(),
+                   str(path), "16384", str(target)])
+    )
 case_file = output / "cases.txt"
 case_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 vertex = output / "fullscreen.hlsl"
@@ -354,6 +382,56 @@ for name, first, count, source, destination, target in partial_cases:
         else:
             expected = destination[index]
         assert drawn[index] == expected, (name, index, drawn[index], expected)
+
+
+
+def philox(c, k):
+    for _ in range(10):
+        p0 = 0xD2511F53 * c[0]
+        p1 = 0xCD9E8D57 * c[2]
+        c = [(p1 >> 32) ^ c[1] ^ k[0], p1 & 0xFFFFFFFF,
+             (p0 >> 32) ^ c[3] ^ k[1], p0 & 0xFFFFFFFF]
+        k = [(k[0] + 0x9E3779B9) & 0xFFFFFFFF, (k[1] + 0xBB67AE85) & 0xFFFFFFFF]
+    return c
+
+
+def f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def normal_reference(element, numel, threads, seed, offset, mean, std):
+    """PyTorch's CUDA normal_: curand_init(seed, idx, offset), curand_normal4."""
+    pass_, lane = divmod(element, 4 * threads)
+    component, idx = divmod(lane, threads)
+    counter = offset // 4 + pass_ + (idx << 64)
+    block = philox([(counter >> shift) & 0xFFFFFFFF for shift in (0, 32, 64, 96)],
+                   [seed & 0xFFFFFFFF, seed >> 32])
+    inv = f32(2.3283064e-10)
+    inv_2pi = f32(inv * f32(6.2831855))
+    pair = component // 2 * 2
+    u = f32(f32(float(block[pair]) * inv) + f32(inv / 2))
+    v = f32(f32(float(block[pair + 1]) * inv_2pi) + f32(inv_2pi / 2))
+    radius = math.sqrt(-2.0 * math.log(u))
+    rand = radius * (math.sin(v) if component % 2 == 0 else math.cos(v))
+    return rand * std + mean
+
+
+# torch.manual_seed(0); torch.randn(10, device="cuda") as PyTorch prints it.
+TORCH_RANDN = [-0.9247, -0.4253, -2.6438, 0.1452, -0.1209, -0.5797, -0.6229,
+               -0.3284, -1.0745, -0.3631]
+for name, numel, threads, seed, offset, mean, std in normal_cases:
+    assert re.search(rf"^{name} exact=16384/16384 ", result.stdout, re.M), name
+    drawn = struct.unpack("<16384I", (output / f"{name}.target.out").read_bytes())
+    for index in range(16384):
+        if index >= numel:
+            assert drawn[index] == normal_previous[name][index], (name, index)
+            continue
+        value = struct.unpack("<f", struct.pack("<I", drawn[index]))[0]
+        expected = normal_reference(index, numel, threads, seed, offset, mean, std)
+        assert abs(value - expected) <= 2e-4 * std + 2e-4 * abs(expected), (
+            name, index, value, expected)
+        if name == "normal_randn":
+            assert abs(value - TORCH_RANDN[index]) <= 5e-5, (index, value)
 
 # A full Q4 block of the word-texel kernel: 1 scale and 1 packed-weight texel
 # per lane, and the 32 shared activations from 9 texels of one funnelled run.

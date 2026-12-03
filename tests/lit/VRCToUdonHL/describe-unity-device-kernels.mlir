@@ -198,3 +198,32 @@ module {
     return
   }
 }
+
+// -----
+
+// ATen normal_ reads a previous buffer for the words past numel and bounds
+// numel and the thread count by one 16384-word row.
+
+// CHECK-LABEL: module attributes
+// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 2 : i64, max = 16384 : i64, min = 1 : i64}, {index = 3 : i64, max = 16384 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "i32", "i32", "i32", "i32", "i32", "i32", "f32", "f32"], global_offset = [0, 0, 0], global_size = [16384, 1, 1], input_words = [16384], kernel = "udonaten_normal", kernel_id = 254 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 16384 : i64}]
+module {
+  func.func @noise(%previous: !vrc.buffer, %latents: !vrc.buffer) {
+    %numel = arith.constant 16384 : i32
+    %zero = arith.constant 0 : i32
+    %mean = arith.constant 0.0 : f32
+    %std = arith.constant 1.0 : f32
+    %desc = vrc.dispatch_desc_create %numel, %numel, %zero, %zero, %zero, %zero, %mean, %std {
+      kernel_id = 254 : i32,
+      scalar_kinds = ["i32", "i32", "i32", "i32", "i32", "i32", "f32", "f32"]
+    } : (i32, i32, i32, i32, i32, i32, f32, f32) -> !vrc.dispatch_desc
+    %event = vrc.dispatch %desc(%previous, %latents) {
+      argument_kinds = ["buffer", "buffer", "i32", "i32", "i32", "i32", "i32", "i32", "f32", "f32"],
+      resource_accesses = ["read", "write"],
+      global_offset = array<i32: 0, 0, 0>,
+      global_size = array<i32: 16384, 1, 1>,
+      kernel_id = 254 : i32,
+      local_size = array<i32: 1, 1, 1>
+    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer) -> !vrc.event
+    return
+  }
+}

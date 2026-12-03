@@ -36,6 +36,15 @@ The first supported inference operators are:
   Device profile copies up to 4,096 float elements with one independent
   fragment per output element; ranks above four and zero-sized outputs return
   `NOT_SUPPORTED`.
+- `udonatenNormal_`, corresponding to
+  `normal_(self, mean, std, *, generator)` on CUDA. `udonatenGenerator_t`
+  holds the CUDA generator's seed and Philox offset; `{seed, 0}` is
+  `manual_seed(seed)`, and every call advances the offset as PyTorch does. The
+  values are PyTorch's for a float tensor when the GPU's resident threads
+  cover `numel` rounded up to 256, for example `torch.randn(10,
+  device="cuda")` after `manual_seed(0)`. A tensor of more than 16,384
+  elements returns `NOT_SUPPORTED`. A negative or NaN `std` returns
+  `BAD_PARAM`, as ATen rejects it.
 Pointwise operations currently adapt validated UdonDNN backend kernels as a
 private implementation detail. Embedding and both the small packed and large
 two-pass RMSNorm Device paths are implemented and packaged directly in

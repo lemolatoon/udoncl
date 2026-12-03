@@ -102,6 +102,10 @@ extern cl_int __vrc_opencl_dispatch_udonaten_argmax_reduce(
 extern cl_int __vrc_opencl_dispatch_udonaten_argmax_finalize(
     cl_uint input_token, cl_uint partials_token, cl_uint result_token,
     cl_int input_word_offset, cl_int words, cl_int reject_nonfinite);
+extern cl_int __vrc_opencl_dispatch_udonaten_normal(
+    cl_uint previous_token, cl_uint output_token, cl_int numel, cl_int threads,
+    cl_int seed_lo, cl_int seed_hi, cl_int offset_lo, cl_int offset_hi,
+    cl_float mean, cl_float std);
 extern cl_int __vrc_opencl_dispatch_udondnn_arena_softmax(
     cl_uint input_token, cl_uint output_token, cl_int input_n, cl_int input_c,
     cl_int input_h, cl_int input_w, cl_int algorithm, cl_int mode);
@@ -446,6 +450,8 @@ static cl_uint udoncl_kernel_id(const char *name) {
     return 247;
   if (udoncl_string_equal(name, "udonaten_argmax_finalize"))
     return 248;
+  if (udoncl_string_equal(name, "udonaten_normal"))
+    return 254;
   if (udoncl_string_equal(name, "udondnn_large_pooling_forward"))
     return 231;
   if (udoncl_string_equal(name, "udondnn_large_convolution_forward"))
@@ -1728,6 +1734,35 @@ cl_int __vrc_enqueue_udonaten_argmax_finalize_device_args(
       udoncl_mem_physical_token(input), udoncl_mem_physical_token(partials),
       udoncl_mem_physical_token(result), input_word_offset, words,
       reject_nonfinite);
+  return udoncl_finish_enqueue(queue, CL_COMMAND_NDRANGE_KERNEL, pending,
+                               CL_FALSE, event);
+}
+
+/* ATen normal_ (libraries/udonaten/device/normal.cl): numel and the PyTorch
+ * thread count fit one 16384-word row, the Philox offset advances in steps
+ * of four, and std is not negative.  The words past numel copy previous. */
+cl_int __vrc_enqueue_udonaten_normal_device_args(
+    cl_command_queue queue, cl_mem previous, cl_mem output, cl_int numel,
+    cl_int threads, cl_int seed_lo, cl_int seed_hi, cl_int offset_lo,
+    cl_int offset_hi, cl_float mean, cl_float std, cl_uint wait_count,
+    const cl_event *wait_list, cl_event *event) {
+  cl_int pending;
+  if (queue != &udoncl_queue || !queue->active || !previous ||
+      !udoncl_mem_is_active(previous) || !output ||
+      !udoncl_mem_is_active(output) ||
+      udoncl_mem_context(previous) != queue->context ||
+      udoncl_mem_context(output) != queue->context || numel < 1 ||
+      numel > 16384 || threads < 1 || threads > 16384 || (offset_lo & 3) != 0 ||
+      !(std >= 0.0f) ||
+      udoncl_wait_list(queue, wait_count, wait_list) != CL_SUCCESS)
+    return CL_INVALID_VALUE;
+  if (udoncl_mem_bytes(previous) < (size_t)numel * 4u ||
+      udoncl_mem_bytes(output) < (size_t)numel * 4u)
+    return CL_INVALID_BUFFER_SIZE;
+  UDONCL_RETURN_IF_READ_WRITE_ALIAS(output, previous);
+  pending = __vrc_opencl_dispatch_udonaten_normal(
+      udoncl_mem_physical_token(previous), udoncl_mem_physical_token(output),
+      numel, threads, seed_lo, seed_hi, offset_lo, offset_hi, mean, std);
   return udoncl_finish_enqueue(queue, CL_COMMAND_NDRANGE_KERNEL, pending,
                                CL_FALSE, event);
 }

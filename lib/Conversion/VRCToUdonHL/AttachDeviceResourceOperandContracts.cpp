@@ -34,6 +34,7 @@ void attachDeviceResourceOperandContracts(ModuleOp module) {
       {"__vrc_enqueue_udonaten_arena_rms_norm_finalize_device_args", 4},
       {"__vrc_enqueue_udonaten_argmax_reduce_device_args", 2},
       {"__vrc_enqueue_udonaten_argmax_finalize_device_args", 3},
+      {"__vrc_enqueue_udonaten_normal_device_args", 2},
       {"__vrc_enqueue_udondnn_arena_softmax_device_args", 2},
       {"__vrc_enqueue_udononnx_matmul_nbits_q4_device_args", 5},
       {"__vrc_enqueue_udononnx_unary_device_args", 2},

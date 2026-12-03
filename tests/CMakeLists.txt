@@ -75,6 +75,7 @@ add_executable(opencl-aot-runtime
   runtime/opencl_aot.c
   "${PROJECT_SOURCE_DIR}/libraries/udonblas/src/udonblas.c"
   "${PROJECT_SOURCE_DIR}/libraries/udondnn/src/udondnn.c"
+  "${PROJECT_SOURCE_DIR}/libraries/udonaten/src/udonaten.c"
   "${PROJECT_SOURCE_DIR}/lib/Runtime/OpenCL/OpenCLAOT.c"
   "${PROJECT_SOURCE_DIR}/lib/Runtime/OpenCL/DeviceMemory.c"
   "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src/udononnxruntime.c"
@@ -87,6 +88,7 @@ target_include_directories(opencl-aot-runtime PRIVATE
   "${PROJECT_SOURCE_DIR}/include"
   "${PROJECT_SOURCE_DIR}/libraries/udonblas/include"
   "${PROJECT_SOURCE_DIR}/libraries/udondnn/include"
+  "${PROJECT_SOURCE_DIR}/libraries/udonaten/include"
   "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/include"
   "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/include"
   "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src"

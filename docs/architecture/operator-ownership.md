@@ -477,6 +477,23 @@ torch.randn(10, device="cuda")`, PyTorch's scattering loop for capped grids
 and counter carries, and the moments and Kolmogorov-Smirnov distance of the
 samples. The `double` path (`curand_normal2_double`) is not implemented.
 
+The public call is `udonatenNormal_(handle, self_descriptor, self, mean, std,
+generator)`. `udonatenGenerator_t` is the state of `at::CUDAGeneratorImpl`:
+`seed` and `philox_offset_per_thread`. The call chooses `threads` as `numel`
+rounded up to 256, so it leaves out PyTorch's resident-block cap. It draws into
+a temporary buffer, copies it into `self`, and advances the offset by
+`counter_offset`. `opencl-aot-runtime` checks PyTorch's values and the
+advanced offset.
+
+The kernel is UdonCL Device library kernel 254. The Host dispatches it with
+`__vrc_enqueue_udonaten_normal_device_args(queue, previous, output, numel,
+threads, seed_lo, seed_hi, offset_lo, offset_hi, mean, std, ...)`. The kernel
+runs over one 16384-word row, so `numel` and `threads` are at most 16384. The
+offset must be a multiple of four, `std` must not be negative, and `output`
+must not alias `previous`. `word-texel-execution` runs the shader on the
+native renderer and checks the PyTorch values above, a full row, a capped grid
+with a counter carry, and the copied words past `numel`.
+
 # Device-resident model I/O and Host transfers
 
 Binding a model input or output to Device storage is owned by ONNX Runtime

@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <udoncl/device_memory.h>
+#include <udonaten.h>
 #include <udonblas.h>
 #include <udondnn.h>
 #include <udononnxoperators.h>
@@ -17,6 +18,8 @@ size_t udononnx_reindex_cpu_gid;
 #include "../../libraries/udononnxoperators/device/reindex.cl"
 size_t udonaten_argmax_cpu_gid;
 #include "../../libraries/udonaten/device/argmax.cl"
+size_t udonaten_normal_cpu_gid;
+#include "../../libraries/udonaten/device/normal.cl"
 
 #define EXPECT(condition)                                                      \
   do {                                                                         \
@@ -394,6 +397,21 @@ cl_int __vrc_opencl_dispatch_udonaten_argmax_finalize(
   return 41;
 }
 
+/* The words of the tensor only: the CPU buffers end where the tensor does. */
+cl_int __vrc_opencl_dispatch_udonaten_normal(cl_uint previous_token,
+                                             cl_uint output_token, cl_int numel,
+                                             cl_int threads, cl_int seed_lo,
+                                             cl_int seed_hi, cl_int offset_lo,
+                                             cl_int offset_hi, cl_float mean,
+                                             cl_float std) {
+  for (udonaten_normal_cpu_gid = 0; udonaten_normal_cpu_gid < (size_t)numel;
+       ++udonaten_normal_cpu_gid)
+    udonaten_normal((const float *)physical_buffers[previous_token - 100],
+                    (float *)physical_buffers[output_token - 100], numel,
+                    threads, seed_lo, seed_hi, offset_lo, offset_hi, mean, std);
+  return 42;
+}
+
 cl_int __vrc_opencl_dispatch_udondnn_arena_softmax(
     cl_uint input_token, cl_uint output_token, cl_int input_n, cl_int input_c,
     cl_int input_h, cl_int input_w, cl_int algorithm, cl_int mode) {
@@ -486,6 +504,11 @@ extern cl_int __vrc_enqueue_udonaten_argmax_finalize_device_args(
     cl_command_queue queue, cl_mem input, cl_mem partials, cl_mem result,
     cl_int input_word_offset, cl_int words, cl_int reject_nonfinite,
     cl_uint wait_count, const cl_event *wait_list, cl_event *event);
+extern cl_int __vrc_enqueue_udonaten_normal_device_args(
+    cl_command_queue queue, cl_mem previous, cl_mem output, cl_int numel,
+    cl_int threads, cl_int seed_lo, cl_int seed_hi, cl_int offset_lo,
+    cl_int offset_hi, cl_float mean, cl_float std, cl_uint wait_count,
+    const cl_event *wait_list, cl_event *event);
 extern cl_int __vrc_enqueue_udononnx_matmul_nbits_q4_device_args(
     cl_command_queue queue, cl_mem activation, cl_mem packed_weight,
     cl_mem scales, cl_mem previous, cl_mem output, cl_int m, cl_int n, cl_int k,
@@ -894,6 +917,134 @@ static int test_copy_buffer(cl_context context, cl_command_queue queue,
 /* A non-blocking read is submitted at its queue position and awaited only
  * when its event is waited for, or when the next transfer needs the command
  * slot. Device commands issued in between do not wait for it. */
+/* torch.manual_seed(0); torch.randn(10, device="cuda") as PyTorch prints
+ * it. */
+static const float torch_randn[10] = {-0.9247f, -0.4253f, -2.6438f, 0.1452f,
+                                      -0.1209f, -0.5797f, -0.6229f, -0.3284f,
+                                      -1.0745f, -0.3631f};
+
+/* ATen normal_ on the Device: PyTorch's values, then the argument checks. */
+static int test_normal(cl_command_queue queue) {
+  const float *expected = torch_randn;
+  float values[10];
+  cl_event normal_event = 0, read_event = 0;
+  cl_uint index;
+  cl_int error;
+  cl_mem previous = udonclCreateBufferForQueue(queue, CL_MEM_READ_WRITE,
+                                               sizeof(values), &error);
+  cl_mem output;
+  EXPECT(previous && error == CL_SUCCESS);
+  output = udonclCreateBufferForQueue(queue, CL_MEM_READ_WRITE, sizeof(values),
+                                      &error);
+  EXPECT(output && error == CL_SUCCESS);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 10, 256, 0, 0, 0, 0, 0.0f, 1.0f, 0, 0,
+             &normal_event) == CL_SUCCESS);
+  EXPECT(clEnqueueReadBuffer(queue, output, CL_FALSE, 0, sizeof(values), values,
+                             1, &normal_event, &read_event) == CL_SUCCESS);
+  EXPECT(clWaitForEvents(1, &read_event) == CL_SUCCESS);
+  for (index = 0; index < 10u; ++index)
+    EXPECT(fabsf(values[index] - expected[index]) <= 5e-5f);
+  /* One 16384-word row, a whole Philox block per offset step, a
+   * non-negative std, and no aliasing of the previous words. */
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 0, 256, 0, 0, 0, 0, 0.0f, 1.0f, 0, 0,
+             0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 16385, 256, 0, 0, 0, 0, 0.0f, 1.0f, 0, 0,
+             0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(queue, previous, output, 10,
+                                                   0, 0, 0, 0, 0, 0.0f, 1.0f, 0,
+                                                   0, 0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 10, 16385, 0, 0, 0, 0, 0.0f, 1.0f, 0, 0,
+             0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 10, 256, 0, 0, 2, 0, 0.0f, 1.0f, 0, 0,
+             0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 10, 256, 0, 0, 0, 0, 0.0f, -1.0f, 0, 0,
+             0) == CL_INVALID_VALUE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(
+             queue, previous, output, 11, 256, 0, 0, 0, 0, 0.0f, 1.0f, 0, 0,
+             0) == CL_INVALID_BUFFER_SIZE);
+  EXPECT(__vrc_enqueue_udonaten_normal_device_args(queue, output, output, 10,
+                                                   256, 0, 0, 0, 0, 0.0f, 1.0f,
+                                                   0, 0, 0) != CL_SUCCESS);
+  EXPECT(clReleaseEvent(read_event) == CL_SUCCESS);
+  EXPECT(clReleaseEvent(normal_event) == CL_SUCCESS);
+  EXPECT(clReleaseMemObject(output) == CL_SUCCESS);
+  EXPECT(clReleaseMemObject(previous) == CL_SUCCESS);
+  return 0;
+}
+
+/* udonatenNormal_ draws into self in place and advances the generator's
+ * Philox offset as PyTorch's CUDA generator does. */
+static int test_aten_normal(udondnnHandle_t handle, cl_command_queue queue) {
+  float values[10], previous[10] = {0}, expected[10];
+  udonatenGenerator_t generator = {0, 0};
+  udonatenTensorDescriptor_t descriptor = 0, large = 0;
+  cl_uint index;
+  cl_int error;
+  cl_mem self = udonclCreateBufferForQueue(queue, CL_MEM_READ_WRITE,
+                                           sizeof(values), &error);
+  EXPECT(self && error == CL_SUCCESS);
+  EXPECT(udondnnCreateTensorDescriptor(&descriptor) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(udondnnSetTensor4dDescriptor(descriptor, UDONDNN_TENSOR_NCHW,
+                                      UDONDNN_DATA_FLOAT, 1, 1, 2,
+                                      5) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(udondnnCreateTensorDescriptor(&large) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(udondnnSetTensor4dDescriptor(large, UDONDNN_TENSOR_NCHW,
+                                      UDONDNN_DATA_FLOAT, 1, 1, 1,
+                                      16385) == UDONDNN_STATUS_SUCCESS);
+
+  EXPECT(udonatenNormal_(handle, descriptor, (float *)self, 0.0f, 1.0f,
+                         &generator) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(generator.seed == 0 && generator.philox_offset_per_thread == 4);
+  EXPECT(clEnqueueReadBuffer(queue, self, CL_TRUE, 0, sizeof(values), values, 0,
+                             0, 0) == CL_SUCCESS);
+  for (index = 0; index < 10u; ++index)
+    EXPECT(fabsf(values[index] - torch_randn[index]) <= 5e-5f);
+
+  /* The next call continues at offset 4 with a 64-bit seed. */
+  generator.seed = 0x0123456789abcdefull;
+  for (udonaten_normal_cpu_gid = 0; udonaten_normal_cpu_gid < 10;
+       ++udonaten_normal_cpu_gid)
+    udonaten_normal(previous, expected, 10, 256, (int)0x89abcdefu,
+                    (int)0x01234567u, 4, 0, 2.0f, 0.5f);
+  EXPECT(udonatenNormal_(handle, descriptor, (float *)self, 2.0f, 0.5f,
+                         &generator) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(generator.philox_offset_per_thread == 8);
+  EXPECT(clEnqueueReadBuffer(queue, self, CL_TRUE, 0, sizeof(values), values, 0,
+                             0, 0) == CL_SUCCESS);
+  for (index = 0; index < 10u; ++index)
+    EXPECT(values[index] == expected[index]);
+
+  /* ATen's checks leave the generator where it was. */
+  EXPECT(udonatenNormal_(handle, descriptor, (float *)self, 0.0f, -1.0f,
+                         &generator) == UDONDNN_STATUS_BAD_PARAM);
+  EXPECT(udonatenNormal_(handle, descriptor, (float *)self, 0.0f, NAN,
+                         &generator) == UDONDNN_STATUS_BAD_PARAM);
+  EXPECT(udonatenNormal_(handle, descriptor, (float *)self, 0.0f, 1.0f, 0) ==
+         UDONDNN_STATUS_BAD_PARAM);
+  EXPECT(udonatenNormal_(handle, descriptor, 0, 0.0f, 1.0f, &generator) ==
+         UDONDNN_STATUS_BAD_PARAM);
+  generator.philox_offset_per_thread = 6;
+  EXPECT(udonatenNormal_(handle, descriptor, (float *)self, 0.0f, 1.0f,
+                         &generator) == UDONDNN_STATUS_BAD_PARAM);
+  generator.philox_offset_per_thread = 8;
+  /* One Device row holds the tensor. */
+  EXPECT(udonatenNormal_(handle, large, (float *)self, 0.0f, 1.0f,
+                         &generator) == UDONDNN_STATUS_NOT_SUPPORTED);
+  EXPECT(udonatenNormal_(0, descriptor, (float *)self, 0.0f, 1.0f,
+                         &generator) == UDONDNN_STATUS_NOT_INITIALIZED);
+  EXPECT(generator.philox_offset_per_thread == 8);
+  EXPECT(udondnnDestroyTensorDescriptor(large) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(udondnnDestroyTensorDescriptor(descriptor) == UDONDNN_STATUS_SUCCESS);
+  EXPECT(clReleaseMemObject(self) == CL_SUCCESS);
+  return 0;
+}
+
 static int test_deferred_read(cl_context context, cl_command_queue queue) {
   uint32_t value = 0x11223344u, other = 0x55667788u, readback = 0;
   uint32_t pattern = 0xCAFEF00Du;
@@ -1331,6 +1482,9 @@ int main(void) {
   index = (cl_uint)test_deferred_read(context, queue);
   if (index)
     return (int)index;
+  index = (cl_uint)test_normal(queue);
+  if (index)
+    return (int)index;
   nested_buffer = udonclCreateBufferForQueue(queue, CL_MEM_READ_WRITE,
                                              sizeof(source), &error);
   EXPECT(nested_buffer && error == CL_SUCCESS);
@@ -1537,6 +1691,9 @@ int main(void) {
          UDONDNN_STATUS_SUCCESS);
   EXPECT(udondnnDestroyTensorDescriptor(dnn_input_descriptor) ==
          UDONDNN_STATUS_SUCCESS);
+  index = (cl_uint)test_aten_normal(dnn_handle, queue);
+  if (index)
+    return (int)index;
   EXPECT(udondnnDestroy(dnn_handle) == UDONDNN_STATUS_SUCCESS);
   EXPECT(clReleaseMemObject(dnn_other) == CL_SUCCESS);
   EXPECT(clReleaseMemObject(dnn_output) == CL_SUCCESS);
