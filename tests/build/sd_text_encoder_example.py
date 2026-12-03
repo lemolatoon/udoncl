@@ -209,5 +209,42 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(prompts, ["", "a photograph of an astronaut riding a horse"])
 
 
+class OracleTests(unittest.TestCase):
+    def test_oracle_pads_token_ids_and_runs_the_graph(self):
+        """The oracle tokenizes the prompts with the bundle's truncation and
+        padding and records the IDs it ran the graph on."""
+        import subprocess
+
+        from tokenizers import Tokenizer, models, pre_tokenizers
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            vocabulary = {"<pad>": 0, "<unk>": 1, **{word: index + 2 for index, word in enumerate(
+                ["a", "cat", "on", "the", "mat", "dog"])}}
+            tokenizer = Tokenizer(models.WordLevel(vocabulary, unk_token="<unk>"))
+            tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+            bundle = directory / "tokenizer"
+            bundle.mkdir()
+            tokenizer.save(str(bundle / "tokenizer.json"))
+            (bundle / "tokenizer_config.json").write_text(
+                json.dumps({"model_max_length": 5, "pad_token": {"content": "<pad>"}}), encoding="utf-8")
+            tensors = checkpoint(4, vocabulary=8, tokens=5, layers=1)
+            run_generator(directory, tensors, "--weight-type", "float32", "--prompt", "a cat on the mat dog",
+                          "--prompt-json", str(directory / "p.json"))
+            subprocess.run(
+                [sys.executable, ROOT / "tests/boundary/sd_text_encoder_oracle.py", directory / "m.onnx",
+                 directory / "p.json", bundle, directory / "o"],
+                check=True, capture_output=True,
+            )
+            oracle = json.loads((directory / "o/oracle.json").read_text(encoding="utf-8"))
+            self.assertEqual(oracle["prompts"], ["", "a cat on the mat dog"])
+            (ids,) = oracle["inputs"]
+            self.assertEqual((ids["name"], ids["dtype"], ids["shape"]), ("input_ids", "int64", [2, 5]))
+            self.assertEqual(ids["values"], [0, 0, 0, 0, 0, 2, 3, 4, 5, 6])
+            out = np.fromfile(directory / "o/output-000.f32.bytes", dtype="<f4").reshape(2, 5, 128)
+            want = reference(tensors, np.array(ids["values"]).reshape(2, 5))
+            np.testing.assert_allclose(out, want, rtol=0, atol=2e-4)
+
+
 if __name__ == "__main__":
     unittest.main()
