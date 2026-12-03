@@ -899,9 +899,17 @@ add_test(NAME sd-vae-example
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/sd_vae_example.py"
 )
+add_test(NAME sd-text-encoder-example
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/sd_text_encoder_example.py"
+)
 add_test(NAME lfm2-tokenizer-cache
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_lfm2_tokenizer.py"
+)
+add_test(NAME clip-tokenizer-cache
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_clip_tokenizer.py"
 )
 add_test(NAME tinyllama-prefill-artifact-validator
   COMMAND Python3::Interpreter
@@ -937,6 +945,11 @@ add_test(NAME byte-level-split-classes
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/byte_level_split_classes.py"
     "${PROJECT_SOURCE_DIR}"
 )
+add_test(NAME tokenizer-normalizer-tables
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tokenizer_normalizer_tables.py"
+    "${PROJECT_SOURCE_DIR}"
+)
 add_test(NAME tinyllama-tokenizer-tables
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_tokenizer_tables.py"
@@ -961,6 +974,55 @@ add_test(NAME lfm2-tokenizer-oracle
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME udontokenizers-normalizer-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_normalizer_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-normalizer-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME udontokenizers-normalized-encode-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_normalized_encode_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-normalized-encode-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME udontokenizers-words-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_words_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-words-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME udontokenizers-end-of-word-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_end_of_word_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-end-of-word-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME udontokenizers-post-processor-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_post_processor_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-post-processor-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME clip-tokenizer-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/clip_tokenizer_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/clip-tokenizer-oracle"
+    "${CMAKE_C_COMPILER}"
+)
+add_test(NAME udontokenizers-padding-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_padding_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-padding-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME lfm2-tokenizer-chat

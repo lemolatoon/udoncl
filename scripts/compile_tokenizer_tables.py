@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 
-COMPILER_ABI = 8
+COMPILER_ABI = 13
 # Odd multiplier of the merge index hash; halved for very large token IDs.
 MERGE_HASH_MULTIPLIER = 40503
 REQUIRED_ASSETS = (
@@ -38,6 +38,16 @@ BYTE_LEVEL_SPLIT_PATTERN = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+# The word split of CLIP-style tokenizers, with behavior Removed and invert:
+# the matches are the pieces and the whitespace between them is dropped. Its
+# classes are those of BYTE_LEVEL_SPLIT_PATTERN, \s being space or newline
+# (tests/boundary/udontokenizers_words_oracle.py checks every code point).
+# ByteLevel's own regex (use_regex) keeps each of these pieces whole: a
+# contraction, a letter run, a number or a run of other characters is one
+# match of 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+.
+BYTE_LEVEL_WORDS_PATTERN = r"'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+"
+PRE_TOKENIZER_BYTE_LEVEL_SPLIT = 1
+PRE_TOKENIZER_BYTE_LEVEL_WORDS = 2
 # Scanner classes; the values are UDONTOKENIZERS_SPLIT_CLASS_*.
 SPLIT_CLASSES = ("other", "letter", "number", "space", "newline")
 # Contraction case-fold bits; the values are UDONTOKENIZERS_SPLIT_FOLD_*.
@@ -174,6 +184,272 @@ def write_split_classes(path: Path = SPLIT_CLASSES_PATH) -> None:
     ]
     lines += ["  ]", "}", ""]
     path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+NORMALIZER_TABLES_PATH = Path(__file__).resolve().with_name(
+    "tokenizer_normalizer_tables.json"
+)
+# Hangul syllables decompose and compose algorithmically (Unicode 3.12), so
+# the tables leave them out.
+HANGUL_S_BASE, HANGUL_L_BASE, HANGUL_V_BASE, HANGUL_T_BASE = 0xAC00, 0x1100, 0x1161, 0x11A7
+HANGUL_L_COUNT, HANGUL_V_COUNT, HANGUL_T_COUNT = 19, 21, 28
+HANGUL_N_COUNT = HANGUL_V_COUNT * HANGUL_T_COUNT
+HANGUL_S_COUNT = HANGUL_L_COUNT * HANGUL_N_COUNT
+
+
+def _is_hangul_syllable(code_point: int) -> bool:
+    return HANGUL_S_BASE <= code_point < HANGUL_S_BASE + HANGUL_S_COUNT
+
+
+def load_normalizer_tables(path: Path = NORMALIZER_TABLES_PATH) -> dict:
+    """The recorded Unicode data of the NFC, whitespace and Lowercase steps."""
+    data = _load_json(path)
+    _require(
+        isinstance(data, dict)
+        and all(
+            isinstance(data.get(key), list)
+            for key in ("decompositions", "classes", "compositions", "lowercase", "whitespace")
+        ),
+        f"malformed normalizer table {path}",
+    )
+    for key in ("decompositions", "classes", "lowercase"):
+        keys = [entry[0] for entry in data[key]]
+        _require(keys == sorted(set(keys)), f"unsorted {key} in {path}")
+    pairs = [(first, second) for first, second, _result in data["compositions"]]
+    _require(pairs == sorted(set(pairs)), f"unsorted compositions in {path}")
+    _require(
+        data["whitespace"] == sorted(set(data["whitespace"])), f"unsorted whitespace in {path}"
+    )
+    return data
+
+
+def probe_normalizer_tables() -> dict[str, object]:
+    """Record the normalizers' Unicode data by probing the installed `tokenizers`.
+
+    Decompositions, lowercase mappings and \\s come from normalizing each code
+    point alone. A combining class is taken from `unicodedata` only where
+    canonical reordering against marks of every class agrees with it; code
+    points that `tokenizers` treats as starters get none. A composition is
+    the canonical pair of a code point that `tokenizers` both decomposes and
+    composes back from that pair.
+    """
+
+    import unicodedata
+
+    from tokenizers import Regex, normalizers
+
+    nfd = normalizers.NFD().normalize_str
+    nfc = normalizers.NFC().normalize_str
+    lowercase = normalizers.Lowercase().normalize_str
+    whitespace = normalizers.Replace(Regex(r"\s+"), " ").normalize_str
+
+    def scalars():
+        for code_point in range(0x110000):
+            if not 0xD800 <= code_point <= 0xDFFF:
+                yield code_point
+
+    def reordered(first: int, second: int) -> bool:
+        """Whether NFD moves `second` before `first` after a starter."""
+        return first != second and nfd("a" + chr(first) + chr(second)) == "a" + chr(second) + chr(first)
+
+    decompositions = {}
+    lowercased = []
+    spaces = []
+    for code_point in scalars():
+        character = chr(code_point)
+        if not _is_hangul_syllable(code_point):
+            decomposed = nfd(character)
+            if decomposed != character:
+                decompositions[code_point] = [ord(item) for item in decomposed]
+        lowered = lowercase(character)
+        if lowered != character:
+            lowercased.append([code_point, [ord(item) for item in lowered]])
+        if whitespace("a" + character + "b") == "a b":
+            spaces.append(code_point)
+
+    def nonstarter(code_point: int) -> bool:
+        # A class below 240 reorders after U+0345 (240); any class above 1
+        # reorders before U+0334 (1).
+        return reordered(0x345, code_point) or reordered(code_point, 0x334)
+
+    references = {}
+    for code_point in scalars():
+        value = unicodedata.combining(chr(code_point))
+        if value and value not in references and code_point not in decompositions and nonstarter(code_point):
+            references[value] = code_point
+    classes = []
+    for code_point in scalars():
+        if code_point in decompositions or _is_hangul_syllable(code_point):
+            continue
+        value = unicodedata.combining(chr(code_point))
+        if not value:
+            _require(
+                not nonstarter(code_point),
+                f"tokenizers reorders U+{code_point:04X}, a starter in unicodedata",
+            )
+            continue
+        relations = [
+            (reordered(reference, code_point), reordered(code_point, reference))
+            for _class, reference in sorted(references.items())
+        ]
+        if relations == [(other > value, value > other) for other in sorted(references)]:
+            classes.append([code_point, value])
+        else:
+            _require(
+                not any(left or right for left, right in relations) and not nonstarter(code_point),
+                f"cannot determine the combining class of U+{code_point:04X}",
+            )
+
+    compositions = []
+    for code_point, decomposed in decompositions.items():
+        if nfc(chr(code_point)) != chr(code_point):
+            continue
+        mapping = unicodedata.decomposition(chr(code_point)).split()
+        _require(
+            bool(mapping) and not mapping[0].startswith("<"),
+            f"no canonical decomposition of U+{code_point:04X} in unicodedata",
+        )
+        if len(mapping) != 2:
+            continue
+        first, second = (int(item, 16) for item in mapping)
+        _require(
+            nfc(chr(first) + chr(second)) == chr(code_point),
+            f"tokenizers does not compose U+{code_point:04X} from its pair",
+        )
+        compositions.append([first, second, code_point])
+    return {
+        "decompositions": [[key, value] for key, value in sorted(decompositions.items())],
+        "classes": classes,
+        "compositions": sorted(compositions),
+        "lowercase": lowercased,
+        "whitespace": spaces,
+    }
+
+
+def write_normalizer_tables(path: Path = NORMALIZER_TABLES_PATH) -> None:
+    """Record a fresh probe; run with the pinned `tokenizers` release."""
+
+    import tokenizers
+
+    probed = probe_normalizer_tables()
+    lines = [
+        "{",
+        '  "description": "Unicode data of the NFC, Replace(\\\\s+) and Lowercase '
+        f"normalizers, probed from tokenizers {tokenizers.__version__} by "
+        'compile_tokenizer_tables.py --probe-normalizer-tables",',
+        f'  "tokenizers": {json.dumps(tokenizers.__version__)},',
+    ]
+    for key in ("decompositions", "classes", "compositions", "lowercase"):
+        entries = probed[key]
+        lines.append(f'  "{key}": [')
+        lines += [
+            f"    {json.dumps(entry, separators=(', ', ': '))}{',' if index + 1 < len(entries) else ''}"
+            for index, entry in enumerate(entries)
+        ]
+        lines.append("  ],")
+    lines.append(f'  "whitespace": {json.dumps(probed["whitespace"])}')
+    lines += ["}", ""]
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+class NormalizerTables:
+    """Lookups over recorded normalizer tables."""
+
+    def __init__(self, data: dict):
+        self.decompositions = {key: value for key, value in data["decompositions"]}
+        self.classes = {key: value for key, value in data["classes"]}
+        self.compositions = {(first, second): result for first, second, result in data["compositions"]}
+        self.lowercase = {key: value for key, value in data["lowercase"]}
+        self.whitespace = set(data["whitespace"])
+
+    def decompose(self, code_point: int) -> list[int]:
+        if _is_hangul_syllable(code_point):
+            index = code_point - HANGUL_S_BASE
+            result = [
+                HANGUL_L_BASE + index // HANGUL_N_COUNT,
+                HANGUL_V_BASE + index % HANGUL_N_COUNT // HANGUL_T_COUNT,
+            ]
+            if index % HANGUL_T_COUNT:
+                result.append(HANGUL_T_BASE + index % HANGUL_T_COUNT)
+            return result
+        return self.decompositions.get(code_point, [code_point])
+
+    def compose(self, first: int, second: int) -> int | None:
+        if (
+            HANGUL_L_BASE <= first < HANGUL_L_BASE + HANGUL_L_COUNT
+            and HANGUL_V_BASE <= second < HANGUL_V_BASE + HANGUL_V_COUNT
+        ):
+            return HANGUL_S_BASE + (
+                (first - HANGUL_L_BASE) * HANGUL_V_COUNT + second - HANGUL_V_BASE
+            ) * HANGUL_T_COUNT
+        if (
+            _is_hangul_syllable(first)
+            and (first - HANGUL_S_BASE) % HANGUL_T_COUNT == 0
+            and HANGUL_T_BASE < second < HANGUL_T_BASE + HANGUL_T_COUNT
+        ):
+            return first + second - HANGUL_T_BASE
+        return self.compositions.get((first, second))
+
+
+def normalize_text(
+    tables: NormalizerTables,
+    text: str,
+    *,
+    nfc: bool,
+    whitespace: str | None,
+    lowercase: bool,
+) -> str:
+    """NFC, then each run of \\s replaced by `whitespace`, then Lowercase.
+
+    NFC is canonical decomposition, a stable sort of each run of non-starters
+    by combining class, and canonical composition, which joins a character to
+    the last starter unless a character of the same or a higher class, or a
+    starter, comes between them. This is the algorithm UdonTokenizers runs.
+    """
+
+    code_points = [ord(character) for character in text]
+    if nfc:
+        decomposed: list[int] = []
+        for code_point in code_points:
+            for item in tables.decompose(code_point):
+                value = tables.classes.get(item, 0)
+                position = len(decomposed)
+                if value:
+                    while position > 0 and tables.classes.get(decomposed[position - 1], 0) > value:
+                        position -= 1
+                decomposed.insert(position, item)
+        composed: list[int] = []
+        starter = -1
+        last = 256
+        for item in decomposed:
+            value = tables.classes.get(item, 0)
+            if starter >= 0 and (last == 0 or last < value):
+                result = tables.compose(composed[starter], item)
+                if result is not None:
+                    composed[starter] = result
+                    continue
+            if value == 0:
+                starter = len(composed)
+            last = value
+            composed.append(item)
+        code_points = composed
+    if whitespace is not None:
+        replaced: list[int] = []
+        running = False
+        for code_point in code_points:
+            if code_point in tables.whitespace:
+                if not running:
+                    replaced.extend(ord(character) for character in whitespace)
+                running = True
+            else:
+                running = False
+                replaced.append(code_point)
+        code_points = replaced
+    if lowercase:
+        code_points = [
+            item for code_point in code_points for item in tables.lowercase.get(code_point, [code_point])
+        ]
+    return "".join(chr(code_point) for code_point in code_points)
 
 
 def _digest(path: Path) -> str:
@@ -634,6 +910,9 @@ def _write_source(
     decoder: dict[str, object],
     chat: dict[str, object] | None,
     split: dict | None = None,
+    unicode_normalizer: dict | None = None,
+    end_of_word_ids: list[int] | None = None,
+    special_suffix_ids: list[int] | None = None,
 ) -> None:
     lines = [f'#include "{symbol}.h"', ""]
     if scalars:
@@ -655,6 +934,11 @@ def _write_source(
     for offset in range(0, 256, 8):
         lines.append("  " + ", ".join(str(value) for value in byte_ids[offset : offset + 8]) + ",")
     lines.extend(["};", ""])
+    if end_of_word_ids is not None:
+        _int_table(lines, "int32_t", f"{symbol}_end_of_word_byte_token_ids", end_of_word_ids, 8)
+    special_suffix_ids = list(special_suffix_ids or [])
+    if special_suffix_ids:
+        _int_table(lines, "int32_t", f"{symbol}_special_suffix_token_ids", special_suffix_ids)
     for suffix, value_index in (
         ("merge_left_token_ids", 0),
         ("merge_right_token_ids", 1),
@@ -712,6 +996,21 @@ def _write_source(
             (mask for _code_point, mask in split["folds"]),
         )
 
+    normalizer_lines = _normalizer_tables(lines, symbol, unicode_normalizer)
+    if any(token.get("normalized") for token in added):
+        _int_table(
+            lines,
+            "int32_t",
+            f"{symbol}_added_token_normalized",
+            (int(bool(token.get("normalized"))) for token in added),
+            16,
+        )
+        normalizer_lines.append(
+            f"  model->added_token_normalized = {symbol}_added_token_normalized;"
+        )
+    else:
+        normalizer_lines.append("  model->added_token_normalized = 0;")
+
     def scalar_or_none(value) -> int:
         return -1 if value is None else ord(str(value))
 
@@ -727,7 +1026,8 @@ def _write_source(
         ]
     else:
         pre_tokenizer_lines = [
-            "  model->pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT;",
+            "  model->pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_"
+            + ("WORDS;" if split.get("kind") == PRE_TOKENIZER_BYTE_LEVEL_WORDS else "SPLIT;"),
             f"  model->split_class_starts = {symbol}_split_class_starts;",
             f"  model->split_class_values = {symbol}_split_class_values;",
             f"  model->split_class_count = {len(split['ranges'])};",
@@ -748,6 +1048,13 @@ def _write_source(
             f"  model->merge_ranks = {symbol}_merge_ranks;",
             f"  model->merge_count = {len(merges)};",
             f"  model->byte_token_ids = {symbol}_byte_token_ids;",
+            f"  model->end_of_word_byte_token_ids = {symbol}_end_of_word_byte_token_ids;"
+            if end_of_word_ids is not None
+            else "  model->end_of_word_byte_token_ids = 0;",
+            f"  model->special_suffix_token_ids = {symbol}_special_suffix_token_ids;"
+            if special_suffix_ids
+            else "  model->special_suffix_token_ids = 0;",
+            f"  model->special_suffix_token_count = {len(special_suffix_ids)};",
             f"  model->normalizer_prepend_scalar = {scalar_or_none(normalizer['prepend'])};",
             "  model->normalizer_replace_from_scalar = "
             f"{scalar_or_none(normalizer['replace_from'])};",
@@ -771,6 +1078,7 @@ def _write_source(
             f"  model->merge_hash_mask = {hash_mask};",
             f"  model->merge_hash_multiplier = {hash_multiplier};",
             *pre_tokenizer_lines,
+            *normalizer_lines,
             "}",
             "",
         ]
@@ -812,6 +1120,167 @@ def _write_source(
     path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
+# UDONTOKENIZERS_NORMALIZER_* bits.
+NORMALIZER_NFC = 1
+NORMALIZER_WHITESPACE = 2
+NORMALIZER_LOWERCASE = 4
+_NORMALIZER_STEPS = ("NFC", "Replace", "Lowercase")
+
+
+def _normalizer_tables(lines: list[str], symbol: str, normalizer: dict | None) -> list[str]:
+    """Emits the tables of a Unicode normalizer; returns the model lines."""
+    flags = 0 if normalizer is None else normalizer["flags"]
+    result = [f"  model->normalizer_flags = {flags};"]
+    if flags & NORMALIZER_NFC:
+        tables = normalizer["tables"]
+        decompositions = tables["decompositions"]
+        offsets = [0]
+        for _code_point, values in decompositions:
+            offsets.append(offsets[-1] + len(values))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_decomposition_scalars",
+                   (code_point for code_point, _values in decompositions))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_decomposition_offsets", offsets)
+        _int_table(lines, "int32_t", f"{symbol}_nfc_decomposition_values",
+                   (value for _code_point, values in decompositions for value in values))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_class_scalars",
+                   (code_point for code_point, _value in tables["classes"]))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_class_values",
+                   (value for _code_point, value in tables["classes"]), 16)
+        for column, name in enumerate(("firsts", "seconds", "results")):
+            _int_table(lines, "int32_t", f"{symbol}_nfc_composition_{name}",
+                       (entry[column] for entry in tables["compositions"]))
+        result += [
+            f"  model->nfc_decomposition_scalars = {symbol}_nfc_decomposition_scalars;",
+            f"  model->nfc_decomposition_offsets = {symbol}_nfc_decomposition_offsets;",
+            f"  model->nfc_decomposition_values = {symbol}_nfc_decomposition_values;",
+            f"  model->nfc_decomposition_count = {len(decompositions)};",
+            f"  model->nfc_class_scalars = {symbol}_nfc_class_scalars;",
+            f"  model->nfc_class_values = {symbol}_nfc_class_values;",
+            f"  model->nfc_class_count = {len(tables['classes'])};",
+            f"  model->nfc_composition_firsts = {symbol}_nfc_composition_firsts;",
+            f"  model->nfc_composition_seconds = {symbol}_nfc_composition_seconds;",
+            f"  model->nfc_composition_results = {symbol}_nfc_composition_results;",
+            f"  model->nfc_composition_count = {len(tables['compositions'])};",
+        ]
+    else:
+        result += [
+            "  model->nfc_decomposition_scalars = 0;",
+            "  model->nfc_decomposition_offsets = 0;",
+            "  model->nfc_decomposition_values = 0;",
+            "  model->nfc_decomposition_count = 0;",
+            "  model->nfc_class_scalars = 0;",
+            "  model->nfc_class_values = 0;",
+            "  model->nfc_class_count = 0;",
+            "  model->nfc_composition_firsts = 0;",
+            "  model->nfc_composition_seconds = 0;",
+            "  model->nfc_composition_results = 0;",
+            "  model->nfc_composition_count = 0;",
+        ]
+    if flags & NORMALIZER_WHITESPACE:
+        units = _utf16(normalizer["whitespace"])
+        _int_table(lines, "uint16_t", f"{symbol}_normalizer_whitespace_code_units", units)
+        result += [
+            "  model->normalizer_whitespace_code_units = "
+            f"{symbol}_normalizer_whitespace_code_units;",
+            f"  model->normalizer_whitespace_length = {len(units)};",
+        ]
+    else:
+        result += [
+            "  model->normalizer_whitespace_code_units = 0;",
+            "  model->normalizer_whitespace_length = 0;",
+        ]
+    if flags & NORMALIZER_LOWERCASE:
+        mappings = normalizer["tables"]["lowercase"]
+        offsets = [0]
+        for _code_point, values in mappings:
+            offsets.append(offsets[-1] + len(values))
+        _int_table(lines, "int32_t", f"{symbol}_lowercase_scalars",
+                   (code_point for code_point, _values in mappings))
+        _int_table(lines, "int32_t", f"{symbol}_lowercase_offsets", offsets)
+        _int_table(lines, "int32_t", f"{symbol}_lowercase_values",
+                   (value for _code_point, values in mappings for value in values))
+        result += [
+            f"  model->lowercase_scalars = {symbol}_lowercase_scalars;",
+            f"  model->lowercase_offsets = {symbol}_lowercase_offsets;",
+            f"  model->lowercase_values = {symbol}_lowercase_values;",
+            f"  model->lowercase_count = {len(mappings)};",
+        ]
+    else:
+        result += [
+            "  model->lowercase_scalars = 0;",
+            "  model->lowercase_offsets = 0;",
+            "  model->lowercase_values = 0;",
+            "  model->lowercase_count = 0;",
+        ]
+    return result
+
+
+def _parse_unicode_normalizer(tokenizer: dict) -> dict | None:
+    """A normalizer of NFC, Replace(Regex("\\s+"), content) and Lowercase.
+
+    Each step is optional but they must come in this order, alone or in a
+    Sequence. Anything else is rejected rather than approximated.
+    """
+
+    normalizer = tokenizer.get("normalizer")
+    if normalizer is None:
+        return None
+    _require(isinstance(normalizer, dict), "unsupported tokenizer normalizer")
+    steps = normalizer.get("normalizers") if normalizer.get("type") == "Sequence" else [normalizer]
+    _require(
+        isinstance(steps, list) and all(isinstance(step, dict) for step in steps),
+        "unsupported tokenizer normalizer sequence",
+    )
+    types = [step.get("type") for step in steps]
+    _require(
+        all(kind in _NORMALIZER_STEPS for kind in types)
+        and types == sorted(types, key=_NORMALIZER_STEPS.index)
+        and len(set(types)) == len(types),
+        "unsupported tokenizer normalizer: only NFC, Replace(\\s+) and Lowercase, "
+        f"in this order, are supported, not {types}",
+    )
+    flags = 0
+    whitespace = None
+    for step in steps:
+        kind = step["type"]
+        _require(
+            set(step) == {"type"} or kind == "Replace",
+            f"unsupported tokenizer normalizer options in {kind}",
+        )
+        if kind == "NFC":
+            flags |= NORMALIZER_NFC
+        elif kind == "Lowercase":
+            flags |= NORMALIZER_LOWERCASE
+        else:
+            _require(
+                step.get("pattern") == {"Regex": "\\s+"}
+                and isinstance(step.get("content"), str)
+                and set(step) == {"type", "pattern", "content"},
+                "unsupported tokenizer Replace normalizer: only Regex \\s+ is supported",
+            )
+            flags |= NORMALIZER_WHITESPACE
+            whitespace = step["content"]
+    tables = load_normalizer_tables()
+    lookups = NormalizerTables(tables)
+    if whitespace is not None and flags & NORMALIZER_LOWERCASE:
+        # The replacement is lowercased with the rest of the text.
+        whitespace = normalize_text(lookups, whitespace, nfc=False, whitespace=None, lowercase=True)
+    return {"flags": flags, "whitespace": whitespace, "tables": tables, "lookups": lookups}
+
+
+def _apply_normalizer(normalizer: dict | None, text: str) -> str:
+    if normalizer is None:
+        return text
+    flags = normalizer["flags"]
+    return normalize_text(
+        normalizer["lookups"],
+        text,
+        nfc=bool(flags & NORMALIZER_NFC),
+        whitespace=normalizer["whitespace"] if flags & NORMALIZER_WHITESPACE else None,
+        lowercase=bool(flags & NORMALIZER_LOWERCASE),
+    )
+
+
 _BYTE_PIECE = re.compile(r"<0x([0-9A-F]{2})>")
 
 
@@ -829,7 +1298,8 @@ def _byte_level_alphabet() -> list[str]:
     return characters
 
 
-def _parse_byte_level_pre_tokenizer(tokenizer: dict) -> None:
+def _parse_byte_level_pre_tokenizer(tokenizer: dict) -> int:
+    """The UDONTOKENIZERS_PRE_TOKENIZER_* kind of Sequence[Split, ByteLevel]."""
     pre_tokenizer = tokenizer.get("pre_tokenizer")
     steps = pre_tokenizer.get("pretokenizers") if isinstance(pre_tokenizer, dict) else None
     _require(
@@ -846,22 +1316,34 @@ def _parse_byte_level_pre_tokenizer(tokenizer: dict) -> None:
     _require(
         isinstance(pattern, dict)
         and list(pattern) == ["Regex"]
-        and pattern["Regex"] == BYTE_LEVEL_SPLIT_PATTERN,
+        and pattern["Regex"] in (BYTE_LEVEL_SPLIT_PATTERN, BYTE_LEVEL_WORDS_PATTERN),
         "unsupported tokenizer Split regex: only "
-        f"{BYTE_LEVEL_SPLIT_PATTERN!r} is supported",
+        f"{BYTE_LEVEL_SPLIT_PATTERN!r} and {BYTE_LEVEL_WORDS_PATTERN!r} are supported",
     )
-    _require(
-        split.get("behavior") == "Isolated" and split.get("invert") is False,
-        "unsupported tokenizer Split: only Isolated behavior without invert is supported",
-    )
+    words = pattern["Regex"] == BYTE_LEVEL_WORDS_PATTERN
+    if words:
+        _require(
+            split.get("behavior") == "Removed" and split.get("invert") is True,
+            "unsupported tokenizer Split: the word pattern needs Removed behavior with invert",
+        )
+    else:
+        _require(
+            split.get("behavior") == "Isolated" and split.get("invert") is False,
+            "unsupported tokenizer Split: only Isolated behavior without invert is supported",
+        )
     # trim_offsets changes only offsets, which UdonTokenizers does not report.
+    # ByteLevel's regex keeps word pieces whole, so use_regex (default true)
+    # may be either there.
+    use_regex = byte_level.get("use_regex", True)
     _require(
         byte_level.get("add_prefix_space") is False
-        and byte_level.get("use_regex") is False
+        and isinstance(use_regex, bool)
+        and (words or use_regex is False)
         and isinstance(byte_level.get("trim_offsets"), bool),
-        "unsupported ByteLevel pre-tokenizer: add_prefix_space and use_regex "
-        "must be false",
+        "unsupported ByteLevel pre-tokenizer: add_prefix_space must be false, "
+        "and use_regex false after the GPT-4-style Split",
     )
+    return PRE_TOKENIZER_BYTE_LEVEL_WORDS if words else PRE_TOKENIZER_BYTE_LEVEL_SPLIT
 
 
 def _parse_byte_level_decoder(tokenizer: dict) -> None:
@@ -876,22 +1358,40 @@ def _parse_byte_level_decoder(tokenizer: dict) -> None:
     )
 
 
-def _parse_byte_level_model(model) -> None:
+def _parse_byte_level_model(model) -> str | None:
+    """The BPE model's end_of_word_suffix, or None.
+
+    A ByteLevel model has a token for every byte character (checked by the
+    caller), and with a suffix one for every byte character followed by it,
+    so an unk_token is never used. An empty continuing_subword_prefix equals
+    none: merging strips nothing from the right token.
+    """
     _require(isinstance(model, dict) and model.get("type") == "BPE", "unsupported tokenizer model")
+    suffix = model.get("end_of_word_suffix")
     _require(
-        model.get("byte_fallback") is False
+        model.get("byte_fallback", False) is False
         and not model.get("ignore_merges", False)
         and model.get("dropout") is None
-        and model.get("unk_token") is None
-        and not model.get("continuing_subword_prefix")
-        and not model.get("end_of_word_suffix"),
-        "unsupported ByteLevel BPE model: byte_fallback, ignore_merges, dropout, "
-        "unk_token, continuing_subword_prefix and end_of_word_suffix must be unset",
+        and model.get("continuing_subword_prefix") in (None, "")
+        and (suffix is None or isinstance(suffix, str)),
+        "unsupported ByteLevel BPE model: byte_fallback, ignore_merges, dropout "
+        "and continuing_subword_prefix must be unset",
     )
+    unk = model.get("unk_token")
+    _require(
+        unk is None or (isinstance(unk, str) and unk in (model.get("vocab") or {})),
+        "unsupported ByteLevel BPE model: unk_token is not in the vocabulary",
+    )
+    return suffix or None
 
 
-def _byte_level_post_processor_bos(tokenizer: dict, vocab: dict[str, int]) -> int:
-    """The BOS ID of a `[BOS] $A` template, optionally after a ByteLevel step."""
+def _byte_level_post_processor(tokenizer: dict, vocab: dict[str, int]) -> tuple[int, list[int]]:
+    """The BOS ID and the IDs after the text of a single-sequence post processor.
+
+    Accepted: TemplateProcessing `[BOS] $A` followed by any special tokens,
+    and RobertaProcessing (`<cls> $A <sep>`; its trim_offsets and
+    add_prefix_space change only offsets), optionally after a ByteLevel step.
+    """
     processor = tokenizer.get("post_processor")
     if isinstance(processor, dict) and processor.get("type") == "Sequence":
         steps = processor.get("processors")
@@ -904,28 +1404,52 @@ def _byte_level_post_processor_bos(tokenizer: dict, vocab: dict[str, int]) -> in
         )
         processor = steps[1]
     _require(
-        isinstance(processor, dict) and processor.get("type") == "TemplateProcessing",
+        isinstance(processor, dict)
+        and processor.get("type") in ("TemplateProcessing", "RobertaProcessing"),
         "unsupported tokenizer post processor",
     )
+    if processor["type"] == "RobertaProcessing":
+        ids = []
+        for field in ("cls", "sep"):
+            value = processor.get(field)
+            _require(
+                isinstance(value, list)
+                and len(value) == 2
+                and isinstance(value[0], str)
+                and vocab.get(value[0]) == value[1],
+                f"unsupported tokenizer post processor: {field} must be one vocabulary token",
+            )
+            ids.append(int(value[1]))
+        return ids[0], ids[1:]
     single = processor.get("single")
+    special_tokens = processor.get("special_tokens") or {}
+
+    def special_ids(item) -> list[int]:
+        name = item["SpecialToken"].get("id")
+        special = special_tokens.get(name)
+        _require(
+            isinstance(special, dict)
+            and isinstance(special.get("ids"), list)
+            and bool(special["ids"])
+            and isinstance(special.get("tokens"), list)
+            and len(special["tokens"]) == len(special["ids"])
+            and all(vocab.get(token) == token_id for token, token_id in zip(special["tokens"], special["ids"])),
+            f"unsupported tokenizer post processor: special token {name!r} is not in the vocabulary",
+        )
+        return [int(token_id) for token_id in special["ids"]]
+
     _require(
         isinstance(single, list)
-        and len(single) == 2
-        and isinstance(single[0], dict)
+        and len(single) >= 2
+        and all(isinstance(item, dict) for item in single)
         and isinstance(single[0].get("SpecialToken"), dict)
-        and single[1] == {"Sequence": {"id": "A", "type_id": 0}},
-        "unsupported tokenizer post processor: expected [BOS] $A",
+        and single[1] == {"Sequence": {"id": "A", "type_id": 0}}
+        and all(isinstance(item.get("SpecialToken"), dict) for item in single[2:]),
+        "unsupported tokenizer post processor: expected [BOS] $A and special tokens",
     )
-    name = single[0]["SpecialToken"].get("id")
-    special = (processor.get("special_tokens") or {}).get(name)
-    _require(
-        isinstance(special, dict)
-        and isinstance(special.get("ids"), list)
-        and len(special["ids"]) == 1
-        and vocab.get(name) == special["ids"][0],
-        "unsupported tokenizer post processor: BOS must be one vocabulary token",
-    )
-    return int(special["ids"][0])
+    bos = special_ids(single[0])
+    _require(len(bos) == 1, "unsupported tokenizer post processor: BOS must be one vocabulary token")
+    return bos[0], [token_id for item in single[2:] for token_id in special_ids(item)]
 
 
 def _overlap(left: str, right: str) -> bool:
@@ -992,18 +1516,15 @@ def _compile_byte_level(
     missing = [name for name in BYTE_LEVEL_REQUIRED_ASSETS if not (bundle / name).is_file()]
     _require(not missing, f"tokenizer bundle is missing: {', '.join(missing)}")
     config = _load_json(bundle / "tokenizer_config.json")
-    _parse_byte_level_pre_tokenizer(tokenizer)
-    _require(
-        tokenizer.get("normalizer") is None,
-        "unsupported tokenizer normalizer: ByteLevel BPE requires none",
-    )
+    pre_tokenizer_kind = _parse_byte_level_pre_tokenizer(tokenizer)
+    unicode_normalizer = _parse_unicode_normalizer(tokenizer)
     _require(
         tokenizer.get("truncation") is None and tokenizer.get("padding") is None,
         "unsupported tokenizer: truncation and padding must be disabled",
     )
     _parse_byte_level_decoder(tokenizer)
     model = tokenizer.get("model")
-    _parse_byte_level_model(model)
+    end_of_word_suffix = _parse_byte_level_model(model)
     vocab = model.get("vocab")
     merges_json = model.get("merges")
     _require(isinstance(vocab, dict), "tokenizer BPE vocabulary is missing")
@@ -1013,7 +1534,7 @@ def _compile_byte_level(
         sorted(vocab.values()) == list(range(len(vocab))),
         "tokenizer IDs must be dense from zero",
     )
-    bos_id = _byte_level_post_processor_bos(tokenizer, vocab)
+    bos_id, post_suffix_ids = _byte_level_post_processor(tokenizer, vocab)
     special_ids = {}
     for short, field in (("bos", "bos_token"), ("eos", "eos_token")):
         token = _token_content(config.get(field), field)
@@ -1028,6 +1549,14 @@ def _compile_byte_level(
         any(token["id"] == special_ids["eos"] and token["special"] for token in added),
         "eos_token must be a special added token",
     )
+    if unicode_normalizer is not None:
+        # Normalized tokens are matched in normalized text, so their content
+        # is normalized too, as Hugging Face does.
+        for token in added:
+            if token["normalized"]:
+                token["content"] = _apply_normalizer(unicode_normalizer, str(token["content"]))
+                _require(bool(token["content"]), "an added token normalizes to nothing")
+        added.sort(key=lambda item: (-len(_utf16(item["content"])), item["id"]))
     assets = list(BYTE_LEVEL_REQUIRED_ASSETS)
     template_source = None
     if (bundle / CHAT_TEMPLATE_ASSET).is_file():
@@ -1048,6 +1577,16 @@ def _compile_byte_level(
             character in vocab, f"byte-level token is missing for byte 0x{value:02X}"
         )
         byte_ids.append(int(vocab[character]))
+    end_of_word_ids = None
+    if end_of_word_suffix is not None:
+        # The last character of a word carries the suffix (Hugging Face BPE).
+        end_of_word_ids = []
+        for value, character in enumerate(alphabet):
+            _require(
+                character + end_of_word_suffix in vocab,
+                f"BPE end_of_word_suffix token is missing for byte 0x{value:02X}",
+            )
+            end_of_word_ids.append(int(vocab[character + end_of_word_suffix]))
     merges = sorted(
         (_parse_merge(value, rank, vocab) for rank, value in enumerate(merges_json)),
         key=lambda merge: (merge[0], merge[1]),
@@ -1056,7 +1595,7 @@ def _compile_byte_level(
         len({(left, right) for left, right, _result, _rank in merges}) == len(merges),
         "tokenizer BPE merges must be unique",
     )
-    split = load_split_classes()
+    split = dict(load_split_classes(), kind=pre_tokenizer_kind)
 
     # The ByteLevel decoder maps each character of a token to its byte, or
     # takes the token's UTF-8 when any character has no byte.
@@ -1102,15 +1641,28 @@ def _compile_byte_level(
         "vocab_count": len(vocab),
         "byte_token_count": len(byte_ids),
         "merge_count": len(merges),
+        "end_of_word_suffix": end_of_word_suffix,
         "max_encoder_symbols": max_encoder_symbols,
         "max_piece_code_units": max_piece_code_units,
         "pre_tokenizer": {
-            "pattern": BYTE_LEVEL_SPLIT_PATTERN,
+            "pattern": BYTE_LEVEL_WORDS_PATTERN
+            if pre_tokenizer_kind == PRE_TOKENIZER_BYTE_LEVEL_WORDS
+            else BYTE_LEVEL_SPLIT_PATTERN,
+            "removes_whitespace": pre_tokenizer_kind == PRE_TOKENIZER_BYTE_LEVEL_WORDS,
             "tokenizers": split["tokenizers"],
             "class_range_count": len(split["ranges"]),
             "fold_count": len(split["folds"]),
         },
+        "normalizer": None
+        if unicode_normalizer is None
+        else {
+            "nfc": bool(unicode_normalizer["flags"] & NORMALIZER_NFC),
+            "whitespace": unicode_normalizer["whitespace"],
+            "lowercase": bool(unicode_normalizer["flags"] & NORMALIZER_LOWERCASE),
+            "tokenizers": unicode_normalizer["tables"]["tokenizers"],
+        },
         "special_token_ids": special_ids,
+        "special_suffix_token_ids": post_suffix_ids,
         "added_tokens": [
             {
                 "id": token["id"],
@@ -1124,6 +1676,30 @@ def _compile_byte_level(
         "chat_template": chat_manifest,
     }
     upper = symbol.upper()
+    # The length and the pad token that callers pass to
+    # udontokenizersEncoderFinishPaddedRaw, as transformers takes them from
+    # tokenizer_config.json. Absent or unbounded values have no define.
+    model_max_length = config.get("model_max_length")
+    if not (isinstance(model_max_length, int) and 0 < model_max_length < 2**31):
+        model_max_length = None
+    pad_token_id = None
+    if config.get("pad_token") is not None:
+        pad_token = _token_content(config.get("pad_token"), "pad_token")
+        _require(pad_token in vocab, "pad_token is absent from tokenizer vocabulary")
+        pad_token_id = int(vocab[pad_token])
+    manifest["model_max_length"] = model_max_length
+    manifest["pad_token_id"] = pad_token_id
+    padding_definitions = ""
+    if model_max_length is not None:
+        padding_definitions += (
+            "/* tokenizer_config.json model_max_length. */\n"
+            f"#define {upper}_MODEL_MAX_LENGTH {model_max_length}\n"
+        )
+    if pad_token_id is not None:
+        padding_definitions += (
+            "/* The ID of tokenizer_config.json pad_token. */\n"
+            f"#define {upper}_PAD_TOKEN_ID {pad_token_id}\n"
+        )
     definitions = f"""
 /* Token IDs are below this count; model outputs past it are not tokens. */
 #define {upper}_VOCAB_COUNT {len(vocab)}
@@ -1134,7 +1710,7 @@ def _compile_byte_level(
 /* Workspace words for an encoder of the largest supported text. */
 #define {upper}_ENCODER_WORKSPACE_WORDS \\
   UDONTOKENIZERS_ENCODER_WORKSPACE_WORDS({upper}_MAX_ENCODER_SYMBOLS)
-"""
+{padding_definitions}"""
     output.mkdir(parents=True, exist_ok=True)
     _write_header(
         output / f"{symbol}.h",
@@ -1157,6 +1733,9 @@ def _compile_byte_level(
         {"strip": None, "strip_start": 0},
         chat,
         split,
+        unicode_normalizer,
+        end_of_word_ids,
+        post_suffix_ids,
     )
     manifest_path = output / "manifest.json"
     manifest_path.write_text(
@@ -1301,10 +1880,19 @@ def main() -> None:
         action="store_true",
         help="re-record tokenizer_split_classes.json from the installed tokenizers",
     )
+    parser.add_argument(
+        "--probe-normalizer-tables",
+        action="store_true",
+        help="re-record tokenizer_normalizer_tables.json from the installed tokenizers",
+    )
     args = parser.parse_args()
     if args.probe_split_classes:
         write_split_classes()
         print(SPLIT_CLASSES_PATH)
+        return
+    if args.probe_normalizer_tables:
+        write_normalizer_tables()
+        print(NORMALIZER_TABLES_PATH)
         return
     if args.bundle is None or args.output is None:
         parser.error("a tokenizer bundle and --output are required")

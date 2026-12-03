@@ -4,7 +4,8 @@
 The same workflow gates the real LFM2.5-1.2B-JP chat example
 (examples/lfm2-chat): its build target lfm2-chat and its gate lfm2chat; and
 the real Stable Diffusion 1.5 examples (examples/sd): the VAE decoder
-(build target sd-vae, gate sdvae) and the UNet step (sd-unet, sdunet).
+(build target sd-vae, gate sdvae), the UNet step (sd-unet, sdunet) and the
+text encoder with its CLIP tokenizer (sd-text-encoder, sdtext).
 
 Subcommands (every output lands below --out):
   build      export one exact commit, build the compiler/SDK and the requested
@@ -66,6 +67,7 @@ TARGETS = {
     "lfm2-chat": "lfm2-chat",
     "sd-vae": "sd-vae",
     "sd-unet": "sd-unet",
+    "sd-text-encoder": "sd-text-encoder",
 }
 # The default `build --targets`: every target at the build's --capacity.
 DEFAULT_TARGETS = ("conversation", "chat", "m1-step", "prefill")
@@ -86,7 +88,7 @@ LFM2_CAPACITY = 32768
 # in a fourth example tree, at its default latent of 64 x 64 (a 512 x 512
 # image); it has no context capacity. Its oracle decodes the graph and the
 # fixed latent that the configured tree generated.
-SD_TARGETS = ("sd-vae", "sd-unet")
+SD_TARGETS = ("sd-vae", "sd-unet", "sd-text-encoder")
 # The oracle every target is checked against: "real" and "chat" at the
 # build's capacity (the M=1 step sidecars of tests/boundary/
 # tinyllama_real_onnx.py exist for the example's default capacity only), and
@@ -103,6 +105,7 @@ TARGET_ORACLES = {
     "lfm2-chat": "lfm2-chat",
     "sd-vae": "sd-vae",
     "sd-unet": "sd-unet",
+    "sd-text-encoder": "sd-text-encoder",
 }
 ORACLE_CAPACITY = 512
 # The pinned two-turn chat oracle (TINYLLAMA_AOT_CONVERSATION_PLAN.md 6.11).
@@ -593,9 +596,12 @@ def sd_example_configure_command(
     make_program: str,
     weights: Path,
     unet_weights: Path | None = None,
+    text_encoder_weights: Path | None = None,
+    tokenizer: Path | None = None,
 ) -> list[str]:
     """Configures examples/sd at its default latent side, with the UNet step
-    when its weights are given."""
+    when its weights are given, and with the text encoder when its weights
+    and the CLIP tokenizer are."""
     suffix = ".exe" if os.name == "nt" else ""
     return [
         "cmake",
@@ -613,6 +619,14 @@ def sd_example_configure_command(
         f"-DUDONCL_ONNX_FRONTEND_EXECUTABLE={sdk / 'bin' / ('udoncl-onnx-frontend' + suffix)}",
         f"-DUDONCL_SD_VAE_WEIGHTS={weights}",
         *([f"-DUDONCL_SD_UNET_WEIGHTS={unet_weights}"] if unet_weights else []),
+        *(
+            [
+                f"-DUDONCL_SD_TEXT_ENCODER_WEIGHTS={text_encoder_weights}",
+                f"-DUDONCL_SD_TOKENIZER_DIRECTORY={tokenizer}",
+            ]
+            if text_encoder_weights
+            else []
+        ),
     ]
 
 
@@ -639,6 +653,26 @@ def sd_unet_oracle_command(source: Path, example: Path, output: Path) -> list:
     return [
         sys.executable, source / "tests/boundary/sd_unet_oracle.py",
         example / "sd_unet.onnx", str(example / "sd_unet_inputs"), output,
+    ]
+
+
+def example_has_text_encoder(example: Path) -> bool:
+    """Whether a configured examples/sd tree has the text encoder."""
+    try:
+        return bool(cmake_cache_value(example, "UDONCL_SD_TEXT_ENCODER_WEIGHTS"))
+    except (GateError, OSError):
+        return False
+
+
+def sd_text_encoder_oracle_command(
+    source: Path, example: Path, tokenizer: Path, output: Path
+) -> list:
+    """The ORT oracle of the sd-text-encoder target: the text encoder graph
+    and the prompts of the configured example tree, tokenized by Hugging
+    Face with the CLIP tokenizer the tree was configured with."""
+    return [
+        sys.executable, source / "tests/boundary/sd_text_encoder_oracle.py",
+        example / "sd_text_encoder.onnx", example / "sd_prompts.json", tokenizer, output,
     ]
 
 
@@ -829,8 +863,12 @@ def build_main(args) -> int:
             want_sd = any(name in SD_TARGETS for name in targets)
             want_unet = "sd-unet" in targets
             has_unet = example_has_unet(example_sd)
+            want_text = "sd-text-encoder" in targets
+            has_text = example_has_text_encoder(example_sd)
             if want_sd and (
-                not (example_sd / "CMakeCache.txt").is_file() or (want_unet and not has_unet)
+                not (example_sd / "CMakeCache.txt").is_file()
+                or (want_unet and not has_unet)
+                or (want_text and not has_text)
             ):
                 # The pinned weights from the cache only; the gate never
                 # downloads them.
@@ -844,11 +882,24 @@ def build_main(args) -> int:
                         [sys.executable, source / "scripts/fetch_sd15_weights.py", "unet", "--offline"],
                         cwd=source, env=environment,
                     )
+                text_weights = clip_tokenizer = None
+                if want_text or has_text:
+                    text_weights = last_line(
+                        [sys.executable, source / "scripts/fetch_sd15_weights.py",
+                         "text_encoder", "--offline"],
+                        cwd=source, env=environment,
+                    )
+                    clip_tokenizer = last_line(
+                        [sys.executable, source / "scripts/fetch_clip_tokenizer.py", "--offline"],
+                        cwd=source, env=environment,
+                    )
                 run_logged(
                     sd_example_configure_command(
                         source, example_sd, sdk, llvm,
                         cmake_cache_value(compiler, "CMAKE_MAKE_PROGRAM"),
                         Path(sd_weights), Path(unet_weights) if unet_weights else None,
+                        Path(text_weights) if text_weights else None,
+                        Path(clip_tokenizer) if clip_tokenizer else None,
                     ),
                     logs / "example-sd-configure.log", cwd=source, env=environment,
                     timeout=BUILD_STEP_TIMEOUT,
@@ -974,6 +1025,19 @@ def build_main(args) -> int:
                         timeout=ORACLE_TIMEOUT,
                     )
                 manifest["oracles"]["sd-unet"] = "oracle/sd-unet"
+            if want_text:
+                encoded = oracles / "sd-text-encoder"
+                if not (encoded / "oracle.json").is_file():
+                    run_logged(
+                        sd_text_encoder_oracle_command(
+                            source, example_sd,
+                            Path(cmake_cache_value(example_sd, "UDONCL_SD_TOKENIZER_DIRECTORY")),
+                            encoded,
+                        ),
+                        logs / "oracle-sd-text-encoder.log", cwd=source, env=environment,
+                        timeout=ORACLE_TIMEOUT,
+                    )
+                manifest["oracles"]["sd-text-encoder"] = "oracle/sd-text-encoder"
             if "sd-vae" in targets:
                 decoded = oracles / "sd-vae"
                 if not (decoded / "oracle.json").is_file():
@@ -1106,6 +1170,15 @@ GATES = {
         "sd_unet",
         "Udoncl.SdUnet.Focused.Tests",
         "PublicSdUnetLifecycleTests.GeneratedUSharpBindingPredictsTheFixedNoise",
+    ),
+    # The SD 1.5 text encoder: the token IDs of its fixed prompts from the
+    # Host's CLIP tokenizer against Hugging Face's, and the hidden states
+    # against the ORT oracle of the same graph on those IDs.
+    "sdtext": (
+        "sd-text-encoder",
+        "sd_text_encoder",
+        "Udoncl.SdTextEncoder.Focused.Tests",
+        "PublicSdTextEncoderLifecycleTests.GeneratedUSharpBindingEncodesTheFixedPrompt",
     ),
 }
 # The 4096-token artifacts expose the same U# binding, so their gates run the
@@ -1267,6 +1340,9 @@ def session_artifacts(build: Path, manifest: dict, gates: list[str]) -> dict[str
             raise GateError(f"{oracle} has no later turn for the lfm2chat gate")
     elif target == "sd-unet":
         result = {"sd_unet_artifact": artifact, "sd_unet_oracle": oracle}
+        required = oracle / "oracle.json"
+    elif target == "sd-text-encoder":
+        result = {"sd_text_encoder_artifact": artifact, "sd_text_encoder_oracle": oracle}
         required = oracle / "oracle.json"
     elif target in SD_TARGETS:
         result = {"sd_vae_artifact": artifact, "sd_vae_oracle": oracle}

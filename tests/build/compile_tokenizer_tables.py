@@ -567,8 +567,15 @@ class TokenizerTableCompilerTests(unittest.TestCase):
                 },
             )
 
-    def test_byte_level_rejects_a_normalizer(self):
-        self._assert_byte_level_rejected("normalizer", normalizer={"type": "NFC"})
+    def test_byte_level_rejects_unsupported_normalizers(self):
+        # NFC, Replace(\s+) and Lowercase in this order are supported
+        # (tests/boundary/udontokenizers_normalizer_oracle.py); others are not.
+        for normalizer in (
+            {"type": "NFKC"},
+            {"type": "Sequence", "normalizers": [{"type": "Lowercase"}, {"type": "NFC"}]},
+            {"type": "Replace", "pattern": {"String": " "}, "content": "_"},
+        ):
+            self._assert_byte_level_rejected("normalizer", normalizer=normalizer)
 
     def test_byte_level_rejects_other_decoders(self):
         self._assert_byte_level_rejected(
@@ -581,8 +588,9 @@ class TokenizerTableCompilerTests(unittest.TestCase):
             {"ignore_merges": True},
             {"dropout": 0.1},
             {"continuing_subword_prefix": "##"},
+            # No suffix token for any byte; an unk_token outside the vocabulary.
             {"end_of_word_suffix": "</w>"},
-            {"unk_token": "<|pad|>"},
+            {"unk_token": "<|absent|>"},
         ):
             self._assert_byte_level_rejected("BPE", model_overrides=overrides)
 

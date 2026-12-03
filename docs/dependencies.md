@@ -19,6 +19,15 @@
   revision), which grants commercial use only below a revenue threshold. Model
   files are not committed or redistributed by this repository; review that
   license before shipping weights in a build.
+- CLIP ViT-L/14 tokenizer fixture: `openai/clip-vit-large-patch14` at
+  revision `32bd64288804d66eefd0ccbe215aa642df71cc41` (its Hub metadata
+  declares no license) and the `tokenizer/` files of
+  `stable-diffusion-v1-5/stable-diffusion-v1-5` at revision
+  `451f4fe16113bff5a5d2269ed5ad43b0592e9a14` (CreativeML OpenRAIL-M).
+  `scripts/fetch_clip_tokenizer.py` downloads them, verifies the pinned sizes
+  and SHA-256 digests and caches them in the ignored `.deps/models`. They are
+  not committed; tokenizer tables generated from them in a build embed the
+  vocabulary and merges.
 - CMake, Ninja, Python and Git are build tools installed separately.
 - Picolibc: 1.8.12 (tag `1.8.12`, commit
   `2ae376c6cdf4fef90ca2388ecf7a07457fa63cff`), https://github.com/picolibc/picolibc,

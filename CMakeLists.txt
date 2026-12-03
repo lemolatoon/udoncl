@@ -154,6 +154,7 @@ install(FILES libraries/udontokenizers/src/udontokenizers.c
   COMPONENT UdonCLCompiler)
 install(FILES scripts/compile_tokenizer_tables.py
   scripts/tokenizer_split_classes.json
+  scripts/tokenizer_normalizer_tables.json
   DESTINATION "${CMAKE_INSTALL_DATADIR}/udontokenizers"
   COMPONENT UdonCLCompiler)
 install(FILES libraries/udondnn/src/udondnn.c

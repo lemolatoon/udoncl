@@ -854,6 +854,8 @@ def run_unity_mcp_gate(
     sd_vae_oracle=None,
     sd_unet_artifact=None,
     sd_unet_oracle=None,
+    sd_text_encoder_artifact=None,
+    sd_text_encoder_oracle=None,
     prepare_standard_fixtures=True,
 ):
     require_unity_mcp(project)
@@ -1016,6 +1018,11 @@ def run_unity_mcp_gate(
     if sd_unet_artifact is not None:
         environment["UDONCL_PUBLIC_SD_UNET_UNITY_BUNDLE"] = str(sd_unet_artifact)
         environment["UDONCL_PUBLIC_SD_UNET_ORACLE"] = str(sd_unet_oracle)
+    if sd_text_encoder_artifact is not None:
+        environment["UDONCL_PUBLIC_SD_TEXT_ENCODER_UNITY_BUNDLE"] = str(
+            sd_text_encoder_artifact
+        )
+        environment["UDONCL_PUBLIC_SD_TEXT_ENCODER_ORACLE"] = str(sd_text_encoder_oracle)
     if tinyllama_conversation_artifact is not None:
         environment["UDONCL_PUBLIC_TINYLLAMA_CONVERSATION_UNITY_BUNDLE"] = str(
             tinyllama_conversation_artifact
@@ -1302,6 +1309,30 @@ def run_unity_mcp_gate(
             if missing:
                 raise RuntimeError(
                     "SD UNet preparation did not complete: " + ", ".join(missing)
+                )
+        if sd_text_encoder_artifact is not None:
+            execute_menu_after_reload(
+                client,
+                "Tools/udoncl/Internal/Prepare Public SD Text Encoder Validation",
+                timeout=900,
+                reconnect_timeout=900,
+            )
+            focused_test = (
+                Path(project)
+                / "Assets/UdonclSampleValidation/Editor/PublicSdTextEncoderLifecycleTests.cs"
+            )
+            imported_program = (
+                Path(project)
+                / "Assets/udoncl-generated/sd_text_encoder/Programs/host_program.asset"
+            )
+            missing = [
+                str(path)
+                for path in (focused_test, imported_program)
+                if not path.is_file()
+            ]
+            if missing:
+                raise RuntimeError(
+                    "SD text encoder preparation did not complete: " + ", ".join(missing)
                 )
         for menu in final_preparation_menus(prepare_standard_fixtures):
             execute_menu_after_reload(client, menu)
@@ -1610,6 +1641,19 @@ def main():
         help="oracle directory written by tests/boundary/sd_unet_oracle.py",
     )
     parser.add_argument(
+        "--sd-text-encoder-artifact",
+        type=Path,
+        help=(
+            "focused diagnosis only: run the Unity test of the examples/sd "
+            "text encoder artifact"
+        ),
+    )
+    parser.add_argument(
+        "--sd-text-encoder-oracle",
+        type=Path,
+        help="oracle directory written by tests/boundary/sd_text_encoder_oracle.py",
+    )
+    parser.add_argument(
         "--tinyllama-m1-step-oracles",
         type=Path,
         help="directory containing the ORT step-* sidecars for --tinyllama-m1-step-artifact",
@@ -1641,6 +1685,7 @@ def main():
                 args.lfm2_chat_artifact,
                 args.sd_vae_artifact,
                 args.sd_unet_artifact,
+                args.sd_text_encoder_artifact,
             )
         )
         > 1
@@ -1661,6 +1706,10 @@ def main():
         parser.error("--sd-vae-artifact and --sd-vae-oracle go together")
     if bool(args.sd_unet_artifact) != bool(args.sd_unet_oracle):
         parser.error("--sd-unet-artifact and --sd-unet-oracle go together")
+    if bool(args.sd_text_encoder_artifact) != bool(args.sd_text_encoder_oracle):
+        parser.error(
+            "--sd-text-encoder-artifact and --sd-text-encoder-oracle go together"
+        )
     if bool(args.tinyllama_m1_step_artifact) != bool(args.tinyllama_m1_step_oracles):
         parser.error(
             "--tinyllama-m1-step-artifact and --tinyllama-m1-step-oracles go together"
@@ -1771,6 +1820,8 @@ def main():
     sd_vae_oracle = None
     sd_unet_artifact = None
     sd_unet_oracle = None
+    sd_text_encoder_artifact = None
+    sd_text_encoder_oracle = None
     unity_tests = list(args.unity_test)
     unity_test_assemblies = [TEST_ASSEMBLY]
     if args.tinyllama_prefill:
@@ -1945,6 +1996,22 @@ def main():
                 "GeneratedUSharpBindingPredictsTheFixedNoise"
             )
             unity_test_assemblies = ["Udoncl.SdUnet.Focused.Tests"]
+    if args.sd_text_encoder_artifact:
+        sd_text_encoder_artifact = args.sd_text_encoder_artifact.resolve()
+        sd_text_encoder_oracle = args.sd_text_encoder_oracle.resolve()
+        if not (sd_text_encoder_artifact / "manifest.json").is_file():
+            parser.error(
+                f"SD text encoder example artifact has no manifest: {sd_text_encoder_artifact}"
+            )
+        if not (sd_text_encoder_oracle / "oracle.json").is_file():
+            parser.error(f"SD text encoder oracle is missing: {sd_text_encoder_oracle}")
+        if not unity_tests:
+            unity_tests.append(
+                "Lemolatoon.Udoncl.Editor.Tests."
+                "PublicSdTextEncoderLifecycleTests."
+                "GeneratedUSharpBindingEncodesTheFixedPrompt"
+            )
+            unity_test_assemblies = ["Udoncl.SdTextEncoder.Focused.Tests"]
     run_unity_mcp_gate(
         root,
         unity,
@@ -1972,6 +2039,8 @@ def main():
         sd_vae_oracle=sd_vae_oracle,
         sd_unet_artifact=sd_unet_artifact,
         sd_unet_oracle=sd_unet_oracle,
+        sd_text_encoder_artifact=sd_text_encoder_artifact,
+        sd_text_encoder_oracle=sd_text_encoder_oracle,
         prepare_standard_fixtures=not args.minimal_unity_fixtures,
     )
     if args.unity_only:

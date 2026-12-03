@@ -1,0 +1,114 @@
+using UdonSharp;
+using UnityEngine;
+
+namespace Lemolatoon.Udoncl.Generated
+{
+    // Encodes the fixed prompts of the examples/sd text encoder artifact
+    // once and reads the token IDs and the hidden states: TryInitialize
+    // (synchronous), TryTokenize once per frame until the Host's tokenizer is done,
+    // StartRun, TryReadTokenIds, StartReadHiddenStates and TryDispose.
+    [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+    public sealed class UdonclSdTextEncoderTestController : UdonSharpBehaviour
+    {
+        public UdonclSdTextEncoderBinding binding;
+        public int[] tokenIds;
+        public float[] hiddenStates;
+        public int tokenCount;
+        public int tokenizeCalls;
+        public bool completed;
+        public int status;
+        public int libraryStatus;
+        public int phase;
+
+        public void Run()
+        {
+            completed = false;
+            status = UdonclSdTextEncoderBinding.StatusSuccess;
+            libraryStatus = 0;
+            tokenCount = 0;
+            tokenizeCalls = 0;
+            phase = 1;
+            if (
+                binding == null
+                || tokenIds == null
+                || hiddenStates == null
+                || hiddenStates.Length != UdonclSdTextEncoderBinding.HiddenStatesElementCount
+            )
+            {
+                status = UdonclSdTextEncoderBinding.StatusInvalidArgument;
+                completed = true;
+                return;
+            }
+            status = binding.TryInitialize(out libraryStatus);
+            phase = 2;
+            if (status != UdonclSdTextEncoderBinding.StatusSuccess || libraryStatus != 0)
+            {
+                completed = true;
+                return;
+            }
+            Tokenize();
+        }
+
+        // A bounded slice of tokenizer work per frame.
+        public void Tokenize()
+        {
+            if (completed || phase != 2)
+                return;
+            ++tokenizeCalls;
+            int pending;
+            status = binding.TryTokenize(out pending);
+            if (status != UdonclSdTextEncoderBinding.StatusSuccess)
+            {
+                completed = true;
+                return;
+            }
+            if (pending < 0)
+            {
+                libraryStatus = -pending;
+                completed = true;
+                return;
+            }
+            if (pending != 0)
+            {
+                SendCustomEventDelayedFrames(nameof(Tokenize), 1);
+                return;
+            }
+            phase = 3;
+            status = binding.StartRun(this, nameof(OnRunComplete));
+            if (status != UdonclSdTextEncoderBinding.StatusSuccess)
+                completed = true;
+        }
+
+        public void OnRunComplete()
+        {
+            phase = 4;
+            status = binding.GetRunStatus();
+            if (status == UdonclSdTextEncoderBinding.StatusSuccess)
+                status = binding.TryGetRunResult(out libraryStatus);
+            if (status == UdonclSdTextEncoderBinding.StatusSuccess && libraryStatus == 0)
+                status = binding.TryReadTokenIds(tokenIds, out tokenCount);
+            if (status == UdonclSdTextEncoderBinding.StatusSuccess && tokenCount < 0)
+                libraryStatus = -tokenCount;
+            if (status == UdonclSdTextEncoderBinding.StatusSuccess && libraryStatus == 0)
+                status = binding.StartReadHiddenStates(
+                    hiddenStates,
+                    this,
+                    nameof(OnHiddenStatesComplete)
+                );
+            if (status != UdonclSdTextEncoderBinding.StatusSuccess || libraryStatus != 0)
+                completed = true;
+        }
+
+        public void OnHiddenStatesComplete()
+        {
+            phase = 5;
+            status = binding.GetLastReadbackStatus();
+            if (status == UdonclSdTextEncoderBinding.StatusSuccess)
+            {
+                phase = 6;
+                status = binding.TryDispose(out libraryStatus);
+            }
+            completed = true;
+        }
+    }
+}

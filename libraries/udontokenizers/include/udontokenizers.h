@@ -34,9 +34,13 @@ typedef enum udontokenizersStatus {
  *   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|
  *    ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
  * matched by a code-point scanner over the split classes below; each match
- * is one BPE word of UTF-8 bytes. */
+ * is one BPE word of UTF-8 bytes. BYTE_LEVEL_WORDS is Sequence[Split(
+ *   's|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+,
+ * Removed, invert), ByteLevel(add_prefix_space=false)], the pre-tokenizer of
+ * CLIP: whitespace is dropped and each match is one BPE word. */
 #define UDONTOKENIZERS_PRE_TOKENIZER_NONE 0
 #define UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT 1
+#define UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS 2
 
 /* Split classes: OTHER is any code point outside the others, LETTER is
  * \p{L}, NUMBER is \p{N}, NEWLINE is CR or LF, SPACE is any other \s. */
@@ -45,6 +49,21 @@ typedef enum udontokenizersStatus {
 #define UDONTOKENIZERS_SPLIT_CLASS_NUMBER 2
 #define UDONTOKENIZERS_SPLIT_CLASS_SPACE 3
 #define UDONTOKENIZERS_SPLIT_CLASS_NEWLINE 4
+
+/* Normalizer steps (udontokenizers_model_t.normalizer_flags), applied in this
+ * order to the text between raw added tokens, as the Hugging Face normalizers
+ * NFC, Replace(Regex("\s+"), content) and Lowercase of tokenizers 0.22.1:
+ * - NFC: canonical decomposition (Hangul syllables algorithmically), a stable
+ *   sort of each run of non-starters by combining class, and canonical
+ *   composition with the last starter;
+ * - WHITESPACE: each maximal run of \s (the split classes SPACE and NEWLINE)
+ *   becomes normalizer_whitespace_code_units;
+ * - LOWERCASE: each character becomes its lowercase mapping, without
+ *   context (Rust char::to_lowercase).
+ * Zero flags leave the text as it is. */
+#define UDONTOKENIZERS_NORMALIZER_NFC 1
+#define UDONTOKENIZERS_NORMALIZER_WHITESPACE 2
+#define UDONTOKENIZERS_NORMALIZER_LOWERCASE 4
 
 /* Case-insensitive contraction letters after an apostrophe: COMPLETES ends
  * 's, 't, 'm and 'd; EXPECTS_E starts 're and 've; EXPECTS_L starts 'll; E
@@ -101,7 +120,7 @@ typedef struct udontokenizers_model {
   const int32_t *merge_hash_slots;
   int32_t merge_hash_mask;
   int32_t merge_hash_multiplier;
-  /* One of UDONTOKENIZERS_PRE_TOKENIZER_*. BYTE_LEVEL_SPLIT models have no
+  /* One of UDONTOKENIZERS_PRE_TOKENIZER_*. BYTE_LEVEL_* models have no
    * scalar entries and no normalizer: every character becomes the
    * byte_token_ids of its UTF-8 bytes, and token IDs are below 2^30. Their
    * split classes are ranges: code points from split_class_starts[i]
@@ -115,6 +134,45 @@ typedef struct udontokenizers_model {
   const int32_t *split_fold_scalars;
   const int32_t *split_fold_masks;
   int32_t split_fold_count;
+  /* UDONTOKENIZERS_NORMALIZER_* bits. They are exclusive with the Prepend
+   * and Replace scalars above. A WHITESPACE model has split classes. */
+  int32_t normalizer_flags;
+  /* NFC data, each table ascending by its first column. A code point with a
+   * canonical decomposition maps to the code points of its full
+   * decomposition; one without a class entry has class 0; a composition
+   * entry joins the pair (first, second) into result. */
+  const int32_t *nfc_decomposition_scalars;
+  const int32_t *nfc_decomposition_offsets; /* count + 1 entries */
+  const int32_t *nfc_decomposition_values;
+  int32_t nfc_decomposition_count;
+  const int32_t *nfc_class_scalars;
+  const int32_t *nfc_class_values;
+  int32_t nfc_class_count;
+  const int32_t *nfc_composition_firsts;
+  const int32_t *nfc_composition_seconds;
+  const int32_t *nfc_composition_results;
+  int32_t nfc_composition_count;
+  /* The text a run of \s becomes; it is already lowercase when LOWERCASE is
+   * set too. */
+  const uint16_t *normalizer_whitespace_code_units;
+  int32_t normalizer_whitespace_length;
+  /* Lowercase mappings of the code points that change, ascending. */
+  const int32_t *lowercase_scalars;
+  const int32_t *lowercase_offsets; /* count + 1 entries */
+  const int32_t *lowercase_values;
+  int32_t lowercase_count;
+  /* Per added token: nonzero when it is matched in normalized text, as a
+   * Hugging Face added token with `normalized: true`; its code units are
+   * then the normalized content. Null when every token is raw. */
+  const int32_t *added_token_normalized;
+  /* BPE end_of_word_suffix of a BYTE_LEVEL_* model: per byte, the token of
+   * its character followed by the suffix, which the last character of
+   * every pre-tokenizer piece becomes before merging. Null without one. */
+  const int32_t *end_of_word_byte_token_ids;
+  /* The special tokens the post processor adds after the text when an
+   * encoder is begun with special tokens (the EOS of `[BOS] $A [EOS]`). */
+  const int32_t *special_suffix_token_ids;
+  int32_t special_suffix_token_count;
 } udontokenizers_model_t;
 
 /* Encoder workspace: caller-owned int32 words used while one text is encoded.
@@ -179,6 +237,26 @@ typedef struct udontokenizers_encoder {
   int32_t split_run_start;
   int32_t split_last;
   int32_t split_last_is_space;
+  /* Normalizer, within the text between raw added tokens: composed code
+   * points, the index of the last starter among them (-1 before one), the
+   * class of the last composed code point (256 before a starter), the
+   * non-starters waiting for the next starter, and whether the last
+   * character was \s. */
+  int32_t nfc_count;
+  int32_t nfc_starter;
+  int32_t nfc_last_class;
+  int32_t nfc_pending;
+  int32_t normalized_space_run;
+  /* Models with a normalizer: the appended words in the workspace, and the
+   * progress of Step through them (stage, next appended word, position in
+   * the composed or normalized text, normalized code units). */
+  int32_t text_count;
+  int32_t normalize_stage;
+  int32_t normalize_cursor;
+  int32_t normalize_position;
+  int32_t normalize_units;
+  /* Whether the post processor's special tokens surround the text. */
+  int32_t add_special_tokens;
 } udontokenizers_encoder_t;
 
 udontokenizersStatus_t udontokenizersEncoderBeginRaw(
@@ -200,7 +278,10 @@ udontokenizersStatus_t udontokenizersEncoderAppendCodeUnitsRaw(
     const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
     const uint16_t *code_units, int32_t length, int32_t *workspace);
 /* Does at most `max_work` units of merge work. One unit links one symbol,
- * resolves one queued pair, or emits one token. */
+ * resolves one queued pair, or emits one token. With a model that has a
+ * normalizer, Append only records the text (at most 2 * capacity code
+ * points and raw added tokens) and Step first normalizes it, one unit per
+ * appended character, composed code point or normalized code unit. */
 udontokenizersStatus_t udontokenizersEncoderStepRaw(
     const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
     int32_t *workspace, int32_t max_work, int32_t *finished);
@@ -208,6 +289,28 @@ udontokenizersStatus_t
 udontokenizersEncoderFinishRaw(const udontokenizers_model_t *model,
                                udontokenizers_encoder_t *encoder,
                                int32_t *workspace, int32_t *output_count);
+/* Finish, then Hugging Face truncation and padding to a fixed length,
+ * `enable_truncation(max_length)` with `enable_padding(length=max_length,
+ * pad_id=pad_token_id)`: the text's tokens are cut on the right so that they
+ * and the special tokens the encoder added (the BOS and the post
+ * processor's trailing tokens) fill at most max_length, and pad_token_id
+ * fills the rest. *output_count is max_length. max_length must cover the
+ * special tokens and fit the encoder's capacity (OUTPUT_TOO_SMALL). */
+udontokenizersStatus_t udontokenizersEncoderFinishPaddedRaw(
+    const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
+    int32_t *workspace, int32_t max_length, int32_t pad_token_id,
+    int32_t *output_count);
+
+/* Hugging Face `normalizer.normalize_str(text)`: writes the UTF-16 code
+ * units of the normalized `input`, one per int32 element, and their number.
+ * Added tokens are not split out, as in Hugging Face. The workspace holds
+ * the decomposed text: one of `workspace_words` words normalizes a text of
+ * at most workspace_words / 2 code points after canonical decomposition. */
+udontokenizersStatus_t
+udontokenizersNormalizeRaw(const udontokenizers_model_t *model,
+                           udon_string_t input, int32_t *output,
+                           int32_t capacity, int32_t *output_count,
+                           int32_t *workspace, int32_t workspace_words);
 
 /* Hugging Face `pre_tokenizer.pre_tokenize_str(text)`: writes the UTF-16
  * offset of the first code unit of each piece of `input`, in order, and
@@ -217,6 +320,14 @@ udontokenizersStatus_t
 udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
                              udon_string_t input, int32_t *piece_offsets,
                              int32_t capacity, int32_t *piece_count);
+/* As udontokenizersPreTokenizeRaw, with the UTF-16 offset just past each
+ * piece in piece_ends: a pre-tokenizer that removes text (BYTE_LEVEL_WORDS)
+ * leaves gaps between pieces. */
+udontokenizersStatus_t
+udontokenizersPreTokenizeSpansRaw(const udontokenizers_model_t *model,
+                                  udon_string_t input, int32_t *piece_starts,
+                                  int32_t *piece_ends, int32_t capacity,
+                                  int32_t *piece_count);
 
 /* A chat template compiled at build time into per-role literal prefixes and
  * suffixes around the message content plus a generation prompt. Lengths of

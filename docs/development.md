@@ -75,9 +75,32 @@ per-code-point classes and contraction case folds recorded from the pinned
 `tokenizers` release. The `byte-level-split-classes` test probes the
 installed `tokenizers` again and fails if they differ; after a deliberate
 `tokenizers` upgrade, re-record them with
-`python scripts/compile_tokenizer_tables.py --probe-split-classes`. The
+`python scripts/compile_tokenizer_tables.py --probe-split-classes`.
+The same classes drive the word Split of CLIP-style tokenizers
+(`'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+`, Removed with
+invert); the `udontokenizers-words-oracle` test compares its pieces and
+token IDs with `tokenizers` on every code point.
+Likewise `scripts/tokenizer_normalizer_tables.json` records the Unicode data
+of the NFC, `Replace(\s+)` and Lowercase normalizers (canonical
+decompositions, combining classes, compositions, lowercase mappings and the
+`\s` code points) probed from the pinned `tokenizers`, whose normalization
+data is older than Python's `unicodedata`; the `tokenizer-normalizer-tables`
+test probes it again and checks the compiler's reference normalization on
+every code point, and `--probe-normalizer-tables` re-records it. The
 `lfm2-tokenizer-*` and `udontokenizers-cmake-byte-level` tests compare the
 generated tables with `tokenizers` and jinja2, like the TinyLlama ones.
+
+### CLIP ViT-L/14 tokenizer fixture
+
+`python scripts/fetch_clip_tokenizer.py` caches the pinned
+`openai/clip-vit-large-patch14` `tokenizer.json`, `tokenizer_config.json` and
+`special_tokens_map.json` (the tokenizer of the Stable Diffusion 1.5 text
+encoder) together with the `tokenizer/` files of
+`stable-diffusion-v1-5/stable-diffusion-v1-5` that the SD 1.5 pipeline loads,
+as `sd15_*`. It publishes the bundle only when the SD 1.5 vocabulary, merges,
+special tokens, padding token and `model_max_length` equal those of
+`tokenizer.json`. It accepts `--cache` and `--offline` and honors
+`UDONCL_MODEL_CACHE`.
 
 ## Dependency and build directory layout
 
