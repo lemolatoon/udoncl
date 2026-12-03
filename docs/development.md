@@ -79,6 +79,18 @@ installed `tokenizers` again and fails if they differ; after a deliberate
 `lfm2-tokenizer-*` and `udontokenizers-cmake-byte-level` tests compare the
 generated tables with `tokenizers` and jinja2, like the TinyLlama ones.
 
+### CLIP ViT-L/14 tokenizer fixture
+
+`python scripts/fetch_clip_tokenizer.py` caches the pinned
+`openai/clip-vit-large-patch14` `tokenizer.json`, `tokenizer_config.json` and
+`special_tokens_map.json` (the tokenizer of the Stable Diffusion 1.5 text
+encoder) together with the `tokenizer/` files of
+`stable-diffusion-v1-5/stable-diffusion-v1-5` that the SD 1.5 pipeline loads,
+as `sd15_*`. It publishes the bundle only when the SD 1.5 vocabulary, merges,
+special tokens, padding token and `model_max_length` equal those of
+`tokenizer.json`. It accepts `--cache` and `--offline` and honors
+`UDONCL_MODEL_CACHE`.
+
 ## Dependency and build directory layout
 
 The repository keeps installed dependencies separate from build products:

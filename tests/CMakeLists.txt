@@ -894,6 +894,10 @@ add_test(NAME lfm2-tokenizer-cache
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_lfm2_tokenizer.py"
 )
+add_test(NAME clip-tokenizer-cache
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_clip_tokenizer.py"
+)
 add_test(NAME tinyllama-prefill-artifact-validator
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_tinyllama_prefill_artifact.py"
