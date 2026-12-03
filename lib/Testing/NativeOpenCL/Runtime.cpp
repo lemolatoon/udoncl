@@ -34,7 +34,10 @@ bool Session::matchesKernel(const char *name) const {
 Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
                  const std::string &vertex, ResidentMemory *resident)
     : memory(resident), source(text), gatherBindings(std::move(kernels)) {
-  if (active || gatherBindings.empty())
+  // The OpenCL AOT runtime draws through the one active session; a session
+  // over resident memory is drawn by handle (drawResident) instead, so any
+  // number of them coexist.
+  if ((!memory && active) || gatherBindings.empty())
     throw std::runtime_error("native OpenCL session already active or empty");
   for (const auto &binding : gatherBindings) {
     uint32_t width = binding.width ? binding.width : binding.words;
@@ -66,7 +69,8 @@ Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
           binding.fragment, vertex, width, height, binding.inputCount,
           binding.texelWords, binding.inputHeight));
   }
-  active = this;
+  if (!memory)
+    active = this;
 }
 std::string Session::deviceName() const {
   return runtime                    ? runtime->deviceName()
@@ -165,6 +169,7 @@ ResidentMemory::Tracked &ResidentMemory::tracked(uint32_t handle) {
 }
 ResidentMemory::ResidentMemory() : device(createResidentDevice()) {}
 ResidentMemory::~ResidentMemory() = default;
+bool ResidentMemory::onHardware() const { return device && device->hardware(); }
 void ResidentMemory::track(uint32_t handle, uint32_t *words, size_t count,
                            uint32_t pad) {
   if (!words || !count)

@@ -32,6 +32,10 @@ int onnxNativeHostLoadModels(const char *const *paths, int count);
 /* The trace commands run so far (dispatches) and the draws among them. */
 unsigned onnxNativeHostDispatches(void);
 unsigned onnxNativeHostDraws(void);
+/* The draws of library kernels from their Unity HLSL among them (0 where
+ * their CPU builds run: on WARP unless UDONCL_NATIVE_LIBRARY_GPU=1, and
+ * with UDONCL_NATIVE_LIBRARY_GPU=0). */
+unsigned onnxNativeHostLibraryDraws(void);
 /* The whole buffers the resident Device memory uploaded to the GPU and read
  * back from it (onnx_trace_executor.h; both 0 with UDONCL_NATIVE_RESIDENT=0,
  * where every draw moves its inputs and output). */

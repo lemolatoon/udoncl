@@ -61,6 +61,8 @@ public:
   ResidentMemory(const ResidentMemory &) = delete;
   ResidentMemory &operator=(const ResidentMemory &) = delete;
   bool onDevice() const { return device != nullptr; }
+  // The device is a hardware adapter, not a software rasterizer (WARP).
+  bool onHardware() const;
   void track(uint32_t handle, uint32_t *words, size_t count, uint32_t pad = 0);
   void forget(uint32_t handle);
   bool tracks(uint32_t handle) const { return buffers.count(handle) != 0; }
@@ -110,7 +112,9 @@ public:
            unsigned char output[4]) noexcept;
 
   // With `memory`, the session draws the buffers it tracks by handle
-  // (drawResident; drawGather then fails) on its device.
+  // (drawResident; drawGather then fails) on its device, and it is not the
+  // active session of the udoncl_cl_* entry points: any number of such
+  // sessions may share the memory.
   void drawResident(uint32_t id, const uint32_t *inputs, size_t inputCount,
                     uint32_t output, const unsigned char *scalars,
                     size_t scalarBytes);

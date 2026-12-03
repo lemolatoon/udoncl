@@ -13,6 +13,7 @@ harness's runner and is not run.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,8 @@ from onnx_native_harness import ROOT, Harness  # noqa: E402
 from onnx_native_models import write_model  # noqa: E402
 
 harness = Harness(compiler, optimizer, frontend, runner, output)
+# The library kernels draw from their Unity HLSL on WARP too.
+harness.environment["UDONCL_NATIVE_LIBRARY_GPU"] = "1"
 TABLE = np.arange(15, dtype=np.float32).reshape(5, 3) * 0.5 - 2.0
 
 
@@ -98,6 +101,11 @@ for index, (name, model) in enumerate((("second", second), ("first", first))):
 
 result = harness.run([program, files[1], files[0], output / "outputs.bin"])
 print(result.stdout.strip())
+# The second model's library kernels (an activation and a gather) draw from
+# their Unity HLSL where the Device buffers are resident on the D3D11 device
+# (UDONCL_NATIVE_LIBRARY_GPU=1 above).
+if sys.platform == "win32":
+    assert re.search(r"library_draws=[1-9]", result.stdout), result.stdout
 got = np.fromfile(output / "outputs.bin", np.float32).reshape(2, 38)
 options = ort.SessionOptions()
 options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL

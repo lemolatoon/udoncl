@@ -4,8 +4,11 @@ A model goes through scripts/compile_onnx_mlir.py --lower-to-host. The
 generated Create, BindMemory and Run of the finalized module are interpreted
 (onnx_host_interpreter.py), which records the Device work of every run as a
 trace, and onnx-host-trace executes the trace: synthesized kernels on the
-native fragment renderer from the HLSL udonclc emits for them, library
-kernels as their CPU builds.
+native fragment renderer from the HLSL udonclc emits for them, and library
+kernels from the HLSL a Unity build of the Host gets for them
+(Harness.library_kernels) where the Device buffers stay on a hardware D3D11
+adapter (on WARP too with UDONCL_NATIVE_LIBRARY_GPU=1), or as their CPU
+builds (on WARP, elsewhere, and with UDONCL_NATIVE_LIBRARY_GPU=0).
 """
 
 from __future__ import annotations
@@ -54,6 +57,53 @@ def hardware_device(environment=None, platform=None):
     )
 
 
+ATTRIBUTE_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+ATTRIBUTE_KEY = re.compile(r'"(?:[^"\\]|\\.)*"|[\w.$-]+')
+ATTRIBUTE_SCALAR = re.compile(r"(true|false)|(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(\s*:\s*\w+)?")
+
+
+def parse_attribute(text, position):
+    """The MLIR attribute at `position` of `text` as a JSON value (arrays,
+    dictionaries, strings, booleans and numbers with an optional `: type`,
+    as udonclc converts vrc.unity_device_kernels), and where it ends."""
+
+    def skip(index):
+        while text[index].isspace():
+            index += 1
+        return index
+
+    index = skip(position)
+    if text[index] in "[{":
+        closing = "]" if text[index] == "[" else "}"
+        values = [] if closing == "]" else {}
+        index = skip(index + 1)
+        while text[index] != closing:
+            if closing == "}":
+                key = ATTRIBUTE_KEY.match(text, index)
+                index = skip(key.end())
+                assert text[index] == "=", text[index : index + 40]
+                value, index = parse_attribute(text, index + 1)
+                name = key.group(0)
+                values[json.loads(name) if name.startswith('"') else name] = value
+            else:
+                value, index = parse_attribute(text, index)
+                values.append(value)
+            index = skip(index)
+            if text[index] == ",":
+                index = skip(index + 1)
+        return values, index + 1
+    if text[index] == '"':
+        string = ATTRIBUTE_STRING.match(text, index)
+        return json.loads(string.group(0)), string.end()
+    token = ATTRIBUTE_SCALAR.match(text, index)
+    assert token, text[index : index + 40]
+    if token.group(1):
+        return token.group(1) == "true", token.end()
+    number = token.group(2)
+    value = float(number) if any(mark in number for mark in ".eE") else int(number)
+    return value, token.end()
+
+
 def float_words(values):
     return list(struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values)))
 
@@ -82,6 +132,11 @@ class Harness:
         self.environment = dict(os.environ)
         if device is not None:
             self.environment[DEVICE_VARIABLE] = device
+        # The runs of a build tree share their compiled shaders: an arena
+        # SGEMM takes the HLSL compiler about a minute.
+        self.environment.setdefault(
+            "UDONCL_NATIVE_SHADER_CACHE", str(Path(runner).resolve().parent / "onnx-host-trace-shaders")
+        )
         if sys.platform != "win32":
             icds = list(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
             assert icds, "install mesa-vulkan-drivers and libvulkan-dev"
@@ -210,7 +265,114 @@ class Harness:
                 kernels.append(
                     f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars} {longest}"
                 )
+        kernels += self.library_kernels(host, name, len(kernels), text)
         return Host(generic.read_text(encoding="utf-8"), Path(static_data).as_posix()), kernels, partial
+
+    def device_libraries(self):
+        """The linked Device libraries next to the runner (tests/CMakeLists.txt
+        builds them with it), or None where the runner draws no library
+        kernel."""
+        if sys.platform != "win32":
+            return None
+        runner = Path(self.runner).resolve()
+        for directory in (runner.parent, runner.parent.parent):
+            module = directory / "onnx-host-trace-device.bc"
+            if module.exists():
+                return module
+        raise AssertionError(f"no onnx-host-trace-device.bc next to {runner}")
+
+    def library_kernels(self, host, name, synthesized, text):
+        """The `library` trace lines of the library Device kernels the Host
+        module `host` (printed as `text`) dispatches: their HLSL is what a
+        Unity build of the Host gets. vrc-describe-unity-device-kernels
+        derives each kernel's Unity config from the Host's dispatch sites
+        (after the synthesized kernels, numbered from 4096 as udonclc
+        numbers them, are set apart) and udonclc imports the kernel from the
+        linked Device libraries for it (--emit-native-device-bundle). A line
+        names the dispatcher the trace names (`__vrc_opencl_dispatch_<name>`),
+        whose call vrc-lower-opencl-aot-intrinsics turns into a dispatch of
+        the kernel id in place. None without Device libraries
+        (device_libraries)."""
+        module = self.device_libraries()
+        if module is None:
+            return []
+        described = self.output / f"{name}.described.mlir"
+        options = "vrc-describe-unity-device-kernels"
+        if synthesized:
+            options += "=synthesized-kernel-ids=" + ",".join(str(4096 + index) for index in range(synthesized))
+        self.run(
+            [
+                self.optimizer,
+                host,
+                "--vrc-assign-synthesized-kernel-ids=first-id=4096",
+                "--vrc-lower-opencl-aot-intrinsics",
+                f"--{options}",
+                "-o",
+                described,
+            ]
+        )
+        described_text = described.read_text(encoding="utf-8")
+        marker = "vrc.unity_device_kernels = "
+        assert marker in described_text, f"{name}: no Unity Device kernels described"
+        configs, _ = parse_attribute(described_text, described_text.index(marker) + len(marker))
+        # The dispatcher of every kernel id: the n-th dispatcher call is the
+        # n-th dispatch.
+        calls = re.findall(r"\bcall @__vrc_opencl_dispatch_(\w+)\(", text)
+        dispatches = re.findall(r"\bvrc\.dispatch %[^{\n]*\{[^\n]*?\bkernel_id = (\d+) : i32", described_text)
+        assert len(calls) == len(dispatches), (name, len(calls), len(dispatches))
+        dispatchers = {}
+        for dispatcher, kernel_id in zip(calls, dispatches):
+            assert dispatchers.setdefault(dispatcher, int(kernel_id)) == int(kernel_id), (name, dispatcher)
+        lines = []
+        for config in configs:
+            kernel, kernel_id = config["kernel"], config["kernel_id"]
+            path = self.output / f"{name}-{kernel}.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            bundle = self.output / f"{name}-{kernel}-bundle"
+            self.run([self.compiler, "--emit-native-device-bundle", path, "--device-llvm", module, "-o", bundle])
+            manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+            (entry,) = manifest["device"]["kernels"]
+            (stage,) = entry["passes"]
+            inputs, scalars, output_ = {}, {}, stage["output_arg"]
+            for argument in entry["args"]:
+                binding = argument.get("binding", "")
+                if argument["kind"] == "buffer" and binding.startswith("_VRC_Input"):
+                    inputs[int(binding[len("_VRC_Input") :] or 0)] = argument["index"]
+                elif argument["kind"] != "buffer" and "scalar_payload_offset" in argument:
+                    assert argument["byte_size"] == 4, (kernel, argument)
+                    scalars[argument["scalar_payload_offset"] // 4] = argument["index"]
+            assert sorted(inputs) == list(range(len(inputs))), (kernel, inputs)
+            payload = entry["descriptor"]["scalar_payload_bytes"] // 4
+            assert all(word < payload for word in scalars), (kernel, scalars)
+            # The draw covers the target texture Unity draws (a launch of
+            # [16384, 1] draws two rows of 8192 words); `width` counts words.
+            texel_words = 4 if config.get("texel_format") == "rgba32_float" else 1
+            target = entry["target_texture"]
+            width, height = target["width"] * texel_words, target["height"]
+            assert config["global_size"][2] == 1 and width * height == config["words"], (kernel, config, target)
+            fragment = self.spirv(bundle / f"kernels/kernel_{kernel_id}.hlsl", "frag")
+            named = [dispatcher for dispatcher, value in dispatchers.items() if value == kernel_id]
+            assert named, (name, kernel)
+            lines += [
+                " ".join(
+                    str(value)
+                    for value in (
+                        "library",
+                        dispatcher,
+                        fragment,
+                        config["words"],
+                        width,
+                        height,
+                        texel_words,
+                        max(config.get("input_words", [0]) or [0]),
+                        output_,
+                        ",".join(str(inputs[slot]) for slot in range(len(inputs))) or "-",
+                        ",".join(str(scalars.get(word, "_")) for word in range(payload)) or "-",
+                    )
+                )
+                for dispatcher in named
+            ]
+        return lines
 
 
 class Session:

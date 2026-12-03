@@ -53,6 +53,8 @@ class ResidentDevice {
 public:
   virtual ~ResidentDevice() = default;
   virtual std::string deviceName() const = 0;
+  // A hardware adapter rather than a software rasterizer (WARP).
+  virtual bool hardware() const = 0;
   // Bytes of the resident textures; creating one past `budget()` throws.
   virtual uint64_t bytes() const = 0;
   virtual uint64_t budget() const = 0;

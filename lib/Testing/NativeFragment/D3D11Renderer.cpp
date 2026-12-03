@@ -474,6 +474,7 @@ class Resident final : public ResidentDevice {
   ComPtr<ID3D11RasterizerState> raster;
   std::string name;
   uint64_t limit = UINT64_MAX, used = 0;
+  bool onHardware = false;
   void verify(HRESULT result) const { check(result, device.Get()); }
   static Texture &cast(ResidentTexture &texture) {
     return static_cast<Texture &>(texture);
@@ -497,7 +498,8 @@ public:
     device = opened.device;
     context = opened.context;
     name = opened.name;
-    limit = residentBudget(device.Get(), opened.shared);
+    onHardware = opened.shared;
+    limit = residentBudget(device.Get(), onHardware);
     auto triangle = compile(
         "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id "
         "== 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }",
@@ -518,6 +520,7 @@ public:
   ~Resident() override { unbind(); }
   void released(uint64_t bytes) { used -= bytes; }
   std::string deviceName() const override { return name; }
+  bool hardware() const override { return onHardware; }
   uint64_t bytes() const override { return used; }
   uint64_t budget() const override { return limit; }
   std::unique_ptr<ResidentTexture> create(uint32_t width, uint32_t rows,

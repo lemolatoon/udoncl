@@ -176,6 +176,9 @@ extern "C" unsigned onnxNativeHostDispatches(void) {
   return state().executor.dispatches;
 }
 extern "C" unsigned onnxNativeHostDraws(void) { return state().executor.draws; }
+extern "C" unsigned onnxNativeHostLibraryDraws(void) {
+  return state().executor.libraryDraws;
+}
 extern "C" unsigned onnxNativeHostUploads(void) {
   auto &resident = state().executor.resident;
   return resident ? unsigned(resident->counters().uploads) : 0;

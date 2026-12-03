@@ -1825,7 +1825,51 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     target_compile_options(onnx-host-trace PRIVATE /fp:precise)
   endif()
   target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
+  # The Device libraries an ONNX Host dispatches, compiled and linked as
+  # udoncl_add_device_library does for a Unity artifact
+  # (_udoncl_compile_source_target in cmake/UdonCLConfig.cmake): one module
+  # in the runner's directory (or its parent, for a multi-config
+  # generator), from which onnx_native_harness.py imports the HLSL
+  # of every library kernel a Host dispatches, as udonclc does for Unity.
   if(WIN32)
+    file(GLOB onnx_trace_device_sources CONFIGURE_DEPENDS
+      "${PROJECT_SOURCE_DIR}/libraries/udonblas/device/*.cl"
+      "${PROJECT_SOURCE_DIR}/libraries/udondnn/device/*.cl"
+      "${PROJECT_SOURCE_DIR}/libraries/udonaten/device/*.cl"
+      "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/device/*.cl")
+    list(SORT onnx_trace_device_sources)
+    set(onnx_trace_device_objects)
+    set(onnx_trace_device_directory
+      "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device")
+    foreach(source IN LISTS onnx_trace_device_sources)
+      cmake_path(GET source PARENT_PATH library)
+      cmake_path(GET library PARENT_PATH library)
+      cmake_path(GET library FILENAME library)
+      cmake_path(GET source STEM stem)
+      set(object "${onnx_trace_device_directory}/${library}-${stem}.bc")
+      add_custom_command(
+        OUTPUT "${object}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory
+          "${onnx_trace_device_directory}"
+        COMMAND "${VRC_TEST_CLANG}" -target spir-unknown-unknown -x cl
+          -cl-std=CL1.2 -cl-kernel-arg-info -O0 -Xclang -disable-O0-optnone
+          -fomit-frame-pointer -ffp-contract=off -emit-llvm -c "${source}"
+          -o "${object}"
+        DEPENDS "${source}"
+        COMMENT "Compiling Device library source ${source}"
+        VERBATIM)
+      list(APPEND onnx_trace_device_objects "${object}")
+    endforeach()
+    add_custom_command(
+      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc"
+      COMMAND "${VRC_TEST_LLVM_LINK}" ${onnx_trace_device_objects}
+        -o "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc"
+      DEPENDS ${onnx_trace_device_objects}
+      COMMENT "Linking the Device libraries of onnx-host-trace"
+      VERBATIM)
+    add_custom_target(onnx-host-trace-device DEPENDS
+      "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc")
+    add_dependencies(onnx-host-trace onnx-host-trace-device)
     # Hand-written HLSL kernels: the D3D11 renderer compiles them directly.
     add_test(NAME onnx-trace-resident
       COMMAND Python3::Interpreter
@@ -1833,6 +1877,16 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         $<TARGET_FILE:onnx-host-trace>
         "${PROJECT_BINARY_DIR}/tests/onnx-trace-resident")
     set_tests_properties(onnx-trace-resident PROPERTIES TIMEOUT 600)
+    # Library kernels drawn from the HLSL Unity gets for them, against
+    # their CPU builds and ONNX Runtime.
+    add_test(NAME onnx-trace-library-kernels
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_trace_library_kernels.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+        $<TARGET_FILE:udoncl-onnx-frontend>
+        $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/onnx-trace-library-kernels")
+    set_tests_properties(onnx-trace-library-kernels PROPERTIES TIMEOUT 900)
   endif()
   # Natively compiled Host C programs with UdonONNX sessions
   # (boundary/onnx_native_host.h): the UdonONNX runtime, the OpenCL AOT

@@ -1,12 +1,18 @@
 // Executes the Device work an ONNX Host run records
 // (tests/boundary/onnx_host_interpreter.py): synthesized kernels draw on the
-// native fragment renderer from the HLSL udonclc emits for them, and library
-// kernels run their OpenCL C sources compiled for the CPU, one call per
-// output word, exactly as the Device kernels index their buffers. The trace
-// is a text file of one command per line:
+// native fragment renderer from the HLSL udonclc emits for them, and so do
+// the declared library kernels, from the HLSL a Unity build gets for them,
+// where the buffers stay resident on a hardware adapter (on any device with
+// UDONCL_NATIVE_LIBRARY_GPU=1). Other library kernels (all of them on WARP
+// or with UDONCL_NATIVE_LIBRARY_GPU=0) run their OpenCL C sources compiled
+// for the CPU, one call per output word, exactly as the Device kernels index
+// their buffers. The trace is a text file of one command per line:
 //
 //   fused <name> <hlsl> <words> <width> <height> <inputs> <scalars>
 //         [<input words>]                  (the longest input, default words)
+//   library <name> <hlsl> <words> <width> <height> <texel words>
+//         <longest input words> <output> <inputs> <payload>
+//                                          (onnx_trace_executor.h)
 //   vertex <hlsl>
 //   buffer <handle> <words>
 //   words <handle> <count> <word>...         (hexadecimal words)
@@ -56,6 +62,9 @@ int main(int argc, char **argv) {
                 << " relayouts=" << moved.relayouts
                 << " peak_resident_bytes=" << moved.peakResidentBytes;
     }
+    // Library dispatches drawn, and the time of the others' CPU builds.
+    std::cout << " library_draws=" << executor.libraryDraws
+              << " cpu_library_seconds=" << executor.cpuLibrarySeconds;
     std::cout << "\n";
     return 0;
   } catch (const std::exception &failure) {

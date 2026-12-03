@@ -118,9 +118,10 @@ int main(int argc, char **argv) {
   CHECK(clReleaseMemObject(x) == CL_SUCCESS);
   CHECK(clReleaseCommandQueue(queue) == CL_SUCCESS);
   CHECK(clReleaseContext(context) == CL_SUCCESS);
-  printf("ok dispatches=%u draws=%u device=\"%s\" uploads=%u readbacks=%u\n",
+  printf("ok dispatches=%u draws=%u device=\"%s\" uploads=%u readbacks=%u "
+         "library_draws=%u\n",
          onnxNativeHostDispatches(), onnxNativeHostDraws(),
          onnxNativeHostDeviceName(), onnxNativeHostUploads(),
-         onnxNativeHostReadbacks());
+         onnxNativeHostReadbacks(), onnxNativeHostLibraryDraws());
   return 0;
 }

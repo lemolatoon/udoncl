@@ -1,8 +1,12 @@
 // The Device work of an ONNX Host trace (onnx_host_interpreter.py): its
 // synthesized kernels draw on the native fragment renderer from the HLSL
-// udonclc emits for them, and library kernels run their OpenCL C sources
+// udonclc emits for them, and so do the library kernels the trace declares
+// (library lines: the HLSL a Unity build gets for them) where the buffers
+// are resident on a hardware adapter (on any device with
+// UDONCL_NATIVE_LIBRARY_GPU=1). Any other library kernel, and every one on
+// WARP or with UDONCL_NATIVE_LIBRARY_GPU=0, runs its OpenCL C source
 // compiled for the CPU, one call per output word, exactly as the Device
-// kernels index their buffers. onnx_host_trace.cpp documents the commands.
+// kernel indexes its buffers. onnx_host_trace.cpp documents the commands.
 //
 // The CPU builds of the library kernels are defined here: include this
 // header in one translation unit of a program.
@@ -10,6 +14,7 @@
 
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -70,6 +75,26 @@ struct Fused {
   uint32_t inputHeight = 0;
 };
 
+/// A library kernel drawn from the HLSL a Unity build gets for it: which
+/// dispatch arguments are its input textures (in texture slot order), its
+/// target and the words of its scalar payload (-1: a word no argument
+/// fills).
+struct Library {
+  std::string name, hlsl;
+  uint32_t id, words, width, height, texelWords, longest, output;
+  std::vector<uint32_t> inputs;
+  std::vector<int> payload;
+};
+
+/// Whether the library kernels draw on a resident device: by default only
+/// on a hardware adapter (`hardware`); on WARP their CPU builds are faster
+/// than their HLSL is to compile and rasterize in software.
+/// UDONCL_NATIVE_LIBRARY_GPU=1 draws them on any device, =0 on none.
+inline bool libraryOnGpu(bool hardware) {
+  const char *setting = std::getenv("UDONCL_NATIVE_LIBRARY_GPU");
+  return setting ? std::string(setting) != "0" : hardware;
+}
+
 using Words = std::vector<uint32_t>;
 
 inline float asFloat(uint32_t word) {
@@ -80,17 +105,24 @@ inline float asFloat(uint32_t word) {
 
 inline int32_t asInt(uint32_t word) { return static_cast<int32_t>(word); }
 
-/// The synthesized kernels of a trace (its fused and vertex lines) and the
-/// native renderer that draws them.
+/// The kernels a trace declares (its fused, library and vertex lines) and
+/// the native renderer that draws them.
 struct Kernels {
   std::map<std::string, Fused> fused;
+  std::map<std::string, Library> library;
   std::string vertex;
   std::optional<native_opencl::Session> session;
+  /// The declared library kernels draw (start).
+  bool librariesDrawn = false;
 
-  /// Takes a fused or vertex line; false for any other command.
+  /// Takes a fused, library or vertex line; false for any other command.
   bool declare(const std::vector<std::string> &words) {
     if (words[0] == "vertex") {
       vertex = words[1];
+      return true;
+    }
+    if (words[0] == "library") {
+      declareLibrary(words);
       return true;
     }
     if (words[0] != "fused")
@@ -113,10 +145,46 @@ struct Kernels {
     return true;
   }
 
+  /// library <name> <hlsl> <words> <width> <height> <texel words>
+  ///   <longest input words> <output> <inputs> <payload>
+  /// (comma-separated argument indices; `_` a payload word no argument
+  /// fills, `-` an empty list).
+  void declareLibrary(const std::vector<std::string> &words) {
+    if (words.size() != 11)
+      throw std::runtime_error("library line of " +
+                               std::to_string(words.size()) + " words");
+    auto number = [&](size_t index) {
+      return static_cast<uint32_t>(std::stoul(words[index]));
+    };
+    auto list = [&](size_t index) {
+      std::vector<int> values;
+      if (words[index] == "-")
+        return values;
+      std::istringstream stream(words[index]);
+      for (std::string item; std::getline(stream, item, ',');)
+        values.push_back(item == "_" ? -1 : std::stoi(item));
+      return values;
+    };
+    Library kernel{
+        words[1],  words[2],  static_cast<uint32_t>(100000 + library.size()),
+        number(3), number(4), number(5),
+        number(6), number(7), number(8)};
+    for (int input : list(9)) {
+      if (input < 0)
+        throw std::runtime_error(kernel.name + ": input without argument");
+      kernel.inputs.push_back(static_cast<uint32_t>(input));
+    }
+    kernel.payload = list(10);
+    library[kernel.name] = kernel;
+  }
+
   /// Compiles every declared fragment; a rejected shader throws with the
   /// compiler diagnostics. Without synthesized kernels no renderer is made.
   /// With `memory` (Executor::resident), the kernels draw its buffers by
   /// handle.
+  /// The library kernels draw where the buffers are resident on a device
+  /// (their inputs may be far longer than the surface they write, which
+  /// only a resident texture holds as it is) that libraryOnGpu takes.
   void start(native_opencl::ResidentMemory *memory = nullptr) {
     std::vector<native_opencl::GatherBinding> bindings;
     for (const auto &[name, kernel] : fused) {
@@ -124,6 +192,30 @@ struct Kernels {
           kernel.id,   kernel.words, kernel.scalars, name,
           kernel.hlsl, kernel.width, kernel.height,  kernel.inputs};
       binding.inputHeight = kernel.inputHeight;
+      bindings.push_back(binding);
+    }
+    librariesDrawn =
+        memory && memory->onDevice() && libraryOnGpu(memory->onHardware());
+    // A kernel without input textures has no gather binding: its CPU build
+    // runs.
+    std::erase_if(
+        library, [](const auto &entry) { return entry.second.inputs.empty(); });
+    for (const auto &[name, kernel] : library) {
+      if (!librariesDrawn)
+        break;
+      native_opencl::GatherBinding binding{
+          kernel.id,
+          kernel.words,
+          static_cast<uint32_t>(kernel.payload.size()),
+          name,
+          kernel.hlsl,
+          kernel.width,
+          kernel.height,
+          static_cast<uint32_t>(kernel.inputs.size())};
+      binding.texelWords = kernel.texelWords;
+      size_t rows = (size_t(kernel.longest) + kernel.width - 1) / kernel.width;
+      if (rows > kernel.height)
+        binding.inputHeight = static_cast<uint32_t>(rows);
       bindings.push_back(binding);
     }
     if (!bindings.empty())
@@ -422,7 +514,39 @@ public:
   /// surface of a synthesized kernel that reads it is padded with it for
   /// the draw, as if it had been allocated at that surface.
   std::map<uint32_t, uint32_t> fillWords;
-  unsigned dispatches = 0, draws = 0;
+  unsigned dispatches = 0, draws = 0, libraryDraws = 0;
+  /// Seconds the CPU builds of the library kernels took.
+  double cpuLibrarySeconds = 0;
+
+  /// Draws the declared library kernel `kernel` with the arguments of its
+  /// dispatch.
+  void drawLibrary(const Library &kernel,
+                   const std::vector<uint32_t> &arguments,
+                   native_opencl::Session &session) {
+    auto argument = [&](size_t index) {
+      if (index >= arguments.size())
+        throw std::runtime_error(kernel.name + ": " +
+                                 std::to_string(arguments.size()) +
+                                 " arguments");
+      return arguments[index];
+    };
+    std::vector<uint32_t> inputs;
+    for (uint32_t index : kernel.inputs)
+      inputs.push_back(argument(index));
+    uint32_t output = argument(kernel.output);
+    for (uint32_t handle : inputs)
+      buffer(handle);
+    buffer(output);
+    std::vector<uint32_t> payload;
+    for (int index : kernel.payload)
+      payload.push_back(index < 0 ? 0u : argument(size_t(index)));
+    session.drawResident(
+        kernel.id, inputs.data(), inputs.size(), output,
+        reinterpret_cast<const unsigned char *>(payload.data()),
+        payload.size() * 4);
+    ++draws;
+    ++libraryDraws;
+  }
 
   /// Runs one trace command other than fused and vertex.
   void execute(const std::vector<std::string> &command, Kernels &kernels) {
@@ -460,7 +584,16 @@ public:
       ++dispatches;
       auto found = kernels.fused.find(command[1]);
       if (found == kernels.fused.end()) {
+        auto declared = kernels.library.find(command[1]);
+        if (kernels.librariesDrawn && declared != kernels.library.end()) {
+          drawLibrary(declared->second, arguments, *kernels.session);
+          return;
+        }
+        auto started = std::chrono::steady_clock::now();
         library(command[1], arguments);
+        cpuLibrarySeconds += std::chrono::duration<double>(
+                                 std::chrono::steady_clock::now() - started)
+                                 .count();
         return;
       }
       const Fused &kernel = found->second;
