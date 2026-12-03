@@ -367,6 +367,22 @@ struct DeviceDequantize {
 llvm::FailureOr<DeviceDequantize>
 deviceDequantize(const GraphRecord &graph, const NodeRecord &node,
                  std::string *reason = nullptr);
+/// An ONNX ReduceMean the Device computes: the mean of the input elements
+/// at the reduced axes (`reduced`, one flag per input axis) of every output
+/// element, `count` of them.
+struct DeviceReduceMean {
+  llvm::SmallVector<bool> reduced;
+  int64_t count = 1;
+};
+/// The ReduceMean contract of the synthesized kernels (opset 13 with an
+/// axes attribute, which udoncl-fold-onnx-reduce-mean-axes makes of opset
+/// 18 with constant axes), or why `node` is outside it: f32 static shapes,
+/// distinct axes inside the input (none: every axis), the output shape
+/// keepdims gives, and at most deviceSynthesizedMaxReduction elements per
+/// output.
+llvm::FailureOr<DeviceReduceMean>
+deviceReduceMean(const GraphRecord &graph, const NodeRecord &node,
+                 std::string *reason = nullptr);
 /// Device words of the buffer of `tensorIndex`: elements, or bytes / 4
 /// rounded up for a byte tensor packed four to a word.
 int64_t deviceTensorWords(const GraphRecord &graph, unsigned tensorIndex);

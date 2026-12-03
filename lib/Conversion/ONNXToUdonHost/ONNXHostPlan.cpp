@@ -1572,6 +1572,67 @@ FailureOr<DeviceDequantize> deviceDequantize(const GraphRecord &graph,
   return result;
 }
 
+FailureOr<DeviceReduceMean> deviceReduceMean(const GraphRecord &graph,
+                                             const NodeRecord &node,
+                                             std::string *reason) {
+  auto reject = [&](const Twine &why) -> FailureOr<DeviceReduceMean> {
+    if (reason)
+      *reason = ("ONNX ReduceMean " + why).str();
+    return failure();
+  };
+  // An opset 18 ReduceMean left by udoncl-fold-onnx-reduce-mean-axes has
+  // axes computed at run time.
+  if (node.operation == "ReduceMean")
+    return reject("needs constant axes");
+  if (node.operation != "ReduceMeanV13" || node.inputs.empty() ||
+      node.inputs[0] < 0)
+    return reject("needs its input");
+  RankedTensorType input = graph.tensors[node.inputs[0]].type;
+  RankedTensorType output = graph.tensors[node.output].type;
+  if (!input.getElementType().isF32() || !output.getElementType().isF32() ||
+      !input.hasStaticShape() || !output.hasStaticShape() ||
+      input.getNumElements() < 1)
+    return reject("needs static f32 shapes");
+  int64_t rank = input.getRank();
+  DeviceReduceMean result;
+  result.reduced.assign(rank, false);
+  ArrayAttr axes =
+      node.attributes ? node.attributes.getAs<ArrayAttr>("axes") : ArrayAttr();
+  if (!axes || axes.empty()) {
+    result.reduced.assign(rank, true);
+  } else {
+    for (Attribute attribute : axes) {
+      auto integer = dyn_cast<IntegerAttr>(attribute);
+      int64_t axis = integer ? integer.getInt() : rank;
+      if (axis < -rank || axis >= rank)
+        return reject("axis " + Twine(axis) + " is outside its input");
+      if (axis < 0)
+        axis += rank;
+      if (result.reduced[axis])
+        return reject("repeats axis " + Twine(axis));
+      result.reduced[axis] = true;
+    }
+  }
+  bool keep = integerAttribute(node, "keepdims", 1) != 0;
+  SmallVector<int64_t> shape;
+  for (int64_t axis = 0; axis < rank; ++axis) {
+    if (result.reduced[axis])
+      result.count *= input.getDimSize(axis);
+    if (!result.reduced[axis])
+      shape.push_back(input.getDimSize(axis));
+    else if (keep)
+      shape.push_back(1);
+  }
+  if (output.getShape() != ArrayRef<int64_t>(shape))
+    return reject("result shape does not match its axes and keepdims");
+  if (result.count > deviceSynthesizedMaxReduction)
+    return reject("of " + Twine(result.count) +
+                  " elements per output is beyond the Device reduction loop");
+  if (input.getNumElements() > deviceSynthesizedSurfaceWords)
+    return reject("input is beyond the Device surface");
+  return result;
+}
+
 int64_t deviceTensorWords(const GraphRecord &graph, unsigned tensorIndex) {
   RankedTensorType type = graph.tensors[tensorIndex].type;
   if (type.getElementType().isInteger(8))
@@ -1697,6 +1758,11 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   // ATen dequantize of a per-tensor or per-channel affine quantized tensor
   // has no library Device kernel; it is a per-element node of the
   // synthesized kernels that reads the packed bytes of its constant.
+  // ATen mean.dim has no library Device kernel; it is a row-reduction root
+  // of the synthesized kernels.
+  if (node.operation == "ReduceMeanV13" || node.operation == "ReduceMean")
+    return synthesized && node.provider == "udonatenMean" &&
+           succeeded(deviceReduceMean(graph, node));
   if (node.operation == "DequantizeLinear")
     return synthesized && node.provider == "udonatenDequantize" &&
            succeeded(deviceDequantize(graph, node)) &&

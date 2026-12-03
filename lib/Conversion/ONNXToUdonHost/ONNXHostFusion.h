@@ -64,13 +64,17 @@ enum class DeviceFusionKind {
   /// A matrix product: the sum over K of operand 0 times operand 1, with
   /// broadcast batch axes. Only a group root.
   MatMul,
+  /// The mean of operand 0 over the reduced axes of each output element.
+  /// Only a group root.
+  ReduceMean,
 };
 
 /// True for kinds that only a group root may have.
 inline bool isDeviceFusionReduction(DeviceFusionKind kind) {
   return kind == DeviceFusionKind::Softmax || kind == DeviceFusionKind::Conv ||
          kind == DeviceFusionKind::LayerNorm ||
-         kind == DeviceFusionKind::MatMul;
+         kind == DeviceFusionKind::MatMul ||
+         kind == DeviceFusionKind::ReduceMean;
 }
 
 /// How a fused kernel can evaluate `node`, or nothing when it cannot: the

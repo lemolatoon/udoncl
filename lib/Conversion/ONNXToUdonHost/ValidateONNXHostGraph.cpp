@@ -59,6 +59,12 @@ std::optional<std::string> unsupportedOperatorContract(const GraphRecord &graph,
       return reason;
     return std::nullopt;
   }
+  if (node.operation == "ReduceMeanV13" || node.operation == "ReduceMean") {
+    std::string reason;
+    if (failed(deviceReduceMean(graph, node, &reason)))
+      return reason;
+    return std::nullopt;
+  }
   if (node.operation == "DequantizeLinear") {
     std::string reason;
     if (failed(deviceDequantize(graph, node, &reason)))

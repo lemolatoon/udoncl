@@ -32,7 +32,8 @@ StringRef providerFor(StringRef operation, StringRef domain,
   if (operation == "Add" || operation == "Mul" || operation == "Sub" ||
       operation == "Relu" || operation == "Sigmoid" || operation == "Tanh" ||
       operation == "LayerNormalization" || operation == "Resize" ||
-      operation == "DequantizeLinear" || operation == "Erf")
+      operation == "DequantizeLinear" || operation == "Erf" ||
+      operation == "ReduceMeanV13" || operation == "ReduceMean")
     return "udonaten";
   if (operation == "Conv" || operation == "AveragePool" ||
       operation == "Softmax")
@@ -42,7 +43,7 @@ StringRef providerFor(StringRef operation, StringRef domain,
   if (llvm::StringSwitch<bool>(operation)
           .Cases({"Cast", "Concat", "Cos", "Div"}, true)
           .Cases({"Equal", "Expand", "Flatten", "Gather"}, true)
-          .Cases({"Identity", "Neg", "ReduceMeanV13", "Reshape"}, true)
+          .Cases({"Identity", "Neg", "Reshape"}, true)
           .Cases({"ScatterND", "Shape", "Sin", "Slice"}, true)
           .Cases({"Sqrt", "Squeeze", "Transpose", "Trilu"}, true)
           .Cases({"Unsqueeze", "Where"}, true)
@@ -64,6 +65,8 @@ std::string concreteProvider(StringRef family, StringRef operation) {
         .Case("Resize", "udonatenUpsampleNearest")
         .Case("DequantizeLinear", "udonatenDequantize")
         .Case("Erf", "udonatenErf")
+        .Case("ReduceMeanV13", "udonatenMean")
+        .Case("ReduceMean", "udonatenMean")
         .Default({})
         .str();
   if (family == "udondnn")

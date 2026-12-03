@@ -112,6 +112,11 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
   } else if (kind == DeviceFusionKind::LayerNorm) {
     os << '{' << integerAttribute(node, "axis", -1) << ';'
        << llvm::bit_cast<uint32_t>(layerNormEpsilon(node)) << '}';
+  } else if (kind == DeviceFusionKind::ReduceMean) {
+    os << '{';
+    for (bool reduced : deviceReduceMean(graph, node)->reduced)
+      os << (reduced ? 'r' : 'k');
+    os << '}';
   } else if (kind == DeviceFusionKind::Dequantize) {
     // The element type of the values is not in the leaf shapes below.
     DeviceDequantize dequantize = *deviceDequantize(graph, node);
@@ -295,6 +300,8 @@ public:
       return emitConvolution(rootNode, map);
     if (kind == DeviceFusionKind::MatMul)
       return emitMatMul(rootNode, map);
+    if (kind == DeviceFusionKind::ReduceMean)
+      return emitReduceMean(rootNode, map);
     if (kind == DeviceFusionKind::LayerNorm)
       return statistics
                  ? emitLayerNormFromStatistics(rootNode, map, *statistics)
@@ -623,6 +630,54 @@ private:
               arith::AddFOp::create(builder, location, total, product));
         });
     return {sum, static_cast<unsigned>(k * loads)};
+  }
+
+  /// Output element `map` of the ReduceMean root `rootNode`: the sum of its
+  /// input elements over the reduced axes, in ascending row-major order of
+  /// their coordinates, times 1 / count (the factor of ATen's mean).
+  Emitted emitReduceMean(unsigned rootNode, IndexMap &map) {
+    const NodeRecord &node = graph.nodes[rootNode];
+    DeviceReduceMean reduction = *deviceReduceMean(graph, node);
+    ArrayRef<int64_t> input = shapeOf(graph, node.inputs[0]);
+    bool keep = integerAttribute(node, "keepdims", 1) != 0;
+    // The output coordinate of every kept input axis, before the loop.
+    ArrayRef<Bounded> output = coordinatesOf(map);
+    SmallVector<std::optional<Bounded>> kept(input.size());
+    for (size_t axis = 0, next = 0; axis < input.size(); ++axis) {
+      if (!reduction.reduced[axis])
+        kept[axis] = output[next];
+      if (!reduction.reduced[axis] || keep)
+        ++next;
+    }
+    unsigned loads = 0;
+    Value sum = countedLoop(
+        i32Constant(0), i32Constant(reduction.count), f32Constant(0.0f),
+        [&](Value counter, Value total) {
+          Bounded term{counter, reduction.count - 1, std::nullopt};
+          // The reduced coordinates of `term`, the last reduced axis fastest.
+          SmallVector<Bounded> coordinates(input.size(), constant(0));
+          int64_t stride = 1;
+          for (size_t axis = input.size(); axis-- > 0;) {
+            if (!reduction.reduced[axis]) {
+              coordinates[axis] = *kept[axis];
+              continue;
+            }
+            coordinates[axis] =
+                input[axis] == 1 ? constant(0)
+                                 : remainder(divide(term, stride), input[axis]);
+            stride *= input[axis];
+          }
+          IndexMap &element = newMap(input);
+          element.coordinates = std::move(coordinates);
+          Emitted sample = emitOperand(rootNode, 0, element);
+          loads = sample.loads;
+          return Value(
+              arith::AddFOp::create(builder, location, total, sample.value));
+        });
+    Value mean = arith::MulFOp::create(
+        builder, location, sum,
+        f32Constant(1.0f / static_cast<float>(reduction.count)));
+    return {mean, static_cast<unsigned>(reduction.count * loads)};
   }
 
   /// Output element `map` of the Conv root `rootNode` (no bias, group 1):

@@ -1835,6 +1835,16 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-gemm")
   set_tests_properties(onnx-gemm-execution PROPERTIES TIMEOUT 600)
+  # ReduceMean (opsets 13 and 18) as a synthesized row reduction against
+  # ONNX Runtime; the unsupported variants are rejected.
+  add_test(NAME onnx-reduce-mean-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_reduce_mean.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-reduce-mean")
+  set_tests_properties(onnx-reduce-mean-execution PROPERTIES TIMEOUT 600)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

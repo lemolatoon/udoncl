@@ -82,6 +82,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
       {"Conv", DeviceFusionKind::Conv},
       {"LayerNormalization", DeviceFusionKind::LayerNorm},
       {"MatMul", DeviceFusionKind::MatMul},
+      {"ReduceMeanV13", DeviceFusionKind::ReduceMean},
   };
   std::optional<DeviceFusionKind> kind;
   if (isMetadataOnlyAlias(node))
@@ -127,6 +128,7 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     case DeviceFusionKind::LayerNorm:
     case DeviceFusionKind::Resize:
     case DeviceFusionKind::MatMul:
+    case DeviceFusionKind::ReduceMean:
       // Their Device shape helpers have checked the shapes.
       break;
     default:

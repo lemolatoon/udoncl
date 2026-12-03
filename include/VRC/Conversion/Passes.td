@@ -283,6 +283,16 @@ def DecomposeONNXConvBiasPass : Pass<"udoncl-decompose-onnx-conv-bias", "mlir::M
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def FoldONNXReduceMeanAxesPass : Pass<"udoncl-fold-onnx-reduce-mean-axes", "mlir::ModuleOp"> {
+  let summary = "Write an opset 18 ReduceMean with constant axes as ReduceMeanV13";
+  let description = [{
+    Opset 18 ReduceMean takes its axes as an input. With constant or absent
+    axes it is the identity (empty axes with noop_with_empty_axes = 1) or
+    the opset 13 ReduceMean with the axes as its attribute (absent or empty
+    axes: every axis), which the Host graph lowers. Axes computed at run
+    time stay an input, and graph validation rejects them.
+  }];
+}
 def DecomposeONNXGemmPass : Pass<"udoncl-decompose-onnx-gemm", "mlir::ModuleOp"> {
   let summary = "Write an ONNX Gemm as MatMul, Mul and Add";
   let description = [{
