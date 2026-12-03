@@ -932,6 +932,11 @@ add_test(NAME byte-level-split-classes
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/byte_level_split_classes.py"
     "${PROJECT_SOURCE_DIR}"
 )
+add_test(NAME tokenizer-normalizer-tables
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tokenizer_normalizer_tables.py"
+    "${PROJECT_SOURCE_DIR}"
+)
 add_test(NAME tinyllama-tokenizer-tables
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_tokenizer_tables.py"

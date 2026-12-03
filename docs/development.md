@@ -75,7 +75,14 @@ per-code-point classes and contraction case folds recorded from the pinned
 `tokenizers` release. The `byte-level-split-classes` test probes the
 installed `tokenizers` again and fails if they differ; after a deliberate
 `tokenizers` upgrade, re-record them with
-`python scripts/compile_tokenizer_tables.py --probe-split-classes`. The
+`python scripts/compile_tokenizer_tables.py --probe-split-classes`.
+Likewise `scripts/tokenizer_normalizer_tables.json` records the Unicode data
+of the NFC, `Replace(\s+)` and Lowercase normalizers (canonical
+decompositions, combining classes, compositions, lowercase mappings and the
+`\s` code points) probed from the pinned `tokenizers`, whose normalization
+data is older than Python's `unicodedata`; the `tokenizer-normalizer-tables`
+test probes it again and checks the compiler's reference normalization on
+every code point, and `--probe-normalizer-tables` re-records it. The
 `lfm2-tokenizer-*` and `udontokenizers-cmake-byte-level` tests compare the
 generated tables with `tokenizers` and jinja2, like the TinyLlama ones.
 

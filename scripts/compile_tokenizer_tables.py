@@ -176,6 +176,272 @@ def write_split_classes(path: Path = SPLIT_CLASSES_PATH) -> None:
     path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
+NORMALIZER_TABLES_PATH = Path(__file__).resolve().with_name(
+    "tokenizer_normalizer_tables.json"
+)
+# Hangul syllables decompose and compose algorithmically (Unicode 3.12), so
+# the tables leave them out.
+HANGUL_S_BASE, HANGUL_L_BASE, HANGUL_V_BASE, HANGUL_T_BASE = 0xAC00, 0x1100, 0x1161, 0x11A7
+HANGUL_L_COUNT, HANGUL_V_COUNT, HANGUL_T_COUNT = 19, 21, 28
+HANGUL_N_COUNT = HANGUL_V_COUNT * HANGUL_T_COUNT
+HANGUL_S_COUNT = HANGUL_L_COUNT * HANGUL_N_COUNT
+
+
+def _is_hangul_syllable(code_point: int) -> bool:
+    return HANGUL_S_BASE <= code_point < HANGUL_S_BASE + HANGUL_S_COUNT
+
+
+def load_normalizer_tables(path: Path = NORMALIZER_TABLES_PATH) -> dict:
+    """The recorded Unicode data of the NFC, whitespace and Lowercase steps."""
+    data = _load_json(path)
+    _require(
+        isinstance(data, dict)
+        and all(
+            isinstance(data.get(key), list)
+            for key in ("decompositions", "classes", "compositions", "lowercase", "whitespace")
+        ),
+        f"malformed normalizer table {path}",
+    )
+    for key in ("decompositions", "classes", "lowercase"):
+        keys = [entry[0] for entry in data[key]]
+        _require(keys == sorted(set(keys)), f"unsorted {key} in {path}")
+    pairs = [(first, second) for first, second, _result in data["compositions"]]
+    _require(pairs == sorted(set(pairs)), f"unsorted compositions in {path}")
+    _require(
+        data["whitespace"] == sorted(set(data["whitespace"])), f"unsorted whitespace in {path}"
+    )
+    return data
+
+
+def probe_normalizer_tables() -> dict[str, object]:
+    """Record the normalizers' Unicode data by probing the installed `tokenizers`.
+
+    Decompositions, lowercase mappings and \\s come from normalizing each code
+    point alone. A combining class is taken from `unicodedata` only where
+    canonical reordering against marks of every class agrees with it; code
+    points that `tokenizers` treats as starters get none. A composition is
+    the canonical pair of a code point that `tokenizers` both decomposes and
+    composes back from that pair.
+    """
+
+    import unicodedata
+
+    from tokenizers import Regex, normalizers
+
+    nfd = normalizers.NFD().normalize_str
+    nfc = normalizers.NFC().normalize_str
+    lowercase = normalizers.Lowercase().normalize_str
+    whitespace = normalizers.Replace(Regex(r"\s+"), " ").normalize_str
+
+    def scalars():
+        for code_point in range(0x110000):
+            if not 0xD800 <= code_point <= 0xDFFF:
+                yield code_point
+
+    def reordered(first: int, second: int) -> bool:
+        """Whether NFD moves `second` before `first` after a starter."""
+        return first != second and nfd("a" + chr(first) + chr(second)) == "a" + chr(second) + chr(first)
+
+    decompositions = {}
+    lowercased = []
+    spaces = []
+    for code_point in scalars():
+        character = chr(code_point)
+        if not _is_hangul_syllable(code_point):
+            decomposed = nfd(character)
+            if decomposed != character:
+                decompositions[code_point] = [ord(item) for item in decomposed]
+        lowered = lowercase(character)
+        if lowered != character:
+            lowercased.append([code_point, [ord(item) for item in lowered]])
+        if whitespace("a" + character + "b") == "a b":
+            spaces.append(code_point)
+
+    def nonstarter(code_point: int) -> bool:
+        # A class below 240 reorders after U+0345 (240); any class above 1
+        # reorders before U+0334 (1).
+        return reordered(0x345, code_point) or reordered(code_point, 0x334)
+
+    references = {}
+    for code_point in scalars():
+        value = unicodedata.combining(chr(code_point))
+        if value and value not in references and code_point not in decompositions and nonstarter(code_point):
+            references[value] = code_point
+    classes = []
+    for code_point in scalars():
+        if code_point in decompositions or _is_hangul_syllable(code_point):
+            continue
+        value = unicodedata.combining(chr(code_point))
+        if not value:
+            _require(
+                not nonstarter(code_point),
+                f"tokenizers reorders U+{code_point:04X}, a starter in unicodedata",
+            )
+            continue
+        relations = [
+            (reordered(reference, code_point), reordered(code_point, reference))
+            for _class, reference in sorted(references.items())
+        ]
+        if relations == [(other > value, value > other) for other in sorted(references)]:
+            classes.append([code_point, value])
+        else:
+            _require(
+                not any(left or right for left, right in relations) and not nonstarter(code_point),
+                f"cannot determine the combining class of U+{code_point:04X}",
+            )
+
+    compositions = []
+    for code_point, decomposed in decompositions.items():
+        if nfc(chr(code_point)) != chr(code_point):
+            continue
+        mapping = unicodedata.decomposition(chr(code_point)).split()
+        _require(
+            bool(mapping) and not mapping[0].startswith("<"),
+            f"no canonical decomposition of U+{code_point:04X} in unicodedata",
+        )
+        if len(mapping) != 2:
+            continue
+        first, second = (int(item, 16) for item in mapping)
+        _require(
+            nfc(chr(first) + chr(second)) == chr(code_point),
+            f"tokenizers does not compose U+{code_point:04X} from its pair",
+        )
+        compositions.append([first, second, code_point])
+    return {
+        "decompositions": [[key, value] for key, value in sorted(decompositions.items())],
+        "classes": classes,
+        "compositions": sorted(compositions),
+        "lowercase": lowercased,
+        "whitespace": spaces,
+    }
+
+
+def write_normalizer_tables(path: Path = NORMALIZER_TABLES_PATH) -> None:
+    """Record a fresh probe; run with the pinned `tokenizers` release."""
+
+    import tokenizers
+
+    probed = probe_normalizer_tables()
+    lines = [
+        "{",
+        '  "description": "Unicode data of the NFC, Replace(\\\\s+) and Lowercase '
+        f"normalizers, probed from tokenizers {tokenizers.__version__} by "
+        'compile_tokenizer_tables.py --probe-normalizer-tables",',
+        f'  "tokenizers": {json.dumps(tokenizers.__version__)},',
+    ]
+    for key in ("decompositions", "classes", "compositions", "lowercase"):
+        entries = probed[key]
+        lines.append(f'  "{key}": [')
+        lines += [
+            f"    {json.dumps(entry, separators=(', ', ': '))}{',' if index + 1 < len(entries) else ''}"
+            for index, entry in enumerate(entries)
+        ]
+        lines.append("  ],")
+    lines.append(f'  "whitespace": {json.dumps(probed["whitespace"])}')
+    lines += ["}", ""]
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+class NormalizerTables:
+    """Lookups over recorded normalizer tables."""
+
+    def __init__(self, data: dict):
+        self.decompositions = {key: value for key, value in data["decompositions"]}
+        self.classes = {key: value for key, value in data["classes"]}
+        self.compositions = {(first, second): result for first, second, result in data["compositions"]}
+        self.lowercase = {key: value for key, value in data["lowercase"]}
+        self.whitespace = set(data["whitespace"])
+
+    def decompose(self, code_point: int) -> list[int]:
+        if _is_hangul_syllable(code_point):
+            index = code_point - HANGUL_S_BASE
+            result = [
+                HANGUL_L_BASE + index // HANGUL_N_COUNT,
+                HANGUL_V_BASE + index % HANGUL_N_COUNT // HANGUL_T_COUNT,
+            ]
+            if index % HANGUL_T_COUNT:
+                result.append(HANGUL_T_BASE + index % HANGUL_T_COUNT)
+            return result
+        return self.decompositions.get(code_point, [code_point])
+
+    def compose(self, first: int, second: int) -> int | None:
+        if (
+            HANGUL_L_BASE <= first < HANGUL_L_BASE + HANGUL_L_COUNT
+            and HANGUL_V_BASE <= second < HANGUL_V_BASE + HANGUL_V_COUNT
+        ):
+            return HANGUL_S_BASE + (
+                (first - HANGUL_L_BASE) * HANGUL_V_COUNT + second - HANGUL_V_BASE
+            ) * HANGUL_T_COUNT
+        if (
+            _is_hangul_syllable(first)
+            and (first - HANGUL_S_BASE) % HANGUL_T_COUNT == 0
+            and HANGUL_T_BASE < second < HANGUL_T_BASE + HANGUL_T_COUNT
+        ):
+            return first + second - HANGUL_T_BASE
+        return self.compositions.get((first, second))
+
+
+def normalize_text(
+    tables: NormalizerTables,
+    text: str,
+    *,
+    nfc: bool,
+    whitespace: str | None,
+    lowercase: bool,
+) -> str:
+    """NFC, then each run of \\s replaced by `whitespace`, then Lowercase.
+
+    NFC is canonical decomposition, a stable sort of each run of non-starters
+    by combining class, and canonical composition, which joins a character to
+    the last starter unless a character of the same or a higher class, or a
+    starter, comes between them. This is the algorithm UdonTokenizers runs.
+    """
+
+    code_points = [ord(character) for character in text]
+    if nfc:
+        decomposed: list[int] = []
+        for code_point in code_points:
+            for item in tables.decompose(code_point):
+                value = tables.classes.get(item, 0)
+                position = len(decomposed)
+                if value:
+                    while position > 0 and tables.classes.get(decomposed[position - 1], 0) > value:
+                        position -= 1
+                decomposed.insert(position, item)
+        composed: list[int] = []
+        starter = -1
+        last = 256
+        for item in decomposed:
+            value = tables.classes.get(item, 0)
+            if starter >= 0 and (last == 0 or last < value):
+                result = tables.compose(composed[starter], item)
+                if result is not None:
+                    composed[starter] = result
+                    continue
+            if value == 0:
+                starter = len(composed)
+            last = value
+            composed.append(item)
+        code_points = composed
+    if whitespace is not None:
+        replaced: list[int] = []
+        running = False
+        for code_point in code_points:
+            if code_point in tables.whitespace:
+                if not running:
+                    replaced.extend(ord(character) for character in whitespace)
+                running = True
+            else:
+                running = False
+                replaced.append(code_point)
+        code_points = replaced
+    if lowercase:
+        code_points = [
+            item for code_point in code_points for item in tables.lowercase.get(code_point, [code_point])
+        ]
+    return "".join(chr(code_point) for code_point in code_points)
+
+
 def _digest(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -1301,10 +1567,19 @@ def main() -> None:
         action="store_true",
         help="re-record tokenizer_split_classes.json from the installed tokenizers",
     )
+    parser.add_argument(
+        "--probe-normalizer-tables",
+        action="store_true",
+        help="re-record tokenizer_normalizer_tables.json from the installed tokenizers",
+    )
     args = parser.parse_args()
     if args.probe_split_classes:
         write_split_classes()
         print(SPLIT_CLASSES_PATH)
+        return
+    if args.probe_normalizer_tables:
+        write_normalizer_tables()
+        print(NORMALIZER_TABLES_PATH)
         return
     if args.bundle is None or args.output is None:
         parser.error("a tokenizer bundle and --output are required")
