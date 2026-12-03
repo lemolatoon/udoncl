@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 
-COMPILER_ABI = 8
+COMPILER_ABI = 9
 # Odd multiplier of the merge index hash; halved for very large token IDs.
 MERGE_HASH_MULTIPLIER = 40503
 REQUIRED_ASSETS = (
@@ -900,6 +900,7 @@ def _write_source(
     decoder: dict[str, object],
     chat: dict[str, object] | None,
     split: dict | None = None,
+    unicode_normalizer: dict | None = None,
 ) -> None:
     lines = [f'#include "{symbol}.h"', ""]
     if scalars:
@@ -978,6 +979,21 @@ def _write_source(
             (mask for _code_point, mask in split["folds"]),
         )
 
+    normalizer_lines = _normalizer_tables(lines, symbol, unicode_normalizer)
+    if any(token.get("normalized") for token in added):
+        _int_table(
+            lines,
+            "int32_t",
+            f"{symbol}_added_token_normalized",
+            (int(bool(token.get("normalized"))) for token in added),
+            16,
+        )
+        normalizer_lines.append(
+            f"  model->added_token_normalized = {symbol}_added_token_normalized;"
+        )
+    else:
+        normalizer_lines.append("  model->added_token_normalized = 0;")
+
     def scalar_or_none(value) -> int:
         return -1 if value is None else ord(str(value))
 
@@ -1037,6 +1053,7 @@ def _write_source(
             f"  model->merge_hash_mask = {hash_mask};",
             f"  model->merge_hash_multiplier = {hash_multiplier};",
             *pre_tokenizer_lines,
+            *normalizer_lines,
             "}",
             "",
         ]
@@ -1076,6 +1093,167 @@ def _write_source(
             ]
         )
     path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+# UDONTOKENIZERS_NORMALIZER_* bits.
+NORMALIZER_NFC = 1
+NORMALIZER_WHITESPACE = 2
+NORMALIZER_LOWERCASE = 4
+_NORMALIZER_STEPS = ("NFC", "Replace", "Lowercase")
+
+
+def _normalizer_tables(lines: list[str], symbol: str, normalizer: dict | None) -> list[str]:
+    """Emits the tables of a Unicode normalizer; returns the model lines."""
+    flags = 0 if normalizer is None else normalizer["flags"]
+    result = [f"  model->normalizer_flags = {flags};"]
+    if flags & NORMALIZER_NFC:
+        tables = normalizer["tables"]
+        decompositions = tables["decompositions"]
+        offsets = [0]
+        for _code_point, values in decompositions:
+            offsets.append(offsets[-1] + len(values))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_decomposition_scalars",
+                   (code_point for code_point, _values in decompositions))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_decomposition_offsets", offsets)
+        _int_table(lines, "int32_t", f"{symbol}_nfc_decomposition_values",
+                   (value for _code_point, values in decompositions for value in values))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_class_scalars",
+                   (code_point for code_point, _value in tables["classes"]))
+        _int_table(lines, "int32_t", f"{symbol}_nfc_class_values",
+                   (value for _code_point, value in tables["classes"]), 16)
+        for column, name in enumerate(("firsts", "seconds", "results")):
+            _int_table(lines, "int32_t", f"{symbol}_nfc_composition_{name}",
+                       (entry[column] for entry in tables["compositions"]))
+        result += [
+            f"  model->nfc_decomposition_scalars = {symbol}_nfc_decomposition_scalars;",
+            f"  model->nfc_decomposition_offsets = {symbol}_nfc_decomposition_offsets;",
+            f"  model->nfc_decomposition_values = {symbol}_nfc_decomposition_values;",
+            f"  model->nfc_decomposition_count = {len(decompositions)};",
+            f"  model->nfc_class_scalars = {symbol}_nfc_class_scalars;",
+            f"  model->nfc_class_values = {symbol}_nfc_class_values;",
+            f"  model->nfc_class_count = {len(tables['classes'])};",
+            f"  model->nfc_composition_firsts = {symbol}_nfc_composition_firsts;",
+            f"  model->nfc_composition_seconds = {symbol}_nfc_composition_seconds;",
+            f"  model->nfc_composition_results = {symbol}_nfc_composition_results;",
+            f"  model->nfc_composition_count = {len(tables['compositions'])};",
+        ]
+    else:
+        result += [
+            "  model->nfc_decomposition_scalars = 0;",
+            "  model->nfc_decomposition_offsets = 0;",
+            "  model->nfc_decomposition_values = 0;",
+            "  model->nfc_decomposition_count = 0;",
+            "  model->nfc_class_scalars = 0;",
+            "  model->nfc_class_values = 0;",
+            "  model->nfc_class_count = 0;",
+            "  model->nfc_composition_firsts = 0;",
+            "  model->nfc_composition_seconds = 0;",
+            "  model->nfc_composition_results = 0;",
+            "  model->nfc_composition_count = 0;",
+        ]
+    if flags & NORMALIZER_WHITESPACE:
+        units = _utf16(normalizer["whitespace"])
+        _int_table(lines, "uint16_t", f"{symbol}_normalizer_whitespace_code_units", units)
+        result += [
+            "  model->normalizer_whitespace_code_units = "
+            f"{symbol}_normalizer_whitespace_code_units;",
+            f"  model->normalizer_whitespace_length = {len(units)};",
+        ]
+    else:
+        result += [
+            "  model->normalizer_whitespace_code_units = 0;",
+            "  model->normalizer_whitespace_length = 0;",
+        ]
+    if flags & NORMALIZER_LOWERCASE:
+        mappings = normalizer["tables"]["lowercase"]
+        offsets = [0]
+        for _code_point, values in mappings:
+            offsets.append(offsets[-1] + len(values))
+        _int_table(lines, "int32_t", f"{symbol}_lowercase_scalars",
+                   (code_point for code_point, _values in mappings))
+        _int_table(lines, "int32_t", f"{symbol}_lowercase_offsets", offsets)
+        _int_table(lines, "int32_t", f"{symbol}_lowercase_values",
+                   (value for _code_point, values in mappings for value in values))
+        result += [
+            f"  model->lowercase_scalars = {symbol}_lowercase_scalars;",
+            f"  model->lowercase_offsets = {symbol}_lowercase_offsets;",
+            f"  model->lowercase_values = {symbol}_lowercase_values;",
+            f"  model->lowercase_count = {len(mappings)};",
+        ]
+    else:
+        result += [
+            "  model->lowercase_scalars = 0;",
+            "  model->lowercase_offsets = 0;",
+            "  model->lowercase_values = 0;",
+            "  model->lowercase_count = 0;",
+        ]
+    return result
+
+
+def _parse_unicode_normalizer(tokenizer: dict) -> dict | None:
+    """A normalizer of NFC, Replace(Regex("\\s+"), content) and Lowercase.
+
+    Each step is optional but they must come in this order, alone or in a
+    Sequence. Anything else is rejected rather than approximated.
+    """
+
+    normalizer = tokenizer.get("normalizer")
+    if normalizer is None:
+        return None
+    _require(isinstance(normalizer, dict), "unsupported tokenizer normalizer")
+    steps = normalizer.get("normalizers") if normalizer.get("type") == "Sequence" else [normalizer]
+    _require(
+        isinstance(steps, list) and all(isinstance(step, dict) for step in steps),
+        "unsupported tokenizer normalizer sequence",
+    )
+    types = [step.get("type") for step in steps]
+    _require(
+        all(kind in _NORMALIZER_STEPS for kind in types)
+        and types == sorted(types, key=_NORMALIZER_STEPS.index)
+        and len(set(types)) == len(types),
+        "unsupported tokenizer normalizer: only NFC, Replace(\\s+) and Lowercase, "
+        f"in this order, are supported, not {types}",
+    )
+    flags = 0
+    whitespace = None
+    for step in steps:
+        kind = step["type"]
+        _require(
+            set(step) == {"type"} or kind == "Replace",
+            f"unsupported tokenizer normalizer options in {kind}",
+        )
+        if kind == "NFC":
+            flags |= NORMALIZER_NFC
+        elif kind == "Lowercase":
+            flags |= NORMALIZER_LOWERCASE
+        else:
+            _require(
+                step.get("pattern") == {"Regex": "\\s+"}
+                and isinstance(step.get("content"), str)
+                and set(step) == {"type", "pattern", "content"},
+                "unsupported tokenizer Replace normalizer: only Regex \\s+ is supported",
+            )
+            flags |= NORMALIZER_WHITESPACE
+            whitespace = step["content"]
+    tables = load_normalizer_tables()
+    lookups = NormalizerTables(tables)
+    if whitespace is not None and flags & NORMALIZER_LOWERCASE:
+        # The replacement is lowercased with the rest of the text.
+        whitespace = normalize_text(lookups, whitespace, nfc=False, whitespace=None, lowercase=True)
+    return {"flags": flags, "whitespace": whitespace, "tables": tables, "lookups": lookups}
+
+
+def _apply_normalizer(normalizer: dict | None, text: str) -> str:
+    if normalizer is None:
+        return text
+    flags = normalizer["flags"]
+    return normalize_text(
+        normalizer["lookups"],
+        text,
+        nfc=bool(flags & NORMALIZER_NFC),
+        whitespace=normalizer["whitespace"] if flags & NORMALIZER_WHITESPACE else None,
+        lowercase=bool(flags & NORMALIZER_LOWERCASE),
+    )
 
 
 _BYTE_PIECE = re.compile(r"<0x([0-9A-F]{2})>")
@@ -1259,10 +1437,7 @@ def _compile_byte_level(
     _require(not missing, f"tokenizer bundle is missing: {', '.join(missing)}")
     config = _load_json(bundle / "tokenizer_config.json")
     _parse_byte_level_pre_tokenizer(tokenizer)
-    _require(
-        tokenizer.get("normalizer") is None,
-        "unsupported tokenizer normalizer: ByteLevel BPE requires none",
-    )
+    unicode_normalizer = _parse_unicode_normalizer(tokenizer)
     _require(
         tokenizer.get("truncation") is None and tokenizer.get("padding") is None,
         "unsupported tokenizer: truncation and padding must be disabled",
@@ -1294,6 +1469,14 @@ def _compile_byte_level(
         any(token["id"] == special_ids["eos"] and token["special"] for token in added),
         "eos_token must be a special added token",
     )
+    if unicode_normalizer is not None:
+        # Normalized tokens are matched in normalized text, so their content
+        # is normalized too, as Hugging Face does.
+        for token in added:
+            if token["normalized"]:
+                token["content"] = _apply_normalizer(unicode_normalizer, str(token["content"]))
+                _require(bool(token["content"]), "an added token normalizes to nothing")
+        added.sort(key=lambda item: (-len(_utf16(item["content"])), item["id"]))
     assets = list(BYTE_LEVEL_REQUIRED_ASSETS)
     template_source = None
     if (bundle / CHAT_TEMPLATE_ASSET).is_file():
@@ -1376,6 +1559,14 @@ def _compile_byte_level(
             "class_range_count": len(split["ranges"]),
             "fold_count": len(split["folds"]),
         },
+        "normalizer": None
+        if unicode_normalizer is None
+        else {
+            "nfc": bool(unicode_normalizer["flags"] & NORMALIZER_NFC),
+            "whitespace": unicode_normalizer["whitespace"],
+            "lowercase": bool(unicode_normalizer["flags"] & NORMALIZER_LOWERCASE),
+            "tokenizers": unicode_normalizer["tables"]["tokenizers"],
+        },
         "special_token_ids": special_ids,
         "added_tokens": [
             {
@@ -1423,6 +1614,7 @@ def _compile_byte_level(
         {"strip": None, "strip_start": 0},
         chat,
         split,
+        unicode_normalizer,
     )
     manifest_path = output / "manifest.json"
     manifest_path.write_text(

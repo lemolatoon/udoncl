@@ -18,9 +18,12 @@ else()
   set(_UDONTOKENIZERS_TABLE_COMPILER
       "${_UDONTOKENIZERS_SOURCE_HINT}/scripts/compile_tokenizer_tables.py")
 endif()
-# The ByteLevel split classes, installed next to the table compiler.
+# The ByteLevel split classes and the normalizer tables, installed next to
+# the table compiler.
 get_filename_component(_UDONTOKENIZERS_SPLIT_CLASSES
   "${_UDONTOKENIZERS_TABLE_COMPILER}" DIRECTORY)
+set(_UDONTOKENIZERS_NORMALIZER_TABLES
+    "${_UDONTOKENIZERS_SPLIT_CLASSES}/tokenizer_normalizer_tables.json")
 set(_UDONTOKENIZERS_SPLIT_CLASSES
     "${_UDONTOKENIZERS_SPLIT_CLASSES}/tokenizer_split_classes.json")
 
@@ -86,7 +89,8 @@ function(udontokenizers_add_huggingface_model target)
             "${_tokenizer_directory}" --output "${_generated_directory}"
             --symbol "${_ARG_SYMBOL}"
     DEPENDS "${_UDONTOKENIZERS_TABLE_COMPILER}"
-            "${_UDONTOKENIZERS_SPLIT_CLASSES}" ${_assets}
+            "${_UDONTOKENIZERS_SPLIT_CLASSES}"
+            "${_UDONTOKENIZERS_NORMALIZER_TABLES}" ${_assets}
     COMMENT "Compiling Hugging Face tokenizer tables for ${target}"
     VERBATIM)
   set_source_files_properties("${_generated_source}" "${_generated_header}"

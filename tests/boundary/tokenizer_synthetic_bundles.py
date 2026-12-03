@@ -1,0 +1,236 @@
+"""Synthetic Hugging Face tokenizer bundles for component oracle tests.
+
+Each bundle is a small ByteLevel BPE `tokenizer.json` with a
+`tokenizer_config.json` that the table compiler accepts and that Hugging
+Face `tokenizers` loads, so one component (normalizer, pre-tokenizer, ...)
+can be compared with the reference in isolation. The vocabulary is the 256
+ByteLevel characters (IDs 0-255), the added tokens `<s>` (256, special),
+`</s>` (257, special) and `hello` (258, normalized), and three merges:
+`h e`, `l l` and `he ll` (259-261).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import struct
+
+
+GPT4_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+ISOLATED_PRE_TOKENIZER = {
+    "type": "Sequence",
+    "pretokenizers": [
+        {"type": "Split", "pattern": {"Regex": GPT4_SPLIT}, "behavior": "Isolated", "invert": False},
+        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False},
+    ],
+}
+NFC = {"type": "NFC"}
+WHITESPACE = {"type": "Replace", "pattern": {"Regex": "\\s+"}, "content": " "}
+LOWERCASE = {"type": "Lowercase"}
+
+
+def byte_level_alphabet() -> list[str]:
+    printable = set(range(0x21, 0x7F)) | set(range(0xA1, 0xAD)) | set(range(0xAE, 0x100))
+    characters = []
+    extra = 0
+    for value in range(256):
+        if value in printable:
+            characters.append(chr(value))
+        else:
+            characters.append(chr(256 + extra))
+            extra += 1
+    return characters
+
+
+def write_bundle(
+    directory: Path,
+    *,
+    normalizer=None,
+    pre_tokenizer=ISOLATED_PRE_TOKENIZER,
+    model_options=None,
+    post_processor=None,
+) -> Path:
+    vocab = {character: index for index, character in enumerate(byte_level_alphabet())}
+    vocab.update({"<s>": 256, "</s>": 257, "hello": 258, "he": 259, "ll": 260, "hell": 261})
+    added = [
+        {"id": 256, "content": "<s>", "single_word": False, "lstrip": False, "rstrip": False,
+         "normalized": False, "special": True},
+        {"id": 257, "content": "</s>", "single_word": False, "lstrip": False, "rstrip": False,
+         "normalized": False, "special": True},
+        {"id": 258, "content": "hello", "single_word": False, "lstrip": False, "rstrip": False,
+         "normalized": True, "special": False},
+    ]
+    if post_processor is None:
+        post_processor = {
+            "type": "TemplateProcessing",
+            "single": [{"SpecialToken": {"id": "<s>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}],
+            "pair": [
+                {"SpecialToken": {"id": "<s>", "type_id": 0}},
+                {"Sequence": {"id": "A", "type_id": 0}},
+                {"Sequence": {"id": "B", "type_id": 1}},
+            ],
+            "special_tokens": {"<s>": {"id": "<s>", "ids": [256], "tokens": ["<s>"]}},
+        }
+    model = {
+        "type": "BPE",
+        "dropout": None,
+        "unk_token": None,
+        "continuing_subword_prefix": None,
+        "end_of_word_suffix": None,
+        "fuse_unk": False,
+        "byte_fallback": False,
+        "ignore_merges": False,
+        "vocab": vocab,
+        "merges": ["h e", "l l", "he ll"],
+    }
+    model.update(model_options or {})
+    tokenizer = {
+        "version": "1.0",
+        "truncation": None,
+        "padding": None,
+        "added_tokens": added,
+        "normalizer": normalizer,
+        "pre_tokenizer": pre_tokenizer,
+        "post_processor": post_processor,
+        "decoder": {"type": "ByteLevel", "add_prefix_space": True, "trim_offsets": True, "use_regex": True},
+        "model": model,
+    }
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "tokenizer.json").write_text(json.dumps(tokenizer, ensure_ascii=False), encoding="utf-8")
+    (directory / "tokenizer_config.json").write_text(
+        json.dumps({"bos_token": "<s>", "eos_token": "</s>"}), encoding="utf-8"
+    )
+    return directory
+
+
+def utf16_units(text: str) -> list[int]:
+    encoded = text.encode("utf-16-le", "surrogatepass")
+    return [int.from_bytes(encoded[index : index + 2], "little") for index in range(0, len(encoded), 2)]
+
+
+def utf16_length(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+class CaseWriter:
+    """Little-endian int32 records that a generated C harness reads back."""
+
+    def __init__(self):
+        self.words: list[int] = []
+
+    def word(self, value: int) -> None:
+        self.words.append(value)
+
+    def sequence(self, values) -> None:
+        values = list(values)
+        self.words.append(len(values))
+        self.words.extend(values)
+
+    def write(self, path: Path) -> None:
+        path.write_bytes(struct.pack(f"<{len(self.words)}i", *self.words))
+
+
+# C helpers of a harness that reads a CaseWriter file.
+HARNESS_PRELUDE = r"""
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <udoncl/array.h>
+#include <udoncl/string.h>
+#include <udontokenizers.h>
+
+static int32_t *case_words;
+static long case_count;
+static long case_position;
+
+static int load_cases(const char *path) {
+  FILE *file = fopen(path, "rb");
+  long size;
+  if (!file)
+    return 0;
+  fseek(file, 0, SEEK_END);
+  size = ftell(file);
+  fseek(file, 0, SEEK_SET);
+  case_words = (int32_t *)malloc((size_t)size + 4);
+  case_count = size / 4;
+  if (!case_words || fread(case_words, 4, (size_t)case_count, file) != (size_t)case_count) {
+    fclose(file);
+    return 0;
+  }
+  fclose(file);
+  return 1;
+}
+
+static int32_t next_word(void) {
+  if (case_position >= case_count) {
+    fprintf(stderr, "case file ended early\n");
+    exit(2);
+  }
+  return case_words[case_position++];
+}
+
+/* A sequence's length; *values points at its elements. */
+static int32_t next_sequence(const int32_t **values) {
+  int32_t length = next_word();
+  *values = case_words + case_position;
+  case_position += length;
+  return length;
+}
+
+static int compare(const char *label, long index, udontokenizersStatus_t status,
+                   const int32_t *actual, int32_t actual_count,
+                   const int32_t *expected, int32_t expected_count) {
+  int32_t position;
+  if (status != UDONTOKENIZERS_STATUS_SUCCESS) {
+    fprintf(stderr, "%s %ld: status %d\n", label, index, (int)status);
+    return 1;
+  }
+  if (actual_count != expected_count) {
+    fprintf(stderr, "%s %ld: count %d != %d\n", label, index, (int)actual_count,
+            (int)expected_count);
+    return 1;
+  }
+  for (position = 0; position < actual_count; ++position)
+    if (actual[position] != expected[position]) {
+      fprintf(stderr, "%s %ld: element %d: %d != %d\n", label, index,
+              (int)position, (int)actual[position], (int)expected[position]);
+      return 1;
+    }
+  return 0;
+}
+
+/* Copies int32 code units into a native string buffer. */
+static udon_string_native_t make_string(uint16_t *buffer, const int32_t *units,
+                                        int32_t length) {
+  udon_string_native_t string;
+  int32_t index;
+  for (index = 0; index < length; ++index)
+    buffer[index] = (uint16_t)units[index];
+  string.data = buffer;
+  string.length = length;
+  return string;
+}
+"""
+
+
+def compile_harness(compiler_path: Path, root: Path, output: Path, sources, includes) -> Path:
+    import os
+    import subprocess
+
+    executable = output / ("harness.exe" if os.name == "nt" else "harness")
+    common = [root / "include", root / "libraries/udontokenizers/include", *includes]
+    if compiler_path.name.lower() in ("cl", "cl.exe"):
+        command = [compiler_path, "/nologo", "/std:c11", "/O2"]
+        command += [f"/I{item}" for item in common]
+        command += [*sources, root / "libraries/udontokenizers/src/udontokenizers.c", f"/Fe:{executable}"]
+    else:
+        command = [compiler_path, "-std=c11", "-O2"]
+        for item in common:
+            command += ["-I", item]
+        command += [*sources, root / "libraries/udontokenizers/src/udontokenizers.c", "-o", executable]
+    subprocess.run([str(item) for item in command], check=True, cwd=output)
+    return executable

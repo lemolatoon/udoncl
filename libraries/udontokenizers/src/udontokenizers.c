@@ -151,6 +151,321 @@ static int32_t find_merge(const int32_t *lefts, const int32_t *rights,
   return -1;
 }
 
+static int32_t split_class(const udontokenizers_model_t *model,
+                           uint32_t scalar);
+
+/* Normalizer. */
+
+#define UDONTOKENIZERS_HANGUL_S_BASE 0xac00
+#define UDONTOKENIZERS_HANGUL_L_BASE 0x1100
+#define UDONTOKENIZERS_HANGUL_V_BASE 0x1161
+#define UDONTOKENIZERS_HANGUL_T_BASE 0x11a7
+#define UDONTOKENIZERS_HANGUL_L_COUNT 19
+#define UDONTOKENIZERS_HANGUL_V_COUNT 21
+#define UDONTOKENIZERS_HANGUL_T_COUNT 28
+#define UDONTOKENIZERS_HANGUL_N_COUNT 588
+#define UDONTOKENIZERS_HANGUL_S_COUNT 11172
+#define UDONTOKENIZERS_NO_STARTER_CLASS 256
+
+static int32_t valid_normalizer(const udontokenizers_model_t *model) {
+  int32_t flags = model->normalizer_flags;
+  if (flags &
+      ~(UDONTOKENIZERS_NORMALIZER_NFC | UDONTOKENIZERS_NORMALIZER_WHITESPACE |
+        UDONTOKENIZERS_NORMALIZER_LOWERCASE))
+    return 0;
+  if (flags && (model->normalizer_prepend_scalar != -1 ||
+                model->normalizer_replace_from_scalar != -1))
+    return 0;
+  if ((flags & UDONTOKENIZERS_NORMALIZER_NFC) &&
+      (model->nfc_decomposition_count < 0 || model->nfc_class_count < 0 ||
+       model->nfc_composition_count < 0 ||
+       (model->nfc_decomposition_count && (!model->nfc_decomposition_scalars ||
+                                           !model->nfc_decomposition_offsets ||
+                                           !model->nfc_decomposition_values)) ||
+       (model->nfc_class_count &&
+        (!model->nfc_class_scalars || !model->nfc_class_values)) ||
+       (model->nfc_composition_count &&
+        (!model->nfc_composition_firsts || !model->nfc_composition_seconds ||
+         !model->nfc_composition_results))))
+    return 0;
+  if ((flags & UDONTOKENIZERS_NORMALIZER_WHITESPACE) &&
+      (model->split_class_count <= 0 || !model->split_class_starts ||
+       !model->split_class_values || model->split_class_starts[0] != 0 ||
+       model->normalizer_whitespace_length < 0 ||
+       (model->normalizer_whitespace_length &&
+        !model->normalizer_whitespace_code_units)))
+    return 0;
+  if ((flags & UDONTOKENIZERS_NORMALIZER_LOWERCASE) &&
+      (model->lowercase_count < 0 ||
+       (model->lowercase_count &&
+        (!model->lowercase_scalars || !model->lowercase_offsets ||
+         !model->lowercase_values))))
+    return 0;
+  return 1;
+}
+
+/* Index of `wanted` in an ascending table, or -1. */
+static int32_t find_scalar(const int32_t *values, int32_t count,
+                           int32_t wanted) {
+  int32_t begin = 0;
+  int32_t end = count;
+  while (begin != end) {
+    int32_t middle = begin + ((end - begin) >> 1);
+    if (values[middle] < wanted)
+      begin = middle + 1;
+    else
+      end = middle;
+  }
+  return begin < count && values[begin] == wanted ? begin : -1;
+}
+
+static int32_t combining_class(const udontokenizers_model_t *model,
+                               int32_t scalar) {
+  int32_t index =
+      find_scalar(model->nfc_class_scalars, model->nfc_class_count, scalar);
+  return index >= 0 ? model->nfc_class_values[index] : 0;
+}
+
+/* The primary composite of (first, second), or -1. */
+static int32_t compose_pair(const udontokenizers_model_t *model, int32_t first,
+                            int32_t second) {
+  const int32_t *firsts = model->nfc_composition_firsts;
+  const int32_t *seconds = model->nfc_composition_seconds;
+  int32_t count = model->nfc_composition_count;
+  int32_t begin = 0;
+  int32_t end = count;
+  if (first >= UDONTOKENIZERS_HANGUL_L_BASE &&
+      first < UDONTOKENIZERS_HANGUL_L_BASE + UDONTOKENIZERS_HANGUL_L_COUNT &&
+      second >= UDONTOKENIZERS_HANGUL_V_BASE &&
+      second < UDONTOKENIZERS_HANGUL_V_BASE + UDONTOKENIZERS_HANGUL_V_COUNT)
+    return UDONTOKENIZERS_HANGUL_S_BASE +
+           ((first - UDONTOKENIZERS_HANGUL_L_BASE) *
+                UDONTOKENIZERS_HANGUL_V_COUNT +
+            second - UDONTOKENIZERS_HANGUL_V_BASE) *
+               UDONTOKENIZERS_HANGUL_T_COUNT;
+  if (first >= UDONTOKENIZERS_HANGUL_S_BASE &&
+      first < UDONTOKENIZERS_HANGUL_S_BASE + UDONTOKENIZERS_HANGUL_S_COUNT &&
+      (first - UDONTOKENIZERS_HANGUL_S_BASE) % UDONTOKENIZERS_HANGUL_T_COUNT ==
+          0 &&
+      second > UDONTOKENIZERS_HANGUL_T_BASE &&
+      second < UDONTOKENIZERS_HANGUL_T_BASE + UDONTOKENIZERS_HANGUL_T_COUNT)
+    return first + second - UDONTOKENIZERS_HANGUL_T_BASE;
+  while (begin != end) {
+    int32_t middle = begin + ((end - begin) >> 1);
+    if (firsts[middle] < first ||
+        (firsts[middle] == first && seconds[middle] < second))
+      begin = middle + 1;
+    else
+      end = middle;
+  }
+  if (begin < count && firsts[begin] == first && seconds[begin] == second)
+    return model->nfc_composition_results[begin];
+  return -1;
+}
+
+static void normalizer_reset(udontokenizers_encoder_t *state) {
+  state->nfc_count = 0;
+  state->nfc_starter = -1;
+  state->nfc_last_class = UDONTOKENIZERS_NO_STARTER_CLASS;
+  state->nfc_pending = 0;
+  state->normalized_space_run = 0;
+}
+
+/* Appends one code point of the reordered decomposition to the composed
+ * text: it joins the last starter when nothing blocks it. */
+static udontokenizersStatus_t nfc_compose(const udontokenizers_model_t *model,
+                                          udontokenizers_encoder_t *state,
+                                          int32_t *composed, int32_t capacity,
+                                          int32_t scalar, int32_t kind) {
+  int32_t starter = state->nfc_starter;
+  int32_t last = state->nfc_last_class;
+  int32_t count = state->nfc_count;
+  if (starter >= 0 && (last == 0 || last < kind)) {
+    int32_t result = compose_pair(model, composed[starter], scalar);
+    if (result >= 0) {
+      composed[starter] = result;
+      return UDONTOKENIZERS_STATUS_SUCCESS;
+    }
+  }
+  if (count >= capacity)
+    return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
+  if (!kind)
+    state->nfc_starter = count;
+  state->nfc_last_class = kind;
+  composed[count] = scalar;
+  state->nfc_count = count + 1;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+/* Composes the waiting non-starters, which are already in class order. */
+static udontokenizersStatus_t nfc_flush(const udontokenizers_model_t *model,
+                                        udontokenizers_encoder_t *state,
+                                        int32_t *composed, int32_t capacity,
+                                        const int32_t *pending) {
+  int32_t index;
+  int32_t count = state->nfc_pending;
+  state->nfc_pending = 0;
+  for (index = 0; index < count; ++index) {
+    udontokenizersStatus_t status =
+        nfc_compose(model, state, composed, capacity, pending[index],
+                    combining_class(model, pending[index]));
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return status;
+  }
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+/* Feeds one code point of the canonical decomposition. A non-starter waits,
+ * inserted after every waiting one of the same or a lower class; a starter
+ * composes the waiting ones and then itself. */
+static udontokenizersStatus_t
+nfc_feed(const udontokenizers_model_t *model, udontokenizers_encoder_t *state,
+         int32_t *composed, int32_t capacity, int32_t *pending,
+         int32_t pending_capacity, int32_t scalar) {
+  int32_t kind = combining_class(model, scalar);
+  int32_t index;
+  udontokenizersStatus_t status;
+  if (!kind) {
+    status = nfc_flush(model, state, composed, capacity, pending);
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return status;
+    return nfc_compose(model, state, composed, capacity, scalar, 0);
+  }
+  index = state->nfc_pending;
+  if (index >= pending_capacity)
+    return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
+  while (index > 0 && combining_class(model, pending[index - 1]) > kind) {
+    pending[index] = pending[index - 1];
+    --index;
+  }
+  pending[index] = scalar;
+  ++state->nfc_pending;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+/* Adds one character of the text to the composed text: its canonical
+ * decomposition through the reordering and composition with NFC, else the
+ * character itself. */
+static udontokenizersStatus_t
+normalizer_append(const udontokenizers_model_t *model,
+                  udontokenizers_encoder_t *state, int32_t *composed,
+                  int32_t capacity, int32_t *pending, int32_t pending_capacity,
+                  int32_t scalar) {
+  int32_t index;
+  int32_t begin;
+  int32_t end;
+  udontokenizersStatus_t status;
+  if (!(model->normalizer_flags & UDONTOKENIZERS_NORMALIZER_NFC)) {
+    if (state->nfc_count >= capacity)
+      return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
+    composed[state->nfc_count++] = scalar;
+    return UDONTOKENIZERS_STATUS_SUCCESS;
+  }
+  if (scalar >= UDONTOKENIZERS_HANGUL_S_BASE &&
+      scalar < UDONTOKENIZERS_HANGUL_S_BASE + UDONTOKENIZERS_HANGUL_S_COUNT) {
+    int32_t offset = scalar - UDONTOKENIZERS_HANGUL_S_BASE;
+    int32_t trailing = offset % UDONTOKENIZERS_HANGUL_T_COUNT;
+    status = nfc_feed(
+        model, state, composed, capacity, pending, pending_capacity,
+        UDONTOKENIZERS_HANGUL_L_BASE + offset / UDONTOKENIZERS_HANGUL_N_COUNT);
+    if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+      status =
+          nfc_feed(model, state, composed, capacity, pending, pending_capacity,
+                   UDONTOKENIZERS_HANGUL_V_BASE +
+                       offset % UDONTOKENIZERS_HANGUL_N_COUNT /
+                           UDONTOKENIZERS_HANGUL_T_COUNT);
+    if (status == UDONTOKENIZERS_STATUS_SUCCESS && trailing)
+      status =
+          nfc_feed(model, state, composed, capacity, pending, pending_capacity,
+                   UDONTOKENIZERS_HANGUL_T_BASE + trailing);
+    return status;
+  }
+  index = find_scalar(model->nfc_decomposition_scalars,
+                      model->nfc_decomposition_count, scalar);
+  if (index < 0)
+    return nfc_feed(model, state, composed, capacity, pending, pending_capacity,
+                    scalar);
+  begin = model->nfc_decomposition_offsets[index];
+  end = model->nfc_decomposition_offsets[index + 1];
+  for (; begin < end; ++begin) {
+    status = nfc_feed(model, state, composed, capacity, pending,
+                      pending_capacity, model->nfc_decomposition_values[begin]);
+    if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+      return status;
+  }
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+/* Ends the composed text: the last waiting non-starters compose. */
+static udontokenizersStatus_t
+normalizer_finish(const udontokenizers_model_t *model,
+                  udontokenizers_encoder_t *state, int32_t *composed,
+                  int32_t capacity, const int32_t *pending) {
+  if (!(model->normalizer_flags & UDONTOKENIZERS_NORMALIZER_NFC))
+    return UDONTOKENIZERS_STATUS_SUCCESS;
+  return nfc_flush(model, state, composed, capacity, pending);
+}
+
+static udontokenizersStatus_t put_unit(int32_t *output, int32_t capacity,
+                                       int32_t *count, int32_t unit) {
+  if (*count >= capacity)
+    return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
+  output[(*count)++] = unit;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+static udontokenizersStatus_t put_scalar(int32_t *output, int32_t capacity,
+                                         int32_t *count, int32_t scalar) {
+  udontokenizersStatus_t status;
+  if (scalar < 0x10000)
+    return put_unit(output, capacity, count, scalar);
+  scalar -= 0x10000;
+  status = put_unit(output, capacity, count, 0xd800 + (scalar >> 10));
+  if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+    return status;
+  return put_unit(output, capacity, count, 0xdc00 + (scalar & 0x3ff));
+}
+
+/* Writes one composed code point as UTF-16 after the whitespace replacement
+ * and the lowercase mapping. */
+static udontokenizersStatus_t
+normalizer_emit(const udontokenizers_model_t *model,
+                udontokenizers_encoder_t *state, int32_t scalar,
+                int32_t *output, int32_t capacity, int32_t *count) {
+  int32_t flags = model->normalizer_flags;
+  int32_t index;
+  int32_t end;
+  udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
+  if (flags & UDONTOKENIZERS_NORMALIZER_WHITESPACE) {
+    int32_t kind = split_class(model, (uint32_t)scalar);
+    if (kind == UDONTOKENIZERS_SPLIT_CLASS_SPACE ||
+        kind == UDONTOKENIZERS_SPLIT_CLASS_NEWLINE) {
+      if (!state->normalized_space_run)
+        for (index = 0; status == UDONTOKENIZERS_STATUS_SUCCESS &&
+                        index < model->normalizer_whitespace_length;
+             ++index)
+          status = put_unit(output, capacity, count,
+                            model->normalizer_whitespace_code_units[index]);
+      state->normalized_space_run = 1;
+      return status;
+    }
+    state->normalized_space_run = 0;
+  }
+  if (flags & UDONTOKENIZERS_NORMALIZER_LOWERCASE) {
+    index =
+        find_scalar(model->lowercase_scalars, model->lowercase_count, scalar);
+    if (index >= 0) {
+      end = model->lowercase_offsets[index + 1];
+      for (index = model->lowercase_offsets[index];
+           status == UDONTOKENIZERS_STATUS_SUCCESS && index < end; ++index)
+        status =
+            put_scalar(output, capacity, count, model->lowercase_values[index]);
+      return status;
+    }
+  }
+  return put_scalar(output, capacity, count, scalar);
+}
+
 static int32_t valid_model(const udontokenizers_model_t *model) {
   if (model->scalar_count < 0 || model->merge_count < 0 ||
       !model->scalar_values || !model->scalar_token_ids ||
@@ -172,6 +487,8 @@ static int32_t valid_model(const udontokenizers_model_t *model) {
       (model->added_token_count &&
        (!model->added_token_ids || !model->added_token_offsets ||
         !model->added_token_code_units)))
+    return 0;
+  if (!valid_normalizer(model))
     return 0;
   if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT)
     return model->split_class_count > 0 && model->split_class_starts &&
@@ -793,7 +1110,8 @@ udontokenizersStatus_t udontokenizersEncoderBeginRaw(
   encoder->position_mask = 0x7fffffff;
   encoder->status = UDONTOKENIZERS_STATUS_SUCCESS;
   split_reset(encoder);
-  if (!valid_model(model))
+  /* Encoding normalized text is not implemented yet. */
+  if (!valid_model(model) || model->normalizer_flags)
     return fail(encoder, UDONTOKENIZERS_STATUS_INVALID_MODEL);
   /* Ranks are below merge_count. Every bit they need is taken from the
    * position field of a non-negative heap key. */
@@ -973,6 +1291,64 @@ udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
   if (sink.count > capacity)
     return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
   *piece_count = sink.count;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+udontokenizersStatus_t
+udontokenizersNormalizeRaw(const udontokenizers_model_t *model,
+                           udon_string_t input, int32_t *output,
+                           int32_t capacity, int32_t *output_count,
+                           int32_t *workspace, int32_t workspace_words) {
+  udontokenizers_encoder_t state;
+  int32_t *composed;
+  int32_t *pending;
+  int32_t half;
+  int32_t length;
+  int32_t position;
+  int32_t count = 0;
+  udontokenizersStatus_t status = UDONTOKENIZERS_STATUS_SUCCESS;
+  if (!model || !output || !output_count || capacity < 0 || !workspace ||
+      workspace_words < 0)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+#if !(defined(__clang__) && defined(__SPIR__))
+  if (!input)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+#endif
+  if (!valid_normalizer(model))
+    return UDONTOKENIZERS_STATUS_INVALID_MODEL;
+  half = workspace_words >> 1;
+  composed = workspace;
+  pending = workspace + half;
+  normalizer_reset(&state);
+  length = udonStringLength(input);
+  for (position = 0;
+       status == UDONTOKENIZERS_STATUS_SUCCESS && position < length;
+       ++position) {
+    uint32_t scalar = (uint32_t)udonStringCodeUnitAt(input, position);
+    if (scalar >= 0xd800 && scalar <= 0xdbff) {
+      uint32_t low;
+      if (position + 1 >= length)
+        return UDONTOKENIZERS_STATUS_INVALID_UTF16;
+      low = (uint32_t)udonStringCodeUnitAt(input, ++position);
+      if (low < 0xdc00 || low > 0xdfff)
+        return UDONTOKENIZERS_STATUS_INVALID_UTF16;
+      scalar = 0x10000 + ((scalar - 0xd800) << 10) + (low - 0xdc00);
+    } else if (scalar >= 0xdc00 && scalar <= 0xdfff) {
+      return UDONTOKENIZERS_STATUS_INVALID_UTF16;
+    }
+    status = normalizer_append(model, &state, composed, half, pending,
+                               workspace_words - half, (int32_t)scalar);
+  }
+  if (status == UDONTOKENIZERS_STATUS_SUCCESS)
+    status = normalizer_finish(model, &state, composed, half, pending);
+  for (position = 0;
+       status == UDONTOKENIZERS_STATUS_SUCCESS && position < state.nfc_count;
+       ++position)
+    status = normalizer_emit(model, &state, composed[position], output,
+                             capacity, &count);
+  if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+    return status;
+  *output_count = count;
   return UDONTOKENIZERS_STATUS_SUCCESS;
 }
 

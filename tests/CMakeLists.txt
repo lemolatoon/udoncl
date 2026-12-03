@@ -963,6 +963,13 @@ add_test(NAME lfm2-tokenizer-oracle
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-oracle"
     "${CMAKE_C_COMPILER}"
 )
+add_test(NAME udontokenizers-normalizer-oracle
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_normalizer_oracle.py"
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/tests/udontokenizers-normalizer-oracle"
+    "${CMAKE_C_COMPILER}"
+)
 add_test(NAME lfm2-tokenizer-chat
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_chat.py"

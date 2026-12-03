@@ -63,7 +63,7 @@ static int test_text_layer(void) {
   int32_t byte_tokens[256];
   int32_t piece_offsets[265];
   int32_t piece_kinds[264];
-  udontokenizers_model_t model;
+  udontokenizers_model_t model = {0};
   udontokenizers_chat_template_t chat;
   udontokenizers_encoder_t encoder;
   udon_string_native_t text = {text_units, 8};
@@ -472,7 +472,7 @@ static int test_merge_order(void) {
   int32_t slots[SLOTS];
   uint16_t text[LENGTH];
   int32_t expected[LENGTH];
-  udontokenizers_model_t model;
+  udontokenizers_model_t model = {0};
   udontokenizers_encoder_t encoder;
   int32_t round;
   int32_t index;
@@ -624,7 +624,7 @@ int main(void) {
   static const int32_t merge_result_tokens[] = {20, 30};
   static const int32_t merge_ranks[] = {0, 1};
   int32_t byte_tokens[256];
-  udontokenizers_model_t model;
+  udontokenizers_model_t model = {0};
   const uint16_t text_data[] = {0x65e5, 0x672c, 0x8a9e, 0x20, 0xd83c, 0xdf5c};
   udon_string_native_t text = {text_data, 6};
   int32_t token_data[8] = {0};
