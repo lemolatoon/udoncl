@@ -1792,6 +1792,19 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     set_tests_properties(word-texel-lane-merge-execution PROPERTIES
       TIMEOUT 600)
   endif()
+  if(WIN32)
+    # Hand-written HLSL kernels: the D3D11 renderer compiles them directly.
+    add_executable(native-resident-memory boundary/native_resident_memory.cpp)
+    target_compile_features(native-resident-memory PRIVATE cxx_std_20)
+    set_target_properties(native-resident-memory PROPERTIES
+      CXX_EXTENSIONS OFF)
+    target_link_libraries(native-resident-memory PRIVATE
+      VRCNativeOpenCLRuntime)
+    add_test(NAME native-resident-memory
+      COMMAND $<TARGET_FILE:native-resident-memory>
+        "${PROJECT_BINARY_DIR}/tests/native-resident-memory")
+    set_tests_properties(native-resident-memory PROPERTIES TIMEOUT 300)
+  endif()
   add_executable(onnx-fusion-kernels boundary/onnx_fusion.cpp)
   target_compile_features(onnx-fusion-kernels PRIVATE cxx_std_20)
   set_target_properties(onnx-fusion-kernels PROPERTIES CXX_EXTENSIONS OFF)

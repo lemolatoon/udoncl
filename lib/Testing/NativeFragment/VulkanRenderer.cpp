@@ -571,3 +571,7 @@ createGatherRenderer(const std::string &shader, const std::string &vertex,
   return std::make_unique<Renderer>(shader, vertex, width, height, inputCount,
                                     inputHeight);
 }
+
+// The Vulkan renderer has no resident device: a resident session keeps its
+// Device buffers in memory.
+std::unique_ptr<ResidentDevice> createResidentDevice() { return nullptr; }

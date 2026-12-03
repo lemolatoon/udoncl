@@ -32,8 +32,8 @@ bool Session::matchesKernel(const char *name) const {
   return false;
 }
 Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
-                 const std::string &vertex)
-    : source(text), gatherBindings(std::move(kernels)) {
+                 const std::string &vertex, ResidentMemory *resident)
+    : memory(resident), source(text), gatherBindings(std::move(kernels)) {
   if (active || gatherBindings.empty())
     throw std::runtime_error("native OpenCL session already active or empty");
   for (const auto &binding : gatherBindings) {
@@ -53,15 +53,25 @@ Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
       if (&other != &binding &&
           (other.id == binding.id || other.name == binding.name))
         throw std::runtime_error("duplicate gather binding");
-    gatherRenderers.push_back(createGatherRenderer(
-        binding.fragment, vertex, width, height, binding.inputCount,
-        binding.texelWords, binding.inputHeight));
+  }
+  for (const auto &binding : gatherBindings) {
+    uint32_t width = binding.width ? binding.width : binding.words;
+    uint32_t height = binding.height ? binding.height : 1;
+    if (memory && memory->device)
+      residentKernels.push_back(
+          memory->device->kernel(binding.fragment, width, height,
+                                 binding.inputCount, binding.texelWords));
+    else
+      gatherRenderers.push_back(createGatherRenderer(
+          binding.fragment, vertex, width, height, binding.inputCount,
+          binding.texelWords, binding.inputHeight));
   }
   active = this;
 }
 std::string Session::deviceName() const {
-  return runtime ? runtime->deviceName()
-                 : gatherRenderers.front()->deviceName();
+  return runtime                    ? runtime->deviceName()
+         : !residentKernels.empty() ? memory->device->deviceName()
+                                    : gatherRenderers.front()->deviceName();
 }
 uint32_t Session::drawCount() const {
   return runtime ? runtime->drawCount() : gatherDraws;
@@ -95,6 +105,8 @@ int Session::drawGather(uint32_t id, const unsigned char *const *inputs,
                         unsigned char *output,
                         const unsigned char *destination) noexcept {
   try {
+    if (!residentKernels.empty())
+      return 0; // A resident session draws by handle (drawResident).
     for (size_t i = 0; i < gatherBindings.size(); ++i) {
       const auto &binding = gatherBindings[i];
       if (binding.id != id)
@@ -133,6 +145,243 @@ int Session::drawGather(uint32_t id, const unsigned char *const *inputs,
     return 0;
   }
   return 0;
+}
+// One tracked Device buffer: its words in memory and, once a draw needs it,
+// its texture. `memoryCurrent` / `textureCurrent` say which copy holds the
+// buffer's latest words (both after a sync).
+struct ResidentMemory::Tracked {
+  uint32_t *words;
+  size_t count;
+  uint32_t pad;
+  bool memoryCurrent = true, textureCurrent = false;
+  std::unique_ptr<ResidentTexture> texture;
+};
+ResidentMemory::Tracked &ResidentMemory::tracked(uint32_t handle) {
+  auto found = buffers.find(handle);
+  if (found == buffers.end())
+    throw std::runtime_error("untracked Device buffer " +
+                             std::to_string(handle));
+  return *found->second;
+}
+ResidentMemory::ResidentMemory() : device(createResidentDevice()) {}
+ResidentMemory::~ResidentMemory() = default;
+void ResidentMemory::track(uint32_t handle, uint32_t *words, size_t count,
+                           uint32_t pad) {
+  if (!words || !count)
+    throw std::runtime_error("a resident buffer needs words");
+  auto entry = std::make_unique<Tracked>();
+  entry->words = words;
+  entry->count = count;
+  entry->pad = pad;
+  buffers[handle] = std::move(entry);
+}
+void ResidentMemory::forget(uint32_t handle) { buffers.erase(handle); }
+void ResidentMemory::setPadWord(uint32_t handle, uint32_t pad) {
+  Tracked &buffer = tracked(handle);
+  if (buffer.pad == pad)
+    return;
+  // The texture's words past the buffer hold the pad word: they change with
+  // it, so the texture is uploaded again.
+  makeCurrent(buffer);
+  buffer.pad = pad;
+  buffer.textureCurrent = false;
+}
+void ResidentMemory::makeCurrent(Tracked &buffer) {
+  if (buffer.memoryCurrent)
+    return;
+  device->read(*buffer.texture, 0,
+               {reinterpret_cast<uint8_t *>(buffer.words), buffer.count * 4});
+  buffer.memoryCurrent = true;
+  ++counts.readbacks;
+}
+void ResidentMemory::hostRead(uint32_t handle) { makeCurrent(tracked(handle)); }
+void ResidentMemory::hostWrite(uint32_t handle, bool whole) {
+  Tracked &buffer = tracked(handle);
+  if (!whole)
+    makeCurrent(buffer);
+  buffer.memoryCurrent = true;
+  buffer.textureCurrent = false;
+}
+// The buffer's texture in the layout a draw needs, current with the buffer:
+// `width` words per row; a draw that reaches only its first row (`exact`
+// false) takes any texture at least `width` wide. A texture has the rows of
+// the buffer's words and no more: past them it holds the pad word to the end
+// of its last row, and a draw reads zero texels beyond, as the input
+// textures of drawGather end with the surface.
+void ResidentMemory::ensureTexture(Tracked &buffer, uint32_t width, bool exact,
+                                   uint32_t texelWords) {
+  auto *texture = buffer.texture.get();
+  bool fits =
+      texture && texture->texelWords() == texelWords &&
+      (texture->width() == width || (!exact && texture->width() >= width));
+  if (texture && !fits) {
+    // Another layout: the words move through memory.
+    if (!buffer.memoryCurrent)
+      ++counts.relayouts;
+    makeCurrent(buffer);
+    buffer.texture.reset();
+    buffer.textureCurrent = false;
+  }
+  uint32_t textureWidth =
+      buffer.texture ? buffer.texture->width()
+      : exact        ? width
+              : std::max<uint32_t>(width,
+                                   uint32_t(vrc::vrcgpu::gatherSurfaceExtent));
+  size_t needed = (buffer.count + textureWidth - 1) / textureWidth;
+  if (!buffer.texture)
+    buffer.texture = device->create(textureWidth, uint32_t(needed), texelWords);
+  counts.residentBytes = device->bytes();
+  counts.peakResidentBytes =
+      std::max(counts.peakResidentBytes, counts.residentBytes);
+  if (buffer.textureCurrent)
+    return;
+  std::vector<uint32_t> words(size_t(textureWidth) * buffer.texture->rows(),
+                              buffer.pad);
+  std::copy(buffer.words, buffer.words + buffer.count, words.begin());
+  device->write(
+      *buffer.texture, 0,
+      {reinterpret_cast<const uint8_t *>(words.data()), words.size() * 4});
+  buffer.textureCurrent = true;
+  ++counts.uploads;
+}
+void ResidentMemory::copy(uint32_t sourceHandle, uint32_t destinationHandle,
+                          size_t sourceWord, size_t destinationWord,
+                          size_t words) {
+  Tracked &source = tracked(sourceHandle);
+  Tracked &destination = tracked(destinationHandle);
+  if (sourceWord + words > source.count ||
+      destinationWord + words > destination.count)
+    throw std::runtime_error("Device buffer copy out of range");
+  if (!words)
+    return;
+  // On the GPU when the source's latest words are there and the destination
+  // has (or can take) a texture of the same layout; then the destination's
+  // texture is its latest copy.
+  ResidentTexture *from =
+      source.textureCurrent ? source.texture.get() : nullptr;
+  ResidentTexture *to = destination.texture.get();
+  bool aligned = from && sourceWord % from->texelWords() == 0 &&
+                 destinationWord % from->texelWords() == 0 &&
+                 words % from->texelWords() == 0;
+  bool layout = aligned && (!to || (to->width() == from->width() &&
+                                    to->texelWords() == from->texelWords()));
+  bool wanted =
+      layout && (!source.memoryCurrent || (to && destination.textureCurrent &&
+                                           !destination.memoryCurrent));
+  if (wanted) {
+    if (!destination.textureCurrent)
+      ensureTexture(destination, from->width(), true, from->texelWords());
+    // ensureTexture may have replaced `to`; the source's texture stays.
+    device->copy(*source.texture, sourceWord, *destination.texture,
+                 destinationWord, words);
+    destination.memoryCurrent = false;
+    ++counts.deviceCopies;
+    return;
+  }
+  makeCurrent(source);
+  hostWrite(destinationHandle,
+            destinationWord == 0 && words >= destination.count);
+  std::memmove(destination.words + destinationWord, source.words + sourceWord,
+               words * 4);
+}
+void Session::drawInMemory(size_t index, const uint32_t *inputs,
+                           size_t inputCount, uint32_t output,
+                           const unsigned char *scalars, size_t scalarBytes) {
+  // Without a resident device every draw goes through memory, padded with
+  // each buffer's pad word to the surface it is bound to.
+  const auto &binding = gatherBindings[index];
+  size_t width = binding.width ? binding.width : binding.words;
+  size_t inputWords =
+      binding.inputHeight ? width * binding.inputHeight : size_t(binding.words);
+  std::vector<std::vector<uint32_t>> padded;
+  padded.reserve(inputCount + 1);
+  auto surface = [&](uint32_t handle, size_t words) {
+    auto &buffer = memory->tracked(handle);
+    padded.emplace_back(std::max(words, buffer.count), buffer.pad);
+    std::copy(buffer.words, buffer.words + buffer.count, padded.back().begin());
+    return reinterpret_cast<const unsigned char *>(padded.back().data());
+  };
+  std::vector<const unsigned char *> bytes;
+  for (size_t input = 0; input < inputCount; ++input)
+    bytes.push_back(surface(inputs[input], inputWords));
+  const unsigned char *target = surface(output, binding.words);
+  std::vector<uint32_t> result(binding.words);
+  if (!drawGather(binding.id, bytes.data(), bytes.size(), binding.words * 4,
+                  scalars, scalarBytes,
+                  reinterpret_cast<unsigned char *>(result.data()), target))
+    throw std::runtime_error("draw failed for " + binding.name);
+  --gatherDraws; // drawResident counts it.
+  auto &out = memory->tracked(output);
+  std::copy(result.begin(), result.begin() + std::min(result.size(), out.count),
+            out.words);
+  memory->counts.uploads += inputCount + 1;
+  ++memory->counts.readbacks;
+}
+void Session::drawResident(uint32_t id, const uint32_t *inputs,
+                           size_t inputCount, uint32_t output,
+                           const unsigned char *scalars, size_t scalarBytes) {
+  size_t index = 0;
+  while (index < gatherBindings.size() && gatherBindings[index].id != id)
+    ++index;
+  if (index == gatherBindings.size())
+    throw std::runtime_error("unknown gather kernel " + std::to_string(id));
+  const auto &binding = gatherBindings[index];
+  if (inputCount != binding.inputCount ||
+      scalarBytes != binding.scalarCount * 4)
+    throw std::runtime_error("wrong arguments for " + binding.name);
+  if (!memory)
+    throw std::runtime_error("drawResident needs resident memory");
+  if (residentKernels.empty()) {
+    drawInMemory(index, inputs, inputCount, output, scalars, scalarBytes);
+  } else {
+    uint32_t width = binding.width ? binding.width : binding.words;
+    uint32_t height = binding.height ? binding.height : 1;
+    uint32_t inputRows = binding.inputHeight ? binding.inputHeight : height;
+    // A draw over more than one row needs textures of its width.
+    bool exact = height > 1 || inputRows > 1;
+    for (size_t input = 0; input < inputCount; ++input)
+      memory->ensureTexture(memory->tracked(inputs[input]), width, exact,
+                            binding.texelWords);
+    memory->ensureTexture(memory->tracked(output), width, exact,
+                          binding.texelWords);
+    std::vector<ResidentTexture *> textures;
+    for (size_t input = 0; input < inputCount; ++input)
+      textures.push_back(memory->tracked(inputs[input]).texture.get());
+    auto &out = memory->tracked(output);
+    // The draw covers its whole surface; the words it must not change (past
+    // its words or past the output's, which hold the pad word) are kept
+    // aside and put back.
+    size_t surface =
+        std::min<size_t>(size_t(width) * height,
+                         size_t(out.texture->width()) * out.texture->rows());
+    size_t keepFrom = std::min<size_t>(binding.words, out.count);
+    std::unique_ptr<ResidentTexture> kept;
+    size_t keptAt = 0;
+    if (keepFrom < surface) {
+      uint32_t texel = binding.texelWords;
+      if (keepFrom % texel)
+        throw std::runtime_error(binding.name + ": output ends inside a texel");
+      // Only the rows that hold those words.
+      uint32_t textureWidth = out.texture->width();
+      size_t firstRow = keepFrom / textureWidth;
+      size_t lastRow = (surface - 1) / textureWidth;
+      keptAt = keepFrom - firstRow * textureWidth;
+      kept = memory->device->create(textureWidth,
+                                    uint32_t(lastRow - firstRow + 1), texel);
+      memory->device->copy(*out.texture, keepFrom, *kept, keptAt,
+                           surface - keepFrom);
+    }
+    memory->device->draw(*residentKernels[index], textures, *out.texture,
+                         {scalars, scalarBytes});
+    if (kept)
+      memory->device->copy(*kept, keptAt, *out.texture, keepFrom,
+                           surface - keepFrom);
+    out.memoryCurrent = false;
+    out.textureCurrent = true;
+  }
+  ++gatherDraws;
+  ++memory->counts.draws;
+  memory->counts.residentBytes = memory->device ? memory->device->bytes() : 0;
 }
 int Session::draw(uint32_t buffer, uint32_t generation,
                   const unsigned char bytes[4],

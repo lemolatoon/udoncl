@@ -335,6 +335,336 @@ public:
     return result;
   }
 };
+// The resident device: one D3D11 device whose textures hold Device buffers
+// between draws. Its kernels draw straight from input textures into the
+// target texture, which keeps its texels where a fragment discards.
+uint64_t residentBudget(ID3D11Device *device, bool hardware) {
+  if (const char *setting = std::getenv("UDONCL_NATIVE_RESIDENT_BYTES")) {
+    char *end = nullptr;
+    unsigned long long value = std::strtoull(setting, &end, 10);
+    if (!*setting || *end)
+      throw std::runtime_error(
+          "UDONCL_NATIVE_RESIDENT_BYTES must be a number of bytes, not '" +
+          std::string(setting) + "'");
+    return value;
+  }
+  if (!hardware)
+    return UINT64_MAX;
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<IDXGIAdapter3> adapter3;
+  DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) ||
+      FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter.As(&adapter3)) ||
+      FAILED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                                            &info)))
+    return UINT64_MAX;
+  // What the OS lets this process use beyond what it already does.
+  return info.Budget > info.CurrentUsage ? info.Budget - info.CurrentUsage : 0;
+}
+std::string mebibytes(uint64_t bytes) {
+  return std::to_string(bytes / (1024 * 1024)) + " MiB";
+}
+class Resident;
+class Texture final : public ResidentTexture {
+public:
+  Resident *owner;
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11RenderTargetView> target;
+  ComPtr<ID3D11ShaderResourceView> view;
+  uint32_t words, height, texel;
+  uint64_t size;
+  Texture(Resident *device, uint32_t w, uint32_t h, uint32_t t, uint64_t bytes)
+      : owner(device), words(w), height(h), texel(t), size(bytes) {}
+  ~Texture() override;
+  uint32_t width() const override { return words; }
+  uint32_t rows() const override { return height; }
+  uint32_t texelWords() const override { return texel; }
+};
+class Kernel final : public ResidentKernel {
+public:
+  ComPtr<ID3D11PixelShader> fragment;
+  uint32_t width, height, inputCount, texelWords;
+};
+// Calls `segment(word, x, y, words)` for each piece of the word range
+// [first, first + count) that stays in one row of a `width`-word texture.
+template <typename Segment>
+void rowSegments(size_t first, size_t count, uint32_t width, Segment segment) {
+  while (count) {
+    size_t x = first % width, y = first / width;
+    size_t words = std::min<size_t>(count, width - x);
+    segment(first, uint32_t(x), uint32_t(y), words);
+    first += words;
+    count -= words;
+  }
+}
+class Resident final : public ResidentDevice {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  ComPtr<ID3D11VertexShader> vertex;
+  ComPtr<ID3D11Buffer> uniform;
+  ComPtr<ID3D11RasterizerState> raster;
+  std::string name;
+  uint64_t limit = UINT64_MAX, used = 0;
+  void verify(HRESULT result) const { check(result, device.Get()); }
+  static Texture &cast(ResidentTexture &texture) {
+    return static_cast<Texture &>(texture);
+  }
+  void requireAligned(const Texture &texture, size_t first, size_t count,
+                      const char *what) const {
+    if (first % texture.texel || count % texture.texel ||
+        first + count > size_t(texture.words) * texture.height)
+      throw std::runtime_error(std::string("resident ") + what +
+                               " outside its texture or not texel aligned");
+  }
+  void unbind() {
+    ID3D11ShaderResourceView *nullViews[15]{};
+    context->PSSetShaderResources(0, 15, nullViews);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+  }
+
+public:
+  Resident() {
+    Device opened = openDevice();
+    device = opened.device;
+    context = opened.context;
+    name = opened.name;
+    limit = residentBudget(device.Get(), opened.shared);
+    auto triangle = compile(
+        "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id "
+        "== 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }",
+        "vert", "vs_5_0");
+    verify(device->CreateVertexShader(triangle->GetBufferPointer(),
+                                      triangle->GetBufferSize(), nullptr,
+                                      &vertex));
+    D3D11_BUFFER_DESC buffer{};
+    buffer.ByteWidth = 64;
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    verify(device->CreateBuffer(&buffer, nullptr, &uniform));
+    D3D11_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.FillMode = D3D11_FILL_SOLID;
+    rasterDesc.CullMode = D3D11_CULL_NONE;
+    rasterDesc.DepthClipEnable = TRUE;
+    verify(device->CreateRasterizerState(&rasterDesc, &raster));
+  }
+  ~Resident() override { unbind(); }
+  void released(uint64_t bytes) { used -= bytes; }
+  std::string deviceName() const override { return name; }
+  uint64_t bytes() const override { return used; }
+  uint64_t budget() const override { return limit; }
+  std::unique_ptr<ResidentTexture> create(uint32_t width, uint32_t rows,
+                                          uint32_t texelWords) override {
+    if ((texelWords != 1 && texelWords != 4) || !width || !rows ||
+        width % texelWords ||
+        width / texelWords > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        rows > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+      throw std::runtime_error("resident buffer of " + std::to_string(width) +
+                               " x " + std::to_string(rows) +
+                               " words exceeds a D3D11 texture");
+    uint64_t size = uint64_t(width) * rows * 4;
+    if (size > limit || used > limit - size)
+      throw std::runtime_error(
+          "resident Device buffers need " + mebibytes(used + size) +
+          " (a new " + mebibytes(size) + " buffer on top of " +
+          mebibytes(used) + "), more than the " + mebibytes(limit) +
+          " budget of " + name +
+          "; the session's buffer plan does not fit in video memory "
+          "(UDONCL_NATIVE_RESIDENT_BYTES sets the budget)");
+    auto result =
+        std::make_unique<Texture>(this, width, rows, texelWords, size);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width / texelWords;
+    desc.Height = rows;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = texelWords == 4 ? DXGI_FORMAT_R32G32B32A32_FLOAT
+                                  : DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    verify(device->CreateTexture2D(&desc, nullptr, &result->texture));
+    verify(device->CreateRenderTargetView(result->texture.Get(), nullptr,
+                                          &result->target));
+    verify(device->CreateShaderResourceView(result->texture.Get(), nullptr,
+                                            &result->view));
+    used += size;
+    return result;
+  }
+  void write(ResidentTexture &handle, size_t first,
+             std::span<const uint8_t> bytes) override {
+    Texture &texture = cast(handle);
+    size_t count = bytes.size() / 4;
+    requireAligned(texture, first, count, "write");
+    unbind();
+    uint32_t texel = texture.texel;
+    // Whole rows go in one update; a partial row in its own.
+    while (count) {
+      size_t x = first % texture.words, y = first / texture.words;
+      size_t rows = x == 0 ? count / texture.words : 0;
+      size_t words = rows ? rows * texture.words
+                          : std::min<size_t>(count, texture.words - x);
+      D3D11_BOX box{UINT(x / texel),
+                    UINT(y),
+                    0,
+                    UINT((x + (rows ? texture.words : words)) / texel),
+                    UINT(y + (rows ? rows : 1)),
+                    1};
+      context->UpdateSubresource(texture.texture.Get(), 0, &box,
+                                 bytes.data() + (bytes.size() / 4 - count) * 4,
+                                 texture.words * 4, 0);
+      first += words;
+      count -= words;
+    }
+  }
+  void read(ResidentTexture &handle, size_t first,
+            std::span<uint8_t> bytes) override {
+    Texture &texture = cast(handle);
+    size_t count = bytes.size() / 4;
+    requireAligned(texture, first, count, "read");
+    if (!count)
+      return;
+    unbind();
+    uint32_t firstRow = uint32_t(first / texture.words);
+    uint32_t lastRow = uint32_t((first + count - 1) / texture.words);
+    D3D11_TEXTURE2D_DESC desc{};
+    texture.texture->GetDesc(&desc);
+    desc.Height = lastRow - firstRow + 1;
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    verify(device->CreateTexture2D(&desc, nullptr, &staging));
+    D3D11_BOX box{0, firstRow, 0, desc.Width, lastRow + 1, 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0,
+                                   texture.texture.Get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    verify(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    rowSegments(first, count, texture.words,
+                [&](size_t word, uint32_t x, uint32_t y, size_t words) {
+                  std::memcpy(bytes.data() + (word - first) * 4,
+                              static_cast<const uint8_t *>(mapped.pData) +
+                                  size_t(y - firstRow) * mapped.RowPitch +
+                                  size_t(x) * 4,
+                              words * 4);
+                });
+    context->Unmap(staging.Get(), 0);
+  }
+  void copy(ResidentTexture &sourceHandle, size_t sourceWord,
+            ResidentTexture &destinationHandle, size_t destinationWord,
+            size_t count) override {
+    Texture &source = cast(sourceHandle),
+            &destination = cast(destinationHandle);
+    if (source.words != destination.words || source.texel != destination.texel)
+      throw std::runtime_error("resident copy between texture layouts");
+    requireAligned(source, sourceWord, count, "copy source");
+    requireAligned(destination, destinationWord, count, "copy destination");
+    if (!count)
+      return;
+    unbind();
+    ID3D11Texture2D *from = source.texture.Get();
+    ComPtr<ID3D11Texture2D> temporary;
+    if (&source == &destination) {
+      // A copy within one texture goes through a copy of it, so an
+      // overlapping range reads the words from before the copy.
+      D3D11_TEXTURE2D_DESC desc{};
+      source.texture->GetDesc(&desc);
+      desc.BindFlags = 0;
+      verify(device->CreateTexture2D(&desc, nullptr, &temporary));
+      context->CopyResource(temporary.Get(), from);
+      from = temporary.Get();
+    }
+    uint32_t width = source.words, texel = source.texel;
+    // Each piece stays in one row of both textures.
+    while (count) {
+      size_t sx = sourceWord % width, dx = destinationWord % width;
+      size_t words = std::min({count, width - sx, width - dx});
+      D3D11_BOX box{
+          UINT(sx / texel),           UINT(sourceWord / width),     0,
+          UINT((sx + words) / texel), UINT(sourceWord / width + 1), 1};
+      context->CopySubresourceRegion(
+          destination.texture.Get(), 0, UINT(dx / texel),
+          UINT(destinationWord / width), 0, from, 0, &box);
+      sourceWord += words;
+      destinationWord += words;
+      count -= words;
+    }
+  }
+  std::unique_ptr<ResidentKernel> kernel(const std::string &path,
+                                         uint32_t width, uint32_t height,
+                                         uint32_t inputCount,
+                                         uint32_t texelWords) override {
+    if (!width || !height || !inputCount || inputCount > 13 ||
+        (texelWords != 1 && texelWords != 4) || width % texelWords)
+      throw std::runtime_error("gather extent exceeds supported profile");
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+      throw std::runtime_error("cannot read HLSL");
+    auto pixel = compile(std::string(std::istreambuf_iterator<char>(file), {}),
+                         "frag", "ps_5_0");
+    auto result = std::make_unique<Kernel>();
+    verify(device->CreatePixelShader(pixel->GetBufferPointer(),
+                                     pixel->GetBufferSize(), nullptr,
+                                     &result->fragment));
+    result->width = width;
+    result->height = height;
+    result->inputCount = inputCount;
+    result->texelWords = texelWords;
+    return result;
+  }
+  void draw(ResidentKernel &handle, std::span<ResidentTexture *const> inputs,
+            ResidentTexture &targetHandle,
+            std::span<const uint8_t> scalars) override {
+    Kernel &kernel = static_cast<Kernel &>(handle);
+    Texture &target = cast(targetHandle);
+    if (inputs.size() != kernel.inputCount || scalars.size() > 64 ||
+        target.texel != kernel.texelWords || target.words < kernel.width)
+      throw std::runtime_error("invalid resident draw");
+    unbind();
+    uint8_t data[64]{};
+    if (!scalars.empty())
+      std::memcpy(data, scalars.data(), scalars.size());
+    context->UpdateSubresource(uniform.Get(), 0, nullptr, data, 0, 0);
+    // An input that is the target reads a copy of it from before the draw:
+    // one resource cannot be read and rendered at once.
+    ComPtr<ID3D11Texture2D> before;
+    ComPtr<ID3D11ShaderResourceView> beforeView;
+    ID3D11ShaderResourceView *views[15]{};
+    for (size_t index = 0; index < inputs.size(); ++index) {
+      Texture &input = cast(*inputs[index]);
+      if (input.texel != kernel.texelWords)
+        throw std::runtime_error("resident input of another texel format");
+      if (&input == &target) {
+        if (!before) {
+          D3D11_TEXTURE2D_DESC desc{};
+          target.texture->GetDesc(&desc);
+          desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+          verify(device->CreateTexture2D(&desc, nullptr, &before));
+          context->CopyResource(before.Get(), target.texture.Get());
+          verify(device->CreateShaderResourceView(before.Get(), nullptr,
+                                                  &beforeView));
+        }
+        views[index] = beforeView.Get();
+      } else {
+        views[index] = input.view.Get();
+      }
+    }
+    ID3D11RenderTargetView *rt = target.target.Get();
+    context->OMSetRenderTargets(1, &rt, nullptr);
+    context->PSSetShaderResources(0, UINT(inputs.size()), views);
+    context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    D3D11_VIEWPORT viewport{
+        0, 0, float(kernel.width / kernel.texelWords), float(kernel.height),
+        0, 1};
+    context->RSSetViewports(1, &viewport);
+    context->RSSetState(raster.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertex.Get(), nullptr, 0);
+    context->PSSetShader(kernel.fragment.Get(), nullptr, 0);
+    ID3D11Buffer *cb = uniform.Get();
+    context->PSSetConstantBuffers(13, 1, &cb);
+    context->Draw(3, 0);
+    unbind();
+  }
+};
+Texture::~Texture() { owner->released(size); }
 } // namespace
 std::unique_ptr<FragmentRenderer>
 createFragmentRenderer(const std::string &shader, const std::string &) {
@@ -349,4 +679,8 @@ createGatherRenderer(const std::string &shader, const std::string &,
     throw std::runtime_error("invalid gather extent");
   return std::make_unique<Renderer>(shader, width, height, inputCount,
                                     texelWords, inputHeight);
+}
+
+std::unique_ptr<ResidentDevice> createResidentDevice() {
+  return std::make_unique<Resident>();
 }
