@@ -43,6 +43,7 @@ enum class DeviceFusionKind {
   Tanh,
   Cos,
   Erf,
+  Sqrt,
   Sin,
   Neg,
   Slice,

@@ -69,6 +69,29 @@ def sub_constant():
                  rng.standard_normal((20000,)).astype(np.float32), constant_b=True))
 
 
+@case
+def sqrt_values():
+    """Square roots over many normal magnitudes, 0 and -0 (run_native
+    requires finite results; the Device may flush denormals)."""
+    rng = np.random.default_rng(0x5D)
+    x = np.concatenate([
+        np.exp(rng.uniform(-80.0, 80.0, 4096)).astype(np.float32),
+        np.array([0.0, -0.0, 1.0, 4.0, 1.2e-38, 3.4e38], np.float32),
+    ])
+    node = helper.make_node("Sqrt", ["x"], ["y"])
+    check(cases.make_case("sqrt_values", [node], {"x": x}, ["y"], tolerance=(0.0, 2.5e-7)))
+
+
+@case
+def sqrt_of_variance():
+    """sqrt(variance + eps), fused with the Add before it."""
+    rng = np.random.default_rng(0x5E)
+    nodes = [helper.make_node("Add", ["v", "eps"], ["s"]), helper.make_node("Sqrt", ["s"], ["y"])]
+    check(cases.make_case(
+        "sqrt_of_variance", nodes, {"v": rng.uniform(0.0, 3.0, (1, 77, 1)).astype(np.float32)}, ["y"],
+        {"eps": np.array(1e-5, np.float32)}, tolerance=(0.0, 2.5e-7)))
+
+
 for name in selected or CASES:
     CASES[name]()
 print(f"onnx_elementwise=passed cases={len(selected or CASES)}")

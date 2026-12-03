@@ -16,6 +16,7 @@ cuDNN.
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
 | Nearest resize (ONNX Resize, mode nearest) | ATen `upsample_nearest{1,2,3}d` (`UpSampleNearest*.cu`) | UdonATen | ONNX Resize 19 attributes; integer up- or downsampling per axis only |
 | Mean reduction (ONNX ReduceMean) | ATen `mean.dim` (the CUDA reduce kernel `mean_kernel_cuda`, `ReduceMomentKernel.cu`) | UdonATen | ONNX axes (attribute, or a constant input in opset 18), keepdims, noop_with_empty_axes |
+| Square root (ONNX Sqrt) | ATen `sqrt` (TensorIterator CUDA `sqrt_kernel_cuda`) | UdonATen | f32 `sqrt(x)` per element |
 | Error function (ONNX Erf) | ATen `erf` (TensorIterator CUDA `erf_kernel_cuda`, `UnarySpecialOpsKernel.cu`) | UdonATen | f32 `erf(x)` per element |
 | Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`) | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis`; constant int8/uint8 values, f32 scale, no blocks |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
@@ -182,6 +183,10 @@ Device kernel; on the Device it is a per-element node of the synthesized
 kernels with NumPy broadcasting, like Add and Mul. ONNX `Sub` keeps its
 UdonATen `udonatenSub` provider (ATen `sub.Tensor`, alpha 1) and is such a
 node as well.
+
+ONNX `Sqrt` of f32 tensors is ATen `sqrt`, owned by UdonATen as the
+provider `udonatenSqrt`: a per-element node of the synthesized kernels
+(HLSL `sqrt`) with no Host library function and no library Device kernel.
 
 ONNX `ReduceMean` of f32 tensors is ATen `mean.dim(self, dim, keepdim)`,
 a TensorIterator reduction (`mean_kernel_cuda` sums and multiplies by

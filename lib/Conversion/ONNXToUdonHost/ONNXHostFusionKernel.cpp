@@ -1447,6 +1447,10 @@ private:
       result = emitOperand(nodeIndex, 0, reshape(map, input));
       result.value = emitErf(result.value);
       break;
+    case DeviceFusionKind::Sqrt:
+      result = emitOperand(nodeIndex, 0, reshape(map, input));
+      result.value = math::SqrtOp::create(builder, location, result.value);
+      break;
     case DeviceFusionKind::Alias:
       result = emitOperand(nodeIndex, 0, reshape(map, input));
       break;

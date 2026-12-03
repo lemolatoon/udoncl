@@ -1787,6 +1787,10 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (node.operation == "Erf")
     return synthesized && node.provider == "udonatenErf" &&
            supportsLargeActivation(16384);
+  // ATen sqrt likewise.
+  if (node.operation == "Sqrt")
+    return synthesized && node.provider == "udonatenSqrt" &&
+           supportsLargeActivation(16384);
   if (node.operation == "Cos" || node.operation == "Sin" ||
       node.operation == "Neg")
     return node.provider == "udononnx" + node.operation &&

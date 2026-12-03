@@ -33,7 +33,8 @@ StringRef providerFor(StringRef operation, StringRef domain,
       operation == "Relu" || operation == "Sigmoid" || operation == "Tanh" ||
       operation == "LayerNormalization" || operation == "Resize" ||
       operation == "DequantizeLinear" || operation == "Erf" ||
-      operation == "ReduceMeanV13" || operation == "ReduceMean")
+      operation == "ReduceMeanV13" || operation == "ReduceMean" ||
+      operation == "Sqrt")
     return "udonaten";
   if (operation == "Conv" || operation == "AveragePool" ||
       operation == "Softmax")
@@ -45,7 +46,7 @@ StringRef providerFor(StringRef operation, StringRef domain,
           .Cases({"Equal", "Expand", "Flatten", "Gather"}, true)
           .Cases({"Identity", "Neg", "Reshape"}, true)
           .Cases({"ScatterND", "Shape", "Sin", "Slice"}, true)
-          .Cases({"Sqrt", "Squeeze", "Transpose", "Trilu"}, true)
+          .Cases({"Squeeze", "Transpose", "Trilu"}, true)
           .Cases({"Unsqueeze", "Where"}, true)
           .Default(false))
     return "udononnx";
@@ -67,6 +68,7 @@ std::string concreteProvider(StringRef family, StringRef operation) {
         .Case("Erf", "udonatenErf")
         .Case("ReduceMeanV13", "udonatenMean")
         .Case("ReduceMean", "udonatenMean")
+        .Case("Sqrt", "udonatenSqrt")
         .Default({})
         .str();
   if (family == "udondnn")
