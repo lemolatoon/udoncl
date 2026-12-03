@@ -283,6 +283,21 @@ def DecomposeONNXConvBiasPass : Pass<"udoncl-decompose-onnx-conv-bias", "mlir::M
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
 }
+def DecomposeONNXGemmPass : Pass<"udoncl-decompose-onnx-gemm", "mlir::ModuleOp"> {
+  let summary = "Write an ONNX Gemm as MatMul, Mul and Add";
+  let description = [{
+    Runs on ranked ONNX graphs after udoncl-infer-onnx-shapes. ONNX
+    Gemm(A, B, C) of f32 matrices is alpha * op(A) op(B) + beta * C with C
+    broadcast unidirectionally to [M, N]; PyTorch exports a Linear layer as
+    Gemm with transB = 1 and a 1-D bias. It becomes an ONNX MatMul of op(A)
+    and op(B) (the transpose of a constant is folded; a run-time one is an
+    ONNX Transpose), an ONNX Mul by alpha when alpha is not 1, and an ONNX
+    Add of C (of beta * C, folded for a constant C, when beta is not 1).
+    The product then has every MatMul path, library or synthesized, and the
+    bias is an UdonATen Add that fuses with its readers.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def SimplifyONNXEmptyConcatPass : Pass<"udoncl-simplify-onnx-empty-concat", "mlir::ModuleOp"> {
   let summary = "Remove statically empty operands from ONNX Concat operations";
 }

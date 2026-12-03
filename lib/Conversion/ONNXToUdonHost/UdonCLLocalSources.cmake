@@ -6,6 +6,7 @@ set(VRC_ONNX_LOCAL_PASS_SOURCES
   "${CMAKE_CURRENT_LIST_DIR}/CheckONNXReshapeShapeOperands.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DeduplicateONNXStaticTensors.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXConvBias.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXGemm.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXDepthwiseConv.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXGroupQueryAttention.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXRotaryEmbedding.cpp"

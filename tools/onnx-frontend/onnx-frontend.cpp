@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
   vrc::registerDecomposeONNXSplitPass();
   vrc::registerDecomposeONNXDepthwiseConvPass();
   vrc::registerDecomposeONNXConvBiasPass();
+  vrc::registerDecomposeONNXGemmPass();
   vrc::registerDecomposeONNXRotaryEmbeddingPass();
   vrc::registerDecomposeONNXGroupQueryAttentionPass();
   vrc::registerSimplifyONNXEmptyConcatPass();

@@ -120,6 +120,19 @@ loses its bias input and an ONNX `Add` of the bias as an `[M, 1, ..., 1]`
 tensor follows it, which lowers to UdonATen `udonatenAdd`. Graph validation
 still rejects a Conv that reaches lowering with a bias.
 
+`udoncl-decompose-onnx-gemm` is a graph rewrite between existing owners as
+well. ONNX `Gemm(A, B, C)` is `alpha * op(A) op(B) + beta * C`; PyTorch
+computes a Linear layer (exported as Gemm with transB = 1 and a 1-D bias)
+as ATen `addmm(bias, input, weight.t())`, a cuBLAS GEMM over the bias, and
+the UdonBLAS SGEMM contract has no broadcast bias. The rewrite writes the
+Gemm as an ONNX `MatMul` of `op(A)` and `op(B)` (UdonBLAS SGEMM, or the
+synthesized product beyond the arena kernels; a constant transpose is
+folded, a run-time one is a re-indexing `Transpose`), a `Mul` by alpha when
+alpha is not 1 and an `Add` of `C` (times beta when beta is not 1, folded
+for a constant C), both UdonATen pointwise operators. C broadcasts to
+`[M, N]` with NumPy rules, which include every unidirectional broadcast
+Gemm allows.
+
 A Conv beyond `udondnn_large_convolution_forward` (more than 16384 input,
 filter or output words, more than 256 products per output, or asymmetric
 padding) runs as a synthesized kernel of the ONNX Host instead: a private

@@ -662,10 +662,10 @@ def main():
         onnx_mnist_recovered,
         'vrc.static_physical_resolve_materialization',
     )
-    assert mnist_inventory.count('resource_kind = "allocation"') == 5
-    assert 'context_count = 5 : i32' in mnist_context_plan
-    assert 'allocation_site_count = 5 : i32' in mnist_context_plan
-    assert 'singleton_site_count = 5 : i32' in mnist_context_plan
+    assert mnist_inventory.count('resource_kind = "allocation"') == 4
+    assert 'context_count = 4 : i32' in mnist_context_plan
+    assert 'allocation_site_count = 4 : i32' in mnist_context_plan
+    assert 'singleton_site_count = 4 : i32' in mnist_context_plan
     assert 'shared_site_count = 0 : i32' in mnist_context_plan
     assert 'required_clone_count = 0 : i32' in mnist_context_plan
     # host.c creates each buffer at a call site of its own: no allocation
@@ -683,23 +683,23 @@ def main():
                 f'public_access = "{access}"') in mnist_inventory, name
     assert 'resource_id = 0 : i32' in mnist_inventory
     assert 'resource_id = 1 : i32' in mnist_inventory
-    assert mnist_inventory.count('public = false') == 3
-    assert mnist_assignments.count('texture_id = ') == 5
+    assert mnist_inventory.count('public = false') == 2
+    assert mnist_assignments.count('texture_id = ') == 4
     assert 'resolved_count = 2 : i32' in mnist_public_aliases
     assert mnist_public_aliases.count('resource_kind = "allocation"') == 2
-    # The session plans only the three buffers it owns; host.c plans the two
+    # The session plans only the two buffers it owns; host.c plans the two
     # it binds to the graph.
-    assert 'configured_count = 5 : i32' in mnist_reconciliation
+    assert 'configured_count = 4 : i32' in mnist_reconciliation
     assert 'declared_alias_count = 2 : i32' in mnist_reconciliation
     assert 'resolved_alias_count = 0 : i32' in mnist_reconciliation
     assert 'unresolved_public_count = 0 : i32' in mnist_reconciliation
-    assert 'unresolved_private_count = 5 : i32' in mnist_reconciliation
-    assert 'planned_count = 5 : i32' in mnist_layout
-    assert 'legacy_configured_count = 5 : i32' in mnist_layout
+    assert 'unresolved_private_count = 4 : i32' in mnist_reconciliation
+    assert 'planned_count = 4 : i32' in mnist_layout
+    assert 'legacy_configured_count = 4 : i32' in mnist_layout
     assert 'removable_legacy_count = 0 : i32' in mnist_layout
     assert 'blocker_count = 0 : i32' in mnist_layout
     assert 'ready = true' in mnist_layout
-    assert mnist_layout.count('resource_kind = "allocation"') == 5
+    assert mnist_layout.count('resource_kind = "allocation"') == 4
     assert 'preview = false' in mnist_lowering_readiness
     assert 'applied = true' in mnist_lowering_readiness
     assert 'resource_operands_ready = true' in mnist_lowering_readiness
@@ -709,14 +709,14 @@ def main():
     assert 'dynamic_allocation_count = 0 : i32' in mnist_lowering_readiness
     assert 'dynamic_release_count = 0 : i32' in mnist_lowering_readiness
     assert 'dynamic_resolve_count = 0 : i32' in mnist_lowering_readiness
-    assert 'materialized_count = 5 : i32' in mnist_physical_resolves
-    assert 'checked_count = 5 : i32' in mnist_physical_resolves
+    assert 'materialized_count = 4 : i32' in mnist_physical_resolves
+    assert 'checked_count = 4 : i32' in mnist_physical_resolves
     assert 'unresolved_count = 0 : i32' in mnist_physical_resolves
-    assert 'candidate_count = 5 : i32' in mnist_physical_plan
-    assert 'planned_count = 5 : i32' in mnist_physical_plan
+    assert 'candidate_count = 4 : i32' in mnist_physical_plan
+    assert 'planned_count = 4 : i32' in mnist_physical_plan
     assert 'blocker_count = 0 : i32' in mnist_physical_plan
-    assert mnist_physical_plan.count('resource_id = ') == 5
-    assert mnist_physical_plan.count('texture_id = ') == 5
+    assert mnist_physical_plan.count('resource_id = ') == 4
+    assert mnist_physical_plan.count('texture_id = ') == 4
     assert 'callee = @clCreateBuffer' in mnist_physical_plan
     assert 'callee = @udonclCreateBufferForQueue' in mnist_physical_plan
     assert 'vrc.static_kernel_bindings' in onnx_mnist_recovered
@@ -1146,8 +1146,9 @@ def main():
         ('image', 3136, 'float32', 'input', 8192, 2),
         ('logits', 40, 'float32', 'output', 8192, 2),
     ]
-    # The five allocations of the static lowering: the public image and
-    # logits, then the private intermediates of the generated ONNX binding.
+    # The four allocations of the static lowering: the public image and
+    # logits, then the private intermediates of the generated ONNX binding
+    # (the SGEMM product reuses the storage of the convolution's).
     assert [
         (buffer['name'], buffer['width'], buffer['height'],
          buffer['capacity_bytes'])
@@ -1155,12 +1156,11 @@ def main():
     ] == [
         ('private_3', 8192, 2, 36864),
         ('private_4', 8192, 2, 36864),
-        ('private_5', 8192, 2, 40),
     ]
     assert [
         item['id'] for item in onnx_mnist_manifest['device']['buffers']
-    ] == list(range(1, 6))
-    assert onnx_mnist_manifest['device']['mutable_handle_capacity'] == 5
+    ] == list(range(1, 5))
+    assert onnx_mnist_manifest['device']['mutable_handle_capacity'] == 4
     # 4096 is the synthesized kernel of the fused bias Add and Relu: 9216
     # elements, which the 8192x2 buffer textures of this bundle hold.
     for kernel_id in [221, 231, 232, 234, 4096]:
