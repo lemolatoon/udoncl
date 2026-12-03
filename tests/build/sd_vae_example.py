@@ -163,6 +163,20 @@ class UnetGeneratorTests(unittest.TestCase):
             self.assertEqual(np.frombuffer(raw, "<f4").tolist(), [1.5, -2.0, 0.25])
 
 
+    def test_streamed_model_matches_model_proto(self):
+        import generate_unet_onnx as unet
+        from generate_vae_onnx import graph_proto, model_proto, node_proto, raw_tensor, value_info_proto
+
+        nodes = [node_proto("Identity", ["sample"], ["out"], "out")]
+        initializers = [raw_tensor("w", [300], bytes(1200)), raw_tensor("v", [2], bytes(8))]
+        inputs = [value_info_proto("sample", [2, 4, 8, 8])]
+        outputs = [value_info_proto("out", [2, 4, 8, 8])]
+        want = model_proto(graph_proto("sd15_unet", nodes, initializers, inputs, outputs), opset=17)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "m.onnx"
+            unet.write_model(path, nodes, initializers, inputs, outputs)
+            self.assertEqual(path.read_bytes(), want)
+
 class GateTests(unittest.TestCase):
     EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
 

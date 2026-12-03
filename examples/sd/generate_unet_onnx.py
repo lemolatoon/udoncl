@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import mmap
 from pathlib import Path
 import struct
 import sys
@@ -56,8 +57,8 @@ from generate_vae_onnx import (  # noqa: E402
     attribute_ints,
     attribute_string,
     fixed_latent,
-    graph_proto,
-    model_proto,
+    bytes_field,
+    varint_field,
     node_proto,
     raw_tensor,
     value_info_proto,
@@ -77,7 +78,8 @@ class SafeTensors:
     float32 at once."""
 
     def __init__(self, path: Path):
-        self.data = path.read_bytes()
+        with path.open("rb") as stream:
+            self.data = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
         (length,) = struct.unpack_from("<Q", self.data, 0)
         self.header = json.loads(self.data[8 : 8 + length])
         self.header.pop("__metadata__", None)
@@ -284,6 +286,43 @@ class UNet(Decoder):
         self.nodes.append(node_proto("Identity", [x], ["out"], "out"))
 
 
+def _varint(value):
+    encoded = bytearray()
+    while value >= 0x80:
+        encoded.append((value & 0x7F) | 0x80)
+        value >>= 7
+    encoded.append(value)
+    return bytes(encoded)
+
+
+def write_model(path: Path, nodes, initializers, inputs, outputs, opset=17):
+    """Writes the bytes of model_proto(graph_proto(...)) part by part, so the
+    initializers are never joined into one more copy of the weights."""
+    def field(number, payload):
+        return _varint((number << 3) | 2) + _varint(len(payload))
+
+    parts = [(1, item) for item in nodes] + [(2, None)] + [(5, item) for item in initializers]
+    parts += [(11, item) for item in inputs] + [(12, item) for item in outputs]
+    name = "sd15_unet".encode()
+    size = 0
+    for number, payload in parts:
+        if payload is None:
+            size += len(field(2, name)) + len(name)
+        else:
+            size += len(field(number, payload)) + len(payload)
+    with path.open("wb") as stream:
+        stream.write(varint_field(1, 8) + bytes_field(2, "udoncl"))
+        stream.write(_varint((7 << 3) | 2) + _varint(size))
+        for number, payload in parts:
+            if payload is None:
+                stream.write(field(2, name) + name)
+            else:
+                stream.write(field(number, payload))
+                stream.write(payload)
+        opset_import = bytes_field(1, "") + varint_field(2, opset)
+        stream.write(field(8, opset_import) + opset_import)
+
+
 def fixed_inputs(side, batch):
     """The example's sample, timestep and encoder hidden states."""
     count = batch * 4 * side * side
@@ -310,16 +349,15 @@ def main():
     side, batch = args.latent_side, args.batch
     unet = UNet(read_safetensors(args.weights), args.weight_type, batch)
     unet.build(side)
-    graph = graph_proto(
-        "sd15_unet",
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    write_model(
+        args.output,
         unet.nodes,
         unet.initializers,
         [value_info_proto("sample", [batch, 4, side, side]), value_info_proto("timestep", [1]),
          value_info_proto("encoder_hidden_states", [batch, TOKENS, CONTEXT])],
         [value_info_proto("out", [batch, 4, side, side])],
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_bytes(model_proto(graph, opset=17))
     sample, timestep, context = fixed_inputs(side, batch)
     if args.inputs_raw:
         for name, array in (("sample", sample), ("timestep", timestep), ("context", context)):
