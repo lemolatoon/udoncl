@@ -3,8 +3,8 @@
 
 The same workflow gates the real LFM2.5-1.2B-JP chat example
 (examples/lfm2-chat): its build target lfm2-chat and its gate lfm2chat; and
-the real Stable Diffusion 1.5 VAE decoder example (examples/sd): its build
-target sd-vae and its gate sdvae.
+the real Stable Diffusion 1.5 examples (examples/sd): the VAE decoder
+(build target sd-vae, gate sdvae) and the UNet step (sd-unet, sdunet).
 
 Subcommands (every output lands below --out):
   build      export one exact commit, build the compiler/SDK and the requested
@@ -65,6 +65,7 @@ TARGETS = {
     "tinyllama-chat": "tinyllama-chat",
     "lfm2-chat": "lfm2-chat",
     "sd-vae": "sd-vae",
+    "sd-unet": "sd-unet",
 }
 # The default `build --targets`: every target at the build's --capacity.
 DEFAULT_TARGETS = ("conversation", "chat", "m1-step", "prefill")
@@ -85,7 +86,7 @@ LFM2_CAPACITY = 32768
 # in a fourth example tree, at its default latent of 64 x 64 (a 512 x 512
 # image); it has no context capacity. Its oracle decodes the graph and the
 # fixed latent that the configured tree generated.
-SD_TARGETS = ("sd-vae",)
+SD_TARGETS = ("sd-vae", "sd-unet")
 # The oracle every target is checked against: "real" and "chat" at the
 # build's capacity (the M=1 step sidecars of tests/boundary/
 # tinyllama_real_onnx.py exist for the example's default capacity only), and
@@ -101,6 +102,7 @@ TARGET_ORACLES = {
     "tinyllama-chat": "chat-2k",
     "lfm2-chat": "lfm2-chat",
     "sd-vae": "sd-vae",
+    "sd-unet": "sd-unet",
 }
 ORACLE_CAPACITY = 512
 # The pinned two-turn chat oracle (TINYLLAMA_AOT_CONVERSATION_PLAN.md 6.11).
@@ -590,8 +592,10 @@ def sd_example_configure_command(
     llvm: Path,
     make_program: str,
     weights: Path,
+    unet_weights: Path | None = None,
 ) -> list[str]:
-    """Configures examples/sd at its default latent side."""
+    """Configures examples/sd at its default latent side, with the UNet step
+    when its weights are given."""
     suffix = ".exe" if os.name == "nt" else ""
     return [
         "cmake",
@@ -608,6 +612,7 @@ def sd_example_configure_command(
         f"-DUDONCL_LLVM_LINK_EXECUTABLE={llvm / 'bin' / ('llvm-link' + suffix)}",
         f"-DUDONCL_ONNX_FRONTEND_EXECUTABLE={sdk / 'bin' / ('udoncl-onnx-frontend' + suffix)}",
         f"-DUDONCL_SD_VAE_WEIGHTS={weights}",
+        *([f"-DUDONCL_SD_UNET_WEIGHTS={unet_weights}"] if unet_weights else []),
     ]
 
 
@@ -617,6 +622,23 @@ def sd_vae_oracle_command(source: Path, example: Path, output: Path) -> list:
     return [
         sys.executable, source / "tests/boundary/sd_vae_oracle.py",
         example / "sd_vae_decoder.onnx", example / "sd_latent.bin", output,
+    ]
+
+
+def example_has_unet(example: Path) -> bool:
+    """Whether a configured examples/sd tree has the UNet step."""
+    try:
+        return bool(cmake_cache_value(example, "UDONCL_SD_UNET_WEIGHTS"))
+    except (GateError, OSError):
+        return False
+
+
+def sd_unet_oracle_command(source: Path, example: Path, output: Path) -> list:
+    """The ORT oracle of the sd-unet target: the UNet graph and the raw fixed
+    inputs of the configured example tree."""
+    return [
+        sys.executable, source / "tests/boundary/sd_unet_oracle.py",
+        example / "sd_unet.onnx", str(example / "sd_unet_inputs"), output,
     ]
 
 
@@ -805,18 +827,28 @@ def build_main(args) -> int:
                     timeout=BUILD_STEP_TIMEOUT,
                 )
             want_sd = any(name in SD_TARGETS for name in targets)
-            if want_sd and not (example_sd / "CMakeCache.txt").is_file():
+            want_unet = "sd-unet" in targets
+            has_unet = example_has_unet(example_sd)
+            if want_sd and (
+                not (example_sd / "CMakeCache.txt").is_file() or (want_unet and not has_unet)
+            ):
                 # The pinned weights from the cache only; the gate never
                 # downloads them.
                 sd_weights = last_line(
                     [sys.executable, source / "scripts/fetch_sd15_vae.py", "--offline"],
                     cwd=source, env=environment,
                 )
+                unet_weights = None
+                if want_unet or has_unet:
+                    unet_weights = last_line(
+                        [sys.executable, source / "scripts/fetch_sd15_weights.py", "unet", "--offline"],
+                        cwd=source, env=environment,
+                    )
                 run_logged(
                     sd_example_configure_command(
                         source, example_sd, sdk, llvm,
                         cmake_cache_value(compiler, "CMAKE_MAKE_PROGRAM"),
-                        Path(sd_weights),
+                        Path(sd_weights), Path(unet_weights) if unet_weights else None,
                     ),
                     logs / "example-sd-configure.log", cwd=source, env=environment,
                     timeout=BUILD_STEP_TIMEOUT,
@@ -933,7 +965,16 @@ def build_main(args) -> int:
                         timeout=ORACLE_TIMEOUT,
                     )
                 manifest["oracles"]["lfm2-chat"] = "oracle/lfm2-chat/chat-oracle.json"
-            if want_sd:
+            if want_unet:
+                predicted = oracles / "sd-unet"
+                if not (predicted / "oracle.json").is_file():
+                    run_logged(
+                        sd_unet_oracle_command(source, example_sd, predicted),
+                        logs / "oracle-sd-unet.log", cwd=source, env=environment,
+                        timeout=ORACLE_TIMEOUT,
+                    )
+                manifest["oracles"]["sd-unet"] = "oracle/sd-unet"
+            if "sd-vae" in targets:
                 decoded = oracles / "sd-vae"
                 if not (decoded / "oracle.json").is_file():
                     run_logged(
@@ -1057,6 +1098,14 @@ GATES = {
         "sd_vae",
         "Udoncl.SdVae.Focused.Tests",
         "PublicSdVaeLifecycleTests.GeneratedUSharpBindingDecodesTheFixedLatent",
+    ),
+    # The SD 1.5 UNet step: the noise predicted for its fixed inputs against
+    # the ORT oracle of the same graph and inputs.
+    "sdunet": (
+        "sd-unet",
+        "sd_unet",
+        "Udoncl.SdUnet.Focused.Tests",
+        "PublicSdUnetLifecycleTests.GeneratedUSharpBindingPredictsTheFixedNoise",
     ),
 }
 # The 4096-token artifacts expose the same U# binding, so their gates run the
@@ -1216,6 +1265,9 @@ def session_artifacts(build: Path, manifest: dict, gates: list[str]) -> dict[str
             json.loads(Path(oracle).read_text(encoding="utf-8")).get("turns") or []
         ):
             raise GateError(f"{oracle} has no later turn for the lfm2chat gate")
+    elif target == "sd-unet":
+        result = {"sd_unet_artifact": artifact, "sd_unet_oracle": oracle}
+        required = oracle / "oracle.json"
     elif target in SD_TARGETS:
         result = {"sd_vae_artifact": artifact, "sd_vae_oracle": oracle}
         required = oracle / "oracle.json"

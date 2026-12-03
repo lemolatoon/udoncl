@@ -151,6 +151,26 @@ command = gates.sd_example_configure_command(
 assert command[1:5] == ["-S", str(Path("s") / "examples/sd"), "-B", "e"], command
 assert "-DUDONCL_SD_VAE_WEIGHTS=w.safetensors" in command, command
 assert not any("TINYLLAMA" in item or "LFM2" in item for item in command), command
+# The UNet step shares the examples/sd tree, configured with its weights.
+assert gates.parse_targets("sd-unet,sd-vae") == ["sd-vae", "sd-unet"]
+assert gates.TARGET_ORACLES["sd-unet"] == "sd-unet"
+assert gates.target_capacity("sd-unet", 512) is None
+assert not gates.uses_tinyllama(["sd-unet"])
+assert gates.GATES["sdunet"] == (
+    "sd-unet",
+    "sd_unet",
+    "Udoncl.SdUnet.Focused.Tests",
+    "PublicSdUnetLifecycleTests.GeneratedUSharpBindingPredictsTheFixedNoise",
+)
+command = gates.sd_example_configure_command(
+    Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("w.safetensors"), Path("u.safetensors")
+)
+assert "-DUDONCL_SD_UNET_WEIGHTS=u.safetensors" in command, command
+command = gates.sd_unet_oracle_command(Path("s"), Path("e"), Path("o"))
+assert command[1:] == [
+    Path("s") / "tests/boundary/sd_unet_oracle.py",
+    Path("e") / "sd_unet.onnx", str(Path("e") / "sd_unet_inputs"), Path("o"),
+], command
 command = gates.sd_vae_oracle_command(Path("s"), Path("e"), Path("o"))
 assert command[1:] == [
     Path("s") / "tests/boundary/sd_vae_oracle.py",
@@ -575,6 +595,20 @@ with tempfile.TemporaryDirectory(prefix="udoncl gates run ") as temporary:
         "sd_vae_artifact": str(artifact_sd),
         "sd_vae_oracle": str(oracle_sd),
     }
+    artifact_unet = build / "ex-sd" / "udoncl" / "sd-unet" / "artifact"
+    artifact_unet.mkdir(parents=True)
+    (artifact_unet / "manifest.json").write_text("{}", encoding="utf-8")
+    oracle_unet = build / "oracle" / "sd-unet"
+    oracle_unet.mkdir(parents=True)
+    (oracle_unet / "oracle.json").write_text("{}", encoding="utf-8")
+    assert gates.session_artifacts(
+        build,
+        {
+            "targets": {"sd-unet": {"artifact": artifact_unet.relative_to(build).as_posix()}},
+            "oracles": {"sd-unet": "oracle/sd-unet"},
+        },
+        ["sdunet"],
+    ) == {"sd_unet_artifact": str(artifact_unet), "sd_unet_oracle": str(oracle_unet)}
     assert "no sd-vae artifact" in refused(
         gates.session_artifacts, build, build_manifest_chat, ["sdvae"]
     )
