@@ -120,10 +120,16 @@ def read_words(path):
 class Harness:
     """The tools of one native test and its output directory."""
 
-    def __init__(self, compiler, optimizer, frontend, runner, output, device=None):
+    def __init__(self, compiler, optimizer, frontend, runner, output, device=None, texel_format=None):
         """`device`, when given, is the UDONCL_NATIVE_D3D11_DEVICE of the
         runs (see hardware_device); otherwise the environment's, WARP by
-        default."""
+        default. `texel_format` is the DEVICE_TEXEL_FORMAT of the Unity
+        library the runs stand for: every kernel's HLSL is the one Unity gets
+        in that format (rgba8_unorm by default, one word per texel, or
+        rgba32_float, four)."""
+        self.texel_format = texel_format or "rgba8_unorm"
+        assert self.texel_format in ("rgba8_unorm", "rgba32_float"), self.texel_format
+        self.texel_words = 4 if self.texel_format == "rgba32_float" else 1
         self.compiler = compiler
         self.optimizer = optimizer
         self.frontend = frontend
@@ -243,6 +249,7 @@ class Harness:
                             "words": width * height,
                             "global_size": [width, height, 1],
                             "input_words": sizes[:-1],
+                            **self.texel_config(),
                         }
                     ),
                     encoding="utf-8",
@@ -264,9 +271,14 @@ class Harness:
                 longest = max(sizes[:-1], default=width * height)
                 kernels.append(
                     f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars} {longest}"
+                    f" {self.texel_words}"
                 )
         kernels += self.library_kernels(host, name, len(kernels), text)
         return Host(generic.read_text(encoding="utf-8"), Path(static_data).as_posix()), kernels, partial
+
+    def texel_config(self):
+        """The texel_format entry of a kernel config (none for the default)."""
+        return {} if self.texel_format == "rgba8_unorm" else {"texel_format": self.texel_format}
 
     def device_libraries(self):
         """The linked Device libraries next to the runner (tests/CMakeLists.txt
@@ -326,6 +338,7 @@ class Harness:
         lines = []
         for config in configs:
             kernel, kernel_id = config["kernel"], config["kernel_id"]
+            config.update(self.texel_config())
             path = self.output / f"{name}-{kernel}.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             bundle = self.output / f"{name}-{kernel}-bundle"

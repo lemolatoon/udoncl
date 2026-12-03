@@ -73,6 +73,8 @@ struct Fused {
   uint32_t id, words, width, height, inputs, scalars;
   /// Rows of the input textures (0: height).
   uint32_t inputHeight = 0;
+  /// Words per texel (4: the rgba32_float texel format).
+  uint32_t texelWords = 1;
 };
 
 /// A library kernel drawn from the HLSL a Unity build gets for it: which
@@ -135,6 +137,8 @@ struct Kernels {
                  static_cast<uint32_t>(std::stoul(words[5])),
                  static_cast<uint32_t>(std::stoul(words[6])),
                  static_cast<uint32_t>(std::stoul(words[7]))};
+    if (words.size() > 9)
+      kernel.texelWords = static_cast<uint32_t>(std::stoul(words[9]));
     if (words.size() > 8) {
       size_t inputWords = std::stoul(words[8]);
       size_t rows = (inputWords + kernel.width - 1) / kernel.width;
@@ -192,6 +196,7 @@ struct Kernels {
           kernel.id,   kernel.words, kernel.scalars, name,
           kernel.hlsl, kernel.width, kernel.height,  kernel.inputs};
       binding.inputHeight = kernel.inputHeight;
+      binding.texelWords = kernel.texelWords;
       bindings.push_back(binding);
     }
     librariesDrawn =
