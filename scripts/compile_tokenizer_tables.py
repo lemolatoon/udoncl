@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 
-COMPILER_ABI = 9
+COMPILER_ABI = 10
 # Odd multiplier of the merge index hash; halved for very large token IDs.
 MERGE_HASH_MULTIPLIER = 40503
 REQUIRED_ASSETS = (
@@ -38,6 +38,16 @@ BYTE_LEVEL_SPLIT_PATTERN = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+# The word split of CLIP-style tokenizers, with behavior Removed and invert:
+# the matches are the pieces and the whitespace between them is dropped. Its
+# classes are those of BYTE_LEVEL_SPLIT_PATTERN, \s being space or newline
+# (tests/boundary/udontokenizers_words_oracle.py checks every code point).
+# ByteLevel's own regex (use_regex) keeps each of these pieces whole: a
+# contraction, a letter run, a number or a run of other characters is one
+# match of 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+.
+BYTE_LEVEL_WORDS_PATTERN = r"'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+"
+PRE_TOKENIZER_BYTE_LEVEL_SPLIT = 1
+PRE_TOKENIZER_BYTE_LEVEL_WORDS = 2
 # Scanner classes; the values are UDONTOKENIZERS_SPLIT_CLASS_*.
 SPLIT_CLASSES = ("other", "letter", "number", "space", "newline")
 # Contraction case-fold bits; the values are UDONTOKENIZERS_SPLIT_FOLD_*.
@@ -1009,7 +1019,8 @@ def _write_source(
         ]
     else:
         pre_tokenizer_lines = [
-            "  model->pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT;",
+            "  model->pre_tokenizer = UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_"
+            + ("WORDS;" if split.get("kind") == PRE_TOKENIZER_BYTE_LEVEL_WORDS else "SPLIT;"),
             f"  model->split_class_starts = {symbol}_split_class_starts;",
             f"  model->split_class_values = {symbol}_split_class_values;",
             f"  model->split_class_count = {len(split['ranges'])};",
@@ -1273,7 +1284,8 @@ def _byte_level_alphabet() -> list[str]:
     return characters
 
 
-def _parse_byte_level_pre_tokenizer(tokenizer: dict) -> None:
+def _parse_byte_level_pre_tokenizer(tokenizer: dict) -> int:
+    """The UDONTOKENIZERS_PRE_TOKENIZER_* kind of Sequence[Split, ByteLevel]."""
     pre_tokenizer = tokenizer.get("pre_tokenizer")
     steps = pre_tokenizer.get("pretokenizers") if isinstance(pre_tokenizer, dict) else None
     _require(
@@ -1290,22 +1302,34 @@ def _parse_byte_level_pre_tokenizer(tokenizer: dict) -> None:
     _require(
         isinstance(pattern, dict)
         and list(pattern) == ["Regex"]
-        and pattern["Regex"] == BYTE_LEVEL_SPLIT_PATTERN,
+        and pattern["Regex"] in (BYTE_LEVEL_SPLIT_PATTERN, BYTE_LEVEL_WORDS_PATTERN),
         "unsupported tokenizer Split regex: only "
-        f"{BYTE_LEVEL_SPLIT_PATTERN!r} is supported",
+        f"{BYTE_LEVEL_SPLIT_PATTERN!r} and {BYTE_LEVEL_WORDS_PATTERN!r} are supported",
     )
-    _require(
-        split.get("behavior") == "Isolated" and split.get("invert") is False,
-        "unsupported tokenizer Split: only Isolated behavior without invert is supported",
-    )
+    words = pattern["Regex"] == BYTE_LEVEL_WORDS_PATTERN
+    if words:
+        _require(
+            split.get("behavior") == "Removed" and split.get("invert") is True,
+            "unsupported tokenizer Split: the word pattern needs Removed behavior with invert",
+        )
+    else:
+        _require(
+            split.get("behavior") == "Isolated" and split.get("invert") is False,
+            "unsupported tokenizer Split: only Isolated behavior without invert is supported",
+        )
     # trim_offsets changes only offsets, which UdonTokenizers does not report.
+    # ByteLevel's regex keeps word pieces whole, so use_regex (default true)
+    # may be either there.
+    use_regex = byte_level.get("use_regex", True)
     _require(
         byte_level.get("add_prefix_space") is False
-        and byte_level.get("use_regex") is False
+        and isinstance(use_regex, bool)
+        and (words or use_regex is False)
         and isinstance(byte_level.get("trim_offsets"), bool),
-        "unsupported ByteLevel pre-tokenizer: add_prefix_space and use_regex "
-        "must be false",
+        "unsupported ByteLevel pre-tokenizer: add_prefix_space must be false, "
+        "and use_regex false after the GPT-4-style Split",
     )
+    return PRE_TOKENIZER_BYTE_LEVEL_WORDS if words else PRE_TOKENIZER_BYTE_LEVEL_SPLIT
 
 
 def _parse_byte_level_decoder(tokenizer: dict) -> None:
@@ -1436,7 +1460,7 @@ def _compile_byte_level(
     missing = [name for name in BYTE_LEVEL_REQUIRED_ASSETS if not (bundle / name).is_file()]
     _require(not missing, f"tokenizer bundle is missing: {', '.join(missing)}")
     config = _load_json(bundle / "tokenizer_config.json")
-    _parse_byte_level_pre_tokenizer(tokenizer)
+    pre_tokenizer_kind = _parse_byte_level_pre_tokenizer(tokenizer)
     unicode_normalizer = _parse_unicode_normalizer(tokenizer)
     _require(
         tokenizer.get("truncation") is None and tokenizer.get("padding") is None,
@@ -1505,7 +1529,7 @@ def _compile_byte_level(
         len({(left, right) for left, right, _result, _rank in merges}) == len(merges),
         "tokenizer BPE merges must be unique",
     )
-    split = load_split_classes()
+    split = dict(load_split_classes(), kind=pre_tokenizer_kind)
 
     # The ByteLevel decoder maps each character of a token to its byte, or
     # takes the token's UTF-8 when any character has no byte.
@@ -1554,7 +1578,10 @@ def _compile_byte_level(
         "max_encoder_symbols": max_encoder_symbols,
         "max_piece_code_units": max_piece_code_units,
         "pre_tokenizer": {
-            "pattern": BYTE_LEVEL_SPLIT_PATTERN,
+            "pattern": BYTE_LEVEL_WORDS_PATTERN
+            if pre_tokenizer_kind == PRE_TOKENIZER_BYTE_LEVEL_WORDS
+            else BYTE_LEVEL_SPLIT_PATTERN,
+            "removes_whitespace": pre_tokenizer_kind == PRE_TOKENIZER_BYTE_LEVEL_WORDS,
             "tokenizers": split["tokenizers"],
             "class_range_count": len(split["ranges"]),
             "fold_count": len(split["folds"]),

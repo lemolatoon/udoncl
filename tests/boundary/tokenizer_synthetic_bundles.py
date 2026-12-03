@@ -27,6 +27,26 @@ ISOLATED_PRE_TOKENIZER = {
         {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False},
     ],
 }
+# The word split of the CLIP tokenizer: whitespace is removed and every
+# other character belongs to a piece.
+WORDS_SPLIT = r"'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+"
+
+
+def words_pre_tokenizer(use_regex=None) -> dict:
+    """Sequence[Split(WORDS_SPLIT, Removed, invert), ByteLevel]; use_regex
+    None leaves the ByteLevel option out, as the CLIP tokenizer does."""
+    byte_level = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True}
+    if use_regex is not None:
+        byte_level["use_regex"] = use_regex
+    return {
+        "type": "Sequence",
+        "pretokenizers": [
+            {"type": "Split", "pattern": {"Regex": WORDS_SPLIT}, "behavior": "Removed", "invert": True},
+            byte_level,
+        ],
+    }
+
+
 NFC = {"type": "NFC"}
 WHITESPACE = {"type": "Replace", "pattern": {"Regex": "\\s+"}, "content": " "}
 LOWERCASE = {"type": "Lowercase"}

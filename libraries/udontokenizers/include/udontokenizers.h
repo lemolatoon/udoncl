@@ -34,9 +34,13 @@ typedef enum udontokenizersStatus {
  *   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|
  *    ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
  * matched by a code-point scanner over the split classes below; each match
- * is one BPE word of UTF-8 bytes. */
+ * is one BPE word of UTF-8 bytes. BYTE_LEVEL_WORDS is Sequence[Split(
+ *   's|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+,
+ * Removed, invert), ByteLevel(add_prefix_space=false)], the pre-tokenizer of
+ * CLIP: whitespace is dropped and each match is one BPE word. */
 #define UDONTOKENIZERS_PRE_TOKENIZER_NONE 0
 #define UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT 1
+#define UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS 2
 
 /* Split classes: OTHER is any code point outside the others, LETTER is
  * \p{L}, NUMBER is \p{N}, NEWLINE is CR or LF, SPACE is any other \s. */
@@ -116,7 +120,7 @@ typedef struct udontokenizers_model {
   const int32_t *merge_hash_slots;
   int32_t merge_hash_mask;
   int32_t merge_hash_multiplier;
-  /* One of UDONTOKENIZERS_PRE_TOKENIZER_*. BYTE_LEVEL_SPLIT models have no
+  /* One of UDONTOKENIZERS_PRE_TOKENIZER_*. BYTE_LEVEL_* models have no
    * scalar entries and no normalizer: every character becomes the
    * byte_token_ids of its UTF-8 bytes, and token IDs are below 2^30. Their
    * split classes are ranges: code points from split_class_starts[i]
@@ -295,6 +299,14 @@ udontokenizersStatus_t
 udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
                              udon_string_t input, int32_t *piece_offsets,
                              int32_t capacity, int32_t *piece_count);
+/* As udontokenizersPreTokenizeRaw, with the UTF-16 offset just past each
+ * piece in piece_ends: a pre-tokenizer that removes text (BYTE_LEVEL_WORDS)
+ * leaves gaps between pieces. */
+udontokenizersStatus_t
+udontokenizersPreTokenizeSpansRaw(const udontokenizers_model_t *model,
+                                  udon_string_t input, int32_t *piece_starts,
+                                  int32_t *piece_ends, int32_t capacity,
+                                  int32_t *piece_count);
 
 /* A chat template compiled at build time into per-role literal prefixes and
  * suffixes around the message content plus a generation prompt. Lengths of

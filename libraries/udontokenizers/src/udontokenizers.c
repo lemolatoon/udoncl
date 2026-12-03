@@ -494,7 +494,8 @@ static int32_t valid_model(const udontokenizers_model_t *model) {
     return 0;
   if (!valid_normalizer(model))
     return 0;
-  if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT)
+  if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT ||
+      model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS)
     return model->split_class_count > 0 && model->split_class_starts &&
            model->split_class_values && model->split_class_starts[0] == 0 &&
            model->split_fold_count >= 0 &&
@@ -630,6 +631,81 @@ static void split_reset(udontokenizers_encoder_t *state) {
   state->split_last_is_space = 0;
 }
 
+/* Whether the pre-tokenizer drops the character: \s between words. */
+static int32_t split_removes(const udontokenizers_model_t *model,
+                             uint32_t scalar) {
+  int32_t kind;
+  if (model->pre_tokenizer != UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS)
+    return 0;
+  kind = split_class(model, scalar);
+  return kind == UDONTOKENIZERS_SPLIT_CLASS_SPACE ||
+         kind == UDONTOKENIZERS_SPLIT_CLASS_NEWLINE;
+}
+
+/* Feeds one character of a segment, found at `index`, to the scanner of the
+ * word pieces
+ *   's|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+
+ * whose gaps, runs of \s, are dropped. The contractions are case-sensitive.
+ * After 'r, 'v or 'l the piece start is decided one character late: without
+ * the wanted second letter the apostrophe is a piece of its own and the
+ * letter, at split_last, starts a letter run. */
+static void split_feed_words(const udontokenizers_model_t *model,
+                             udontokenizers_encoder_t *state,
+                             split_sink_t *sink, uint32_t scalar,
+                             int32_t index) {
+  int32_t kind = split_class(model, scalar);
+  for (;;) {
+    int32_t current = state->split_state;
+    if (current == UDONTOKENIZERS_SPLIT_START) {
+      if (kind == UDONTOKENIZERS_SPLIT_CLASS_SPACE ||
+          kind == UDONTOKENIZERS_SPLIT_CLASS_NEWLINE)
+        return;
+      split_mark(sink, index);
+      if (scalar == 0x27)
+        state->split_state = UDONTOKENIZERS_SPLIT_APOSTROPHE;
+      else if (kind == UDONTOKENIZERS_SPLIT_CLASS_LETTER)
+        state->split_state = UDONTOKENIZERS_SPLIT_LETTERS;
+      else if (kind == UDONTOKENIZERS_SPLIT_CLASS_OTHER)
+        state->split_state = UDONTOKENIZERS_SPLIT_OTHERS;
+      return;
+    }
+    if (current == UDONTOKENIZERS_SPLIT_APOSTROPHE) {
+      if (scalar == 0x73 || scalar == 0x74 || scalar == 0x6d ||
+          scalar == 0x64) {
+        state->split_state = UDONTOKENIZERS_SPLIT_START;
+        return;
+      }
+      if (scalar == 0x72 || scalar == 0x76 || scalar == 0x6c) {
+        state->split_state = UDONTOKENIZERS_SPLIT_CONTRACTION;
+        state->split_value = scalar == 0x6c ? 0x6c : 0x65;
+        state->split_last = index;
+        return;
+      }
+      state->split_state = UDONTOKENIZERS_SPLIT_OTHERS;
+      continue;
+    }
+    if (current == UDONTOKENIZERS_SPLIT_CONTRACTION) {
+      if ((int32_t)scalar == state->split_value) {
+        state->split_state = UDONTOKENIZERS_SPLIT_START;
+        return;
+      }
+      split_mark(sink, state->split_last);
+      state->split_state = UDONTOKENIZERS_SPLIT_LETTERS;
+      continue;
+    }
+    if (current == UDONTOKENIZERS_SPLIT_LETTERS) {
+      if (kind == UDONTOKENIZERS_SPLIT_CLASS_LETTER)
+        return;
+      state->split_state = UDONTOKENIZERS_SPLIT_START;
+      continue;
+    }
+    /* UDONTOKENIZERS_SPLIT_OTHERS */
+    if (kind == UDONTOKENIZERS_SPLIT_CLASS_OTHER)
+      return;
+    state->split_state = UDONTOKENIZERS_SPLIT_START;
+  }
+}
+
 /* Feeds one character of a segment, found at `index`, to the scanner of
  *   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|
  *    ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
@@ -643,7 +719,12 @@ static void split_reset(udontokenizers_encoder_t *state) {
 static void split_feed(const udontokenizers_model_t *model,
                        udontokenizers_encoder_t *state, split_sink_t *sink,
                        uint32_t scalar, int32_t index) {
-  int32_t kind = split_class(model, scalar);
+  int32_t kind;
+  if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS) {
+    split_feed_words(model, state, sink, scalar, index);
+    return;
+  }
+  kind = split_class(model, scalar);
   for (;;) {
     int32_t current = state->split_state;
     if (current == UDONTOKENIZERS_SPLIT_START) {
@@ -769,10 +850,15 @@ static void split_feed(const udontokenizers_model_t *model,
 }
 
 /* Ends a segment: the rest of a space run after its last newline is a
- * piece of its own. Pending contractions end as they are. */
-static void split_end(udontokenizers_encoder_t *state, split_sink_t *sink) {
-  if (state->split_state == UDONTOKENIZERS_SPLIT_SPACES &&
-      state->split_has_newline && state->split_run_length)
+ * piece of its own. Pending contractions end as they are, except that a
+ * word piece 'r, 'v or 'l is two pieces. */
+static void split_end(const udontokenizers_model_t *model,
+                      udontokenizers_encoder_t *state, split_sink_t *sink) {
+  if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_WORDS) {
+    if (state->split_state == UDONTOKENIZERS_SPLIT_CONTRACTION)
+      split_mark(sink, state->split_last);
+  } else if (state->split_state == UDONTOKENIZERS_SPLIT_SPACES &&
+             state->split_has_newline && state->split_run_length)
     split_mark(sink, state->split_run_start);
   split_reset(state);
 }
@@ -781,13 +867,13 @@ static void split_end_encoder(const udontokenizers_model_t *model,
                               udontokenizers_encoder_t *encoder,
                               int32_t *workspace) {
   split_sink_t sink;
-  if (model->pre_tokenizer != UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT)
+  if (model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_NONE)
     return;
   sink.words = workspace;
   sink.list = 0;
   sink.count = 0;
   sink.capacity = 0;
-  split_end(encoder, &sink);
+  split_end(model, encoder, &sink);
 }
 
 static udontokenizersStatus_t fail(udontokenizers_encoder_t *encoder,
@@ -822,8 +908,7 @@ encoder_scan(const udontokenizers_model_t *model,
     stop = position + max_code_units;
   prepend = model->normalizer_prepend_scalar;
   replace_from = model->normalizer_replace_from_scalar;
-  byte_level =
-      model->pre_tokenizer == UDONTOKENIZERS_PRE_TOKENIZER_BYTE_LEVEL_SPLIT;
+  byte_level = model->pre_tokenizer != UDONTOKENIZERS_PRE_TOKENIZER_NONE;
   sink.words = workspace;
   sink.list = 0;
   sink.count = 0;
@@ -834,7 +919,7 @@ encoder_scan(const udontokenizers_model_t *model,
                                       length, position, scalar, kind);
     if (added >= 0) {
       if (byte_level)
-        split_end(encoder, &sink);
+        split_end(model, encoder, &sink);
       status =
           append_symbol(encoder, workspace, -1 - model->added_token_ids[added]);
       if (status != UDONTOKENIZERS_STATUS_SUCCESS)
@@ -859,9 +944,11 @@ encoder_scan(const udontokenizers_model_t *model,
       /* ByteLevel: the character's UTF-8 bytes, then the scanner, which may
        * mark this character's first symbol or an earlier one. */
       int32_t first = encoder->count;
-      status = append_fallback(model, encoder, workspace, scalar);
-      if (status != UDONTOKENIZERS_STATUS_SUCCESS)
-        return fail(encoder, status);
+      if (!split_removes(model, scalar)) {
+        status = append_fallback(model, encoder, workspace, scalar);
+        if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+          return fail(encoder, status);
+      }
       split_feed(model, encoder, &sink, scalar, first);
       continue;
     }
@@ -1416,15 +1503,19 @@ udontokenizersEncodeRaw(const udontokenizers_model_t *model,
                 output_count, workspace, workspace_words);
 }
 
-udontokenizersStatus_t
-udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
-                             udon_string_t input, int32_t *piece_offsets,
-                             int32_t capacity, int32_t *piece_count) {
+/* The pieces of `input`: their starts, and their ends when `piece_ends` is
+ * not null. A piece ends at the next start, at a removed character or at
+ * the end of the text. */
+static udontokenizersStatus_t
+pre_tokenize(const udontokenizers_model_t *model, udon_string_t input,
+             int32_t *piece_starts, int32_t *piece_ends, int32_t capacity,
+             int32_t *piece_count) {
   udontokenizers_encoder_t state;
   split_sink_t sink;
   int32_t length;
   int32_t position;
-  if (!model || !piece_offsets || !piece_count || capacity < 0)
+  int32_t piece;
+  if (!model || !piece_starts || !piece_count || capacity < 0)
     return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
 #if !(defined(__clang__) && defined(__SPIR__))
   if (!input)
@@ -1433,7 +1524,7 @@ udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
   if (!valid_model(model))
     return UDONTOKENIZERS_STATUS_INVALID_MODEL;
   length = udonStringLength(input);
-  sink.words = piece_offsets;
+  sink.words = piece_starts;
   sink.list = 1;
   sink.count = 0;
   sink.capacity = capacity;
@@ -1458,12 +1549,43 @@ udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
       }
       split_feed(model, &state, &sink, scalar, start);
     }
-    split_end(&state, &sink);
+    split_end(model, &state, &sink);
   }
   if (sink.count > capacity)
     return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
+  if (piece_ends) {
+    /* Removed characters are BMP code units (\s). */
+    for (piece = 0; piece < sink.count; ++piece) {
+      int32_t limit = piece + 1 < sink.count ? piece_starts[piece + 1] : length;
+      for (position = piece_starts[piece];
+           position < limit &&
+           !split_removes(model,
+                          (uint32_t)udonStringCodeUnitAt(input, position));
+           ++position) {
+      }
+      piece_ends[piece] = position;
+    }
+  }
   *piece_count = sink.count;
   return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
+udontokenizersStatus_t
+udontokenizersPreTokenizeRaw(const udontokenizers_model_t *model,
+                             udon_string_t input, int32_t *piece_offsets,
+                             int32_t capacity, int32_t *piece_count) {
+  return pre_tokenize(model, input, piece_offsets, 0, capacity, piece_count);
+}
+
+udontokenizersStatus_t
+udontokenizersPreTokenizeSpansRaw(const udontokenizers_model_t *model,
+                                  udon_string_t input, int32_t *piece_starts,
+                                  int32_t *piece_ends, int32_t capacity,
+                                  int32_t *piece_count) {
+  if (!piece_ends)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+  return pre_tokenize(model, input, piece_starts, piece_ends, capacity,
+                      piece_count);
 }
 
 udontokenizersStatus_t

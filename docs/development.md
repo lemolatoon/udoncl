@@ -76,6 +76,10 @@ per-code-point classes and contraction case folds recorded from the pinned
 installed `tokenizers` again and fails if they differ; after a deliberate
 `tokenizers` upgrade, re-record them with
 `python scripts/compile_tokenizer_tables.py --probe-split-classes`.
+The same classes drive the word Split of CLIP-style tokenizers
+(`'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+`, Removed with
+invert); the `udontokenizers-words-oracle` test compares its pieces and
+token IDs with `tokenizers` on every code point.
 Likewise `scripts/tokenizer_normalizer_tables.json` records the Unicode data
 of the NFC, `Replace(\s+)` and Lowercase normalizers (canonical
 decompositions, combining classes, compositions, lowercase mappings and the
