@@ -71,23 +71,36 @@ TOKENS = 77
 TIMESTEP = 981.0
 
 
-def read_safetensors(path: Path):
-    """Every tensor as float32 bytes (fp16 and fp32 files)."""
-    data = path.read_bytes()
-    (length,) = struct.unpack_from("<Q", data, 0)
-    header = json.loads(data[8 : 8 + length])
-    header.pop("__metadata__", None)
-    base = 8 + length
-    tensors = {}
-    for name, entry in header.items():
+class SafeTensors:
+    """The tensors of a safetensors file, each read as float32 bytes when it
+    is used (fp16 and fp32 files), so that the whole file never exists in
+    float32 at once."""
+
+    def __init__(self, path: Path):
+        self.data = path.read_bytes()
+        (length,) = struct.unpack_from("<Q", self.data, 0)
+        self.header = json.loads(self.data[8 : 8 + length])
+        self.header.pop("__metadata__", None)
+        self.base = 8 + length
+        for name, entry in self.header.items():
+            if entry["dtype"] not in ("F16", "F32"):
+                raise RuntimeError(f"{name} is {entry['dtype']}, expected F16 or F32")
+
+    def __contains__(self, name):
+        return name in self.header
+
+    def __getitem__(self, name):
+        entry = self.header[name]
         start, end = entry["data_offsets"]
-        raw = data[base + start : base + end]
+        raw = self.data[self.base + start : self.base + end]
         if entry["dtype"] == "F16":
             raw = np.frombuffer(raw, "<f2").astype("<f4").tobytes()
-        elif entry["dtype"] != "F32":
-            raise RuntimeError(f"{name} is {entry['dtype']}, expected F16 or F32")
-        tensors[name] = (tuple(entry["shape"]), raw)
-    return tensors
+        return tuple(entry["shape"]), raw
+
+
+def read_safetensors(path: Path):
+    """Every tensor as float32 bytes, converted when it is read."""
+    return SafeTensors(path)
 
 
 class UNet(Decoder):
