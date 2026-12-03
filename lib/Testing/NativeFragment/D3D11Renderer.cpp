@@ -76,6 +76,7 @@ struct Device {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   std::string name;
+  bool shared = false;
 };
 Device createWarp() {
   Device result;
@@ -123,6 +124,7 @@ Device createHardware(const std::string &wanted) {
                           &requested, 1, D3D11_SDK_VERSION, &result.device,
                           &actual, &result.context));
   result.name = "Direct3D11 " + narrow(desc.Description) + " (hardware)";
+  result.shared = true;
   return result;
 }
 Device openDevice() {
@@ -168,38 +170,12 @@ class Renderer final : public FragmentRenderer {
   ComPtr<ID3D11Buffer> uniform;
   ComPtr<ID3D11RasterizerState> raster;
   std::string name;
+  bool transient = false;
   void verify(HRESULT result) const { check(result, device.Get()); }
-
-public:
-  explicit Renderer(const std::string &path, uint32_t x = 0, uint32_t y = 1,
-                    uint32_t inputsRequested = 1, uint32_t wordsPerTexel = 1,
-                    uint32_t inputRows = 0)
-      : width(x ? x : 1), height(y), inputCount(x ? inputsRequested : 0),
-        texelWords(wordsPerTexel), inputHeight(inputRows ? inputRows : y),
-        gather(x != 0) {
-    if (!height || uint64_t(width) * height > vrc::vrcgpu::gatherMaxWords ||
-        uint64_t(width) * inputHeight > vrc::vrcgpu::gatherMaxWords ||
-        inputCount > 13 || (gather && !inputCount) ||
-        (texelWords != 1 && texelWords != 4) || width % texelWords != 0)
-      throw std::runtime_error("gather extent exceeds supported profile");
-    Device opened = openDevice();
-    device = opened.device;
-    context = opened.context;
-    name = opened.name;
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-      throw std::runtime_error("cannot read HLSL");
-    auto pixel = compile(std::string(std::istreambuf_iterator<char>(file), {}),
-                         "frag", "ps_5_0");
-    auto triangle = compile(
-        "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id "
-        "== 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }",
-        "vert", "vs_5_0");
-    verify(device->CreatePixelShader(
-        pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &fragment));
-    verify(device->CreateVertexShader(triangle->GetBufferPointer(),
-                                      triangle->GetBufferSize(), nullptr,
-                                      &vertex));
+  // The target, staging and input textures. A hardware renderer creates them
+  // for each draw and releases them after the readback, so the GPU holds one
+  // kernel's textures at a time rather than every kernel's at once.
+  void allocate() {
     D3D11_TEXTURE2D_DESC texture{};
     texture.Width = width / texelWords;
     texture.Height = height;
@@ -226,6 +202,52 @@ public:
     texture.Usage = D3D11_USAGE_STAGING;
     texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     verify(device->CreateTexture2D(&texture, nullptr, &staging));
+  }
+  void release() {
+    ID3D11ShaderResourceView *nullViews[15]{};
+    context->PSSetShaderResources(0, inputCount, nullViews);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    view.Reset();
+    target.Reset();
+    staging.Reset();
+    inputViews.clear();
+    inputs.clear();
+    context->Flush();
+  }
+
+public:
+  explicit Renderer(const std::string &path, uint32_t x = 0, uint32_t y = 1,
+                    uint32_t inputsRequested = 1, uint32_t wordsPerTexel = 1,
+                    uint32_t inputRows = 0)
+      : width(x ? x : 1), height(y), inputCount(x ? inputsRequested : 0),
+        texelWords(wordsPerTexel), inputHeight(inputRows ? inputRows : y),
+        gather(x != 0) {
+    if (!height || uint64_t(width) * height > vrc::vrcgpu::gatherMaxWords ||
+        uint64_t(width) * inputHeight > vrc::vrcgpu::gatherMaxWords ||
+        inputCount > 13 || (gather && !inputCount) ||
+        (texelWords != 1 && texelWords != 4) || width % texelWords != 0)
+      throw std::runtime_error("gather extent exceeds supported profile");
+    Device opened = openDevice();
+    device = opened.device;
+    context = opened.context;
+    name = opened.name;
+    transient = opened.shared;
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+      throw std::runtime_error("cannot read HLSL");
+    auto pixel = compile(std::string(std::istreambuf_iterator<char>(file), {}),
+                         "frag", "ps_5_0");
+    auto triangle = compile(
+        "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id "
+        "== 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0.0, 1.0); }",
+        "vert", "vs_5_0");
+    verify(device->CreatePixelShader(
+        pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &fragment));
+    verify(device->CreateVertexShader(triangle->GetBufferPointer(),
+                                      triangle->GetBufferSize(), nullptr,
+                                      &vertex));
+    if (!transient)
+      allocate();
     D3D11_BUFFER_DESC buffer{};
     buffer.ByteWidth = 64;
     buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -255,6 +277,8 @@ public:
         (!destination.empty() &&
          (!gather || destination.size() != targetBytes)))
       throw std::runtime_error("invalid fragment input/payload size");
+    if (transient)
+      allocate();
     uint8_t data[64]{};
     if (!scalars.empty())
       std::memcpy(data, scalars.data(), scalars.size());
@@ -277,6 +301,12 @@ public:
                                  width * 4, 0);
     else if (texelWords == 1)
       context->ClearRenderTargetView(view.Get(), clear);
+    else if (transient) {
+      // A new texture's contents are undefined on hardware; WARP's start at
+      // zero.
+      float zero[4]{};
+      context->ClearRenderTargetView(view.Get(), zero);
+    }
     ID3D11RenderTargetView *rt = view.Get();
     context->OMSetRenderTargets(1, &rt, nullptr);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
@@ -300,6 +330,8 @@ public:
                       size_t(row) * mapped.RowPitch,
                   size_t(width) * 4);
     context->Unmap(staging.Get(), 0);
+    if (transient)
+      release();
     return result;
   }
 };
