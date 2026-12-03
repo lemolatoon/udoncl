@@ -1,4 +1,5 @@
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Analysis/HostStorageLiveness.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Support/HostStorageType.h"
@@ -12,6 +13,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <cstdint>
@@ -126,6 +128,55 @@ struct PlannedValue {
   std::set<int32_t> resumePCs;
   int32_t slot = -1;
 };
+
+/// The pairs of planned values (`plannedKeys`, each with its interned
+/// physical frame storage key) that share a key and are live at once at some
+/// operation of `function`: both among the values
+/// LivenessBlockInfo::currentlyLiveValues reports at that operation, or its
+/// planned operands and results.
+DenseMap<Value, llvm::DenseSet<Value>>
+interferingFrameValues(Operation *function, const Liveness &liveness,
+                       const DenseMap<Value, unsigned> &plannedKeys,
+                       const DenseMap<Value, int32_t> &valueIds) {
+  DenseMap<Value, llvm::DenseSet<Value>> interference;
+  auto addPair = [&](Value left, Value right) {
+    if (left == right || plannedKeys.lookup(left) != plannedKeys.lookup(right))
+      return;
+    interference[left].insert(right);
+    interference[right].insert(left);
+  };
+  auto before = [&](Value left, Value right) {
+    return valueIds.lookup(left) < valueIds.lookup(right);
+  };
+  ::vrc::forEachSimultaneouslyLive(
+      function, liveness,
+      [&](Value value) -> std::optional<unsigned> {
+        auto found = plannedKeys.find(value);
+        if (found == plannedKeys.end())
+          return std::nullopt;
+        return found->second;
+      },
+      before, addPair,
+      [&](Operation *operation, ArrayRef<Value> live) {
+        // The planned operands and results are live here already; one that
+        // is not is paired here.
+        SmallVector<Value> extra;
+        auto addExtra = [&](Value value) {
+          if (plannedKeys.contains(value) && !llvm::is_contained(live, value) &&
+              !llvm::is_contained(extra, value))
+            extra.push_back(value);
+        };
+        llvm::for_each(operation->getOperands(), addExtra);
+        llvm::for_each(operation->getResults(), addExtra);
+        for (auto [index, value] : llvm::enumerate(extra)) {
+          for (Value other : live)
+            addPair(value, other);
+          for (Value other : ArrayRef<Value>(extra).drop_front(index + 1))
+            addPair(value, other);
+        }
+      });
+  return interference;
+}
 
 struct ObjectStorage {
   std::string state;
@@ -530,43 +581,17 @@ struct PrepareUdonAsyncRuntimePass
                    });
         DenseMap<Value, llvm::DenseSet<Value>> interference;
         if (!annotateResultIds) {
-          llvm::DenseSet<Value> planned;
+          llvm::StringMap<unsigned> keyIds;
+          DenseMap<Value, unsigned> plannedKeys;
           for (const PlannedValue &value : values)
-            planned.insert(value.value);
-          function.walk([&](Operation *operation) {
-            const LivenessBlockInfo *blockInfo =
-                liveness.getLiveness(operation->getBlock());
-            if (!blockInfo)
-              return;
-            SmallVector<Value> simultaneous;
-            for (Value value : blockInfo->currentlyLiveValues(operation))
-              if (planned.contains(value))
-                simultaneous.push_back(value);
-            for (Value operand : operation->getOperands())
-              if (planned.contains(operand))
-                simultaneous.push_back(operand);
-            for (Value result : operation->getResults())
-              if (planned.contains(result))
-                simultaneous.push_back(result);
-            llvm::sort(simultaneous, [&](Value left, Value right) {
-              return valueIds.lookup(left) < valueIds.lookup(right);
-            });
-            simultaneous.erase(
-                std::unique(simultaneous.begin(), simultaneous.end()),
-                simultaneous.end());
-            for (auto [leftIndex, left] : llvm::enumerate(simultaneous)) {
-              std::string leftKey =
-                  physicalFrameStorageKey(left.getType(), module.getContext());
-              for (Value right :
-                   ArrayRef<Value>(simultaneous).drop_front(leftIndex + 1)) {
-                if (leftKey != physicalFrameStorageKey(right.getType(),
-                                                       module.getContext()))
-                  continue;
-                interference[left].insert(right);
-                interference[right].insert(left);
-              }
-            }
-          });
+            plannedKeys[value.value] =
+                keyIds
+                    .try_emplace(physicalFrameStorageKey(value.value.getType(),
+                                                         module.getContext()),
+                                 keyIds.size())
+                    .first->second;
+          interference =
+              interferingFrameValues(function, liveness, plannedKeys, valueIds);
         }
         int32_t slotCount = 0;
         if (!annotateResultIds) {
