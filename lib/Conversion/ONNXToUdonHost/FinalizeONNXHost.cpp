@@ -1783,8 +1783,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       if (output)
         publicOutputBuffers[index] = token;
       // A node that produces the tensor writes the first buffer bound to
-      // it; a graph input keeps its own.
-      if (!sessionTokens[tensorIndex])
+      // it; a graph input keeps its own, and a constant its static tensor.
+      if (!sessionTokens[tensorIndex] &&
+          (!output || graph.tensors[tensorIndex].staticResourceId < 0))
         sessionTokens[tensorIndex] = token;
     };
     for (auto [inputIndex, tensorIndex] : llvm::enumerate(graph.inputs))
@@ -1881,6 +1882,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       sessionTokens[tensorIndex] = resolvePhysicalBuffer(handle);
     }
     for (unsigned tensorIndex : resolvedTensors) {
+      if (!sessionTokens[tensorIndex] &&
+          graph.tensors[tensorIndex].staticResourceId >= 0)
+        continue;
       if (!sessionTokens[tensorIndex])
         return emitError(location)
                << "ONNX Device session run did not resolve tensor "

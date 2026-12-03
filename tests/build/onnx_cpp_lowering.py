@@ -290,7 +290,10 @@ static_host = subprocess.run(
 assert static_host.returncode == 0, (static_host.stdout, static_host.stderr)
 assert "udoncl.static_tensors" in static_host.stdout
 assert "__udon_onnx_static_1" not in static_host.stdout
-assert "call @__vrc_opencl_static_tensor" not in static_host.stdout
+# The graph output is the constant: the run copies its static tensor into
+# the bound output buffer.
+assert "call @__vrc_opencl_static_tensor" in static_host.stdout
+assert "call @__vrc_opencl_buffer_copy" in static_host.stdout
 assert "call @udonclAdoptStaticBuffer" not in static_host.stdout
 assert "@__udon_onnx_device_buffer_1" not in static_host.stdout
 assert "__udon_onnx_device_buffer_owned_" not in static_host.stdout

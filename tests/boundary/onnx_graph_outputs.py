@@ -4,8 +4,9 @@ usage: onnx_graph_outputs.py COMPILER OPTIMIZER FRONTEND RUNNER OUTPUT [CASE...]
 
 Every graph output has a buffer bound of its own. An output that is a
 graph input (an Identity graph, or an operation the compiler folds away,
-such as Pow(x, 1)) or the same tensor as an earlier output must still be
-written: the run copies it into its bound buffer.
+such as Pow(x, 1)), a constant (Pow(x, 0) folds to ones) or the same
+tensor as an earlier output must still be written: the run copies it into
+its bound buffer.
 """
 
 from __future__ import annotations
@@ -69,6 +70,14 @@ def repeated_output():
         helper.make_node("Identity", ["square"], ["again"]),
     ]
     check(cases.make_case("repeated_output", nodes, {"x": x}, ["square", "again"]))
+
+
+@case
+def constant_output():
+    """The output folds to a constant: Pow(x, 0) is ones."""
+    x = np.linspace(-1.0, 1.0, 12, dtype=np.float32).reshape(3, 4)
+    nodes = [helper.make_node("Pow", ["x", "zero"], ["y"])]
+    check(cases.make_case("constant_output", nodes, {"x": x}, ["y"], {"zero": np.array(0.0, np.float32)}))
 
 
 for name in selected or CASES:
