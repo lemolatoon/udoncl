@@ -91,6 +91,36 @@ Self-attention at a 64 x 64 latent has scores of 268435456 words; the
 compiler computes them in chunks of four (batch, head) pairs, each one
 Device buffer.
 
+## Text encoder
+
+With `-DUDONCL_SD_TEXT_ENCODER_WEIGHTS=<model.fp16.safetensors>`
+(`python scripts/fetch_sd15_weights.py text_encoder`) and
+`-DUDONCL_SD_TOKENIZER_DIRECTORY=<CLIP tokenizer>`
+(`python scripts/fetch_clip_tokenizer.py`) the project also builds
+`sd-text-encoder`: the CLIP ViT-L/14 text encoder in `sd_text_encoder.c`,
+whose U# binding is `UdonclSdTextEncoderBinding` (program
+`sd_text_encoder`). The Host tokenizes the empty prompt and
+`UDONCL_SD_PROMPT` with the CLIP tokenizer of UdonTokenizers, compiled from
+the tokenizer files (`clip_tokenizer.h`), as diffusers does: BOS, the text,
+EOS, truncated and padded with the pad token to 77 tokens. The encoder
+returns `last_hidden_state` for both, the `context` of the UNet step.
+`generate_text_encoder_onnx.py` writes transformers' `CLIPTextModel` at
+configure time (NumPy only); `UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE` stores its
+linear weights as `int4` by default (blocks of 32 input channels, as the
+UNet's), `int8` or `float32`. The embeddings and LayerNorm parameters stay
+float32.
+
+| Export | Meaning |
+| --- | --- |
+| `initialize` | Creates the session, binds `input_ids` and `hidden_states`, and begins tokenizing |
+| `tokenize` | Does a bounded slice of tokenizer work on the Host; returns 1 while work is pending, 0 once the token IDs are ready, or -status |
+| `run` | Uploads the token IDs to `input_ids` and encodes them; returns once the run is enqueued |
+| `read_token_ids` | Copies the 2 x 77 token IDs to an `int[]`; returns their number or -status |
+| `dispose` | Releases the session and the buffers |
+
+`input_ids` is int64 `2 x 77` (row 0 the empty prompt, row 1 the prompt)
+and `hidden_states` float32 `2 x 77 x 768`.
+
 ## Native runs
 
 `run_native.py` compiles a generated or exported model with the tools of a

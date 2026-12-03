@@ -196,6 +196,7 @@ class PromptTests(unittest.TestCase):
             generator.write_prompt_header(header, "a café \U0001f600")
             text = header.read_text(encoding="utf-8")
         self.assertIn("#define SD_PROMPT_LENGTH 9", text)
+        self.assertIn("static const uint16_t sd_prompt_units[9]", text)
         body = text.split("sd_prompt_units", 1)[1].split("{", 1)[1].split("}", 1)[0]
         units = [int(item.strip().rstrip("u"), 16) for item in body.split(",") if item.strip()]
         self.assertEqual(units, [0x61, 0x20, 0x63, 0x61, 0x66, 0xE9, 0x20, 0xD83D, 0xDE00])
@@ -207,6 +208,20 @@ class PromptTests(unittest.TestCase):
                           "--prompt-json", str(directory / "p.json"))
             prompts = json.loads((directory / "p.json").read_text(encoding="utf-8"))["prompts"]
         self.assertEqual(prompts, ["", "a photograph of an astronaut riding a horse"])
+
+
+class ExampleTests(unittest.TestCase):
+    def test_cmake_builds_the_host_with_the_clip_tokenizer(self):
+        cmake = (ROOT / "examples/sd/CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("set(UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE int4 CACHE STRING", cmake)
+        self.assertIn("--weight-type ${UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE}", cmake)
+        self.assertIn("SYMBOL clip_tokenizer", cmake)
+        self.assertIn("udoncl_add_unity_library(sd-text-encoder", cmake)
+        host = (ROOT / "examples/sd/sd_text_encoder.c").read_text(encoding="utf-8")
+        for required in ('UDONCL_PROGRAM("sd_text_encoder")', "UDONCL_PUBLIC(long) cl_mem input_ids",
+                         "UDONCL_PUBLIC(float) cl_mem hidden_states", "udontokenizersEncoderFinishPaddedRaw(",
+                         "CLIP_TOKENIZER_PAD_TOKEN_ID", '"last_hidden_state"'):
+            self.assertIn(required, host)
 
 
 class OracleTests(unittest.TestCase):

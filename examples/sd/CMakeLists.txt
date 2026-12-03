@@ -137,3 +137,73 @@ if(UDONCL_SD_UNET_WEIGHTS)
       UdonATen::UdonATen
       UdonBLAS::UdonBLAS)
 endif()
+
+# The text encoder (sd_text_encoder.c), when its weights and the CLIP
+# tokenizer are given (scripts/fetch_sd15_weights.py text_encoder and
+# scripts/fetch_clip_tokenizer.py): the Host tokenizes the empty prompt and
+# UDONCL_SD_PROMPT with the CLIP tokenizer (padded to 77 tokens) and encodes
+# both, batch 2, into the text conditioning of the UNet.
+set(UDONCL_SD_TEXT_ENCODER_WEIGHTS "" CACHE FILEPATH
+  "The SD 1.5 text encoder fp16 safetensors file (scripts/fetch_sd15_weights.py text_encoder)")
+set(UDONCL_SD_TOKENIZER_DIRECTORY "" CACHE PATH
+  "The CLIP ViT-L/14 tokenizer files (scripts/fetch_clip_tokenizer.py)")
+set(UDONCL_SD_PROMPT "a photograph of an astronaut riding a horse" CACHE STRING
+  "The prompt the text encoder example encodes")
+set(UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE int4 CACHE STRING
+  "Stored type of the text encoder's linear weights: int4 (blocks of 32 input channels), int8 or float32")
+set_property(CACHE UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE PROPERTY STRINGS int4 int8 float32)
+if(NOT UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE MATCHES "^(int4|int8|float32)$")
+  message(FATAL_ERROR "UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE must be int4, int8 or float32")
+endif()
+if(UDONCL_SD_TEXT_ENCODER_WEIGHTS)
+  if(NOT EXISTS "${UDONCL_SD_TEXT_ENCODER_WEIGHTS}")
+    message(FATAL_ERROR "UDONCL_SD_TEXT_ENCODER_WEIGHTS does not exist")
+  endif()
+  if(NOT UDONCL_SD_TOKENIZER_DIRECTORY OR
+     NOT EXISTS "${UDONCL_SD_TOKENIZER_DIRECTORY}/tokenizer.json")
+    message(FATAL_ERROR "Set UDONCL_SD_TOKENIZER_DIRECTORY to the CLIP tokenizer files")
+  endif()
+  find_package(UdonTokenizers 0.1 CONFIG REQUIRED)
+  set(text_encoder_model "${CMAKE_CURRENT_BINARY_DIR}/sd_text_encoder.onnx")
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/generate_text_encoder_onnx.py"
+            "${UDONCL_SD_TEXT_ENCODER_WEIGHTS}" -o "${text_encoder_model}"
+            --batch 2 --weight-type ${UDONCL_SD_TEXT_ENCODER_WEIGHT_TYPE}
+            --prompt "${UDONCL_SD_PROMPT}"
+            --prompt-header "${CMAKE_CURRENT_BINARY_DIR}/sd_prompt.h"
+            --prompt-json "${CMAKE_CURRENT_BINARY_DIR}/sd_prompts.json"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE stdout
+    ERROR_VARIABLE stderr)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "SD text encoder ONNX generation failed:
+${stdout}${stderr}")
+  endif()
+  udoncl_add_onnx_host_library(sd_text_encoder_model MODEL "${text_encoder_model}")
+  target_include_directories(sd_text_encoder_model INTERFACE
+    "${UdonBLAS_INCLUDE_DIRS}"
+    "${UdonDNN_INCLUDE_DIRS}"
+    "${UdonATen_INCLUDE_DIRS}")
+  # The Host C file, compiled next to the tokenizer tables
+  # (clip_tokenizer.h) generated from the tokenizer files at build time.
+  udontokenizers_add_huggingface_model(sd_text_encoder_host
+    TOKENIZER_DIRECTORY "${UDONCL_SD_TOKENIZER_DIRECTORY}"
+    SYMBOL clip_tokenizer
+    SOURCES sd_text_encoder.c)
+  target_include_directories(sd_text_encoder_host INTERFACE
+    "${UdonONNXRuntime_INCLUDE_DIRS}"
+    "${CMAKE_CURRENT_BINARY_DIR}")
+  udoncl_add_unity_library(sd-text-encoder
+    DEVICE_TEXEL_FORMAT rgba32_float
+    OMIT_INTERMEDIATE_IR
+    HOST_LIBRARIES
+      sd_text_encoder_model
+      sd_text_encoder_host
+      UdonONNXRuntime::UdonONNXRuntime
+      UdonTokenizers::UdonTokenizers
+    LIBRARIES
+      UdonONNXOperators::UdonONNXOperators
+      UdonATen::UdonATen
+      UdonBLAS::UdonBLAS)
+endif()
