@@ -91,6 +91,10 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
 /// Leading inputs of a node of `kind` that are tensors of values; the
 /// remaining inputs (Slice bounds, shapes) are static parameters.
 unsigned deviceFusionValueOperands(DeviceFusionKind kind);
+/// The tensor of value operand `index` of `node`, or -1 when it is absent:
+/// an optional input left empty or past the inputs the node has (a
+/// DequantizeLinear without a zero point may have two inputs).
+int64_t deviceFusionOperandTensor(const NodeRecord &node, unsigned index);
 
 /// One value operand of a node of a fusion group.
 struct DeviceFusionOperand {

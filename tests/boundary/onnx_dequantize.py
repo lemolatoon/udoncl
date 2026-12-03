@@ -6,11 +6,14 @@ DequantizeLinear (ATen dequantize of a per-tensor or per-channel affine
 quantized tensor) of a constant int8 or uint8 tensor computes
 (x - zero_point) * scale in float32, with one scale and zero point for the
 whole tensor or one per index of `axis`, and a zero point of 0 when it is
-absent. It is a per-element node of the synthesized kernels that reads the
-packed bytes of its static tensor and fuses like the other per-element
-nodes; a Conv or MatMul reads the f32 weight it writes. Every other
-DequantizeLinear (blocked, another element or scale type, a quantized
-tensor that is not a constant) is rejected at compile time.
+absent; opset 21 blocks of block_size consecutive elements along `axis`
+share a scale (and zero point), and int4/uint4 values are packed two to a
+byte, low nibble first. It is a per-element node of the synthesized
+kernels that reads the packed bytes of its static tensor and fuses like
+the other per-element nodes; a Conv or MatMul reads the f32 weight it
+writes. Every other
+DequantizeLinear (another element or scale type, a quantized tensor that
+is not a constant) is rejected at compile time.
 """
 
 from __future__ import annotations
@@ -169,34 +172,79 @@ def conv_weight():
     )
 
 
+def blocked(name, shape, element, axis, block, zero_point, seed):
+    """DequantizeLinear (opset 21) of a constant with one scale (and zero
+    point) per block of `block` consecutive elements along `axis`, the last
+    block possibly shorter, as the graph output (+ 0)."""
+    rng = np.random.default_rng(seed)
+    bits = 4 if element in (TensorProto.INT4, TensorProto.UINT4) else 8
+    signed = element in (TensorProto.INT4, TensorProto.INT8)
+    low, high = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
+    values = rng.integers(low, high + 1, shape)
+    values.ravel()[:2] = [low, high]
+    scale_shape = list(shape)
+    scale_shape[axis] = -(-shape[axis] // block)
+    initializers = {
+        "q": helper.make_tensor("q", element, list(shape), values.ravel().tolist()),
+        "scale": rng.uniform(0.01, 0.1, scale_shape).astype(np.float32),
+    }
+    inputs = ["q", "scale"]
+    if zero_point:
+        zero = rng.integers(low, high + 1, scale_shape)
+        initializers["zero_point"] = helper.make_tensor("zero_point", element, scale_shape, zero.ravel().tolist())
+        inputs.append("zero_point")
+    nodes = [
+        helper.make_node("DequantizeLinear", inputs, ["w"], axis=axis, block_size=block),
+        helper.make_node("Add", ["w", "x"], ["y"]),
+    ]
+    return cases.make_case(name, nodes, {"x": np.zeros(shape, np.float32)}, ["y"], initializers, opset=21,
+                           tolerance=(0.0, 0.0))
+
+
+@case
+def blocked_int4():
+    """int4 values (two to a byte, an odd count) in blocks of 32 along the
+    first axis, symmetric."""
+    check(blocked("blocked_int4", (96, 7), TensorProto.INT4, 0, 32, False, 0xB1), exact=True)
+
+
+@case
+def blocked_uint4_zero_point():
+    """uint4 values with uint4 zero points in blocks of 16 along the last
+    axis."""
+    check(blocked("blocked_uint4_zero_point", (5, 48), TensorProto.UINT4, 1, 16, True, 0xB2), exact=True)
+
+
+@case
+def blocked_int8_partial():
+    """int8 in blocks of 3 along a middle axis of 10: a short last block."""
+    check(blocked("blocked_int8_partial", (2, 10, 4), TensorProto.INT8, 1, 3, True, 0xB3), exact=True)
+
+
+@case
+def blocked_int4_matmul():
+    """A MatMul of an int4 weight blocked along K (32), as weight-only
+    int4 exports store a linear layer."""
+    rng = np.random.default_rng(0xB4)
+    check(cases.dequantize_matmul(rng, 3, 64, 24, bits=4, axis=0, block_size=32, name="blocked_int4_matmul"))
+
+
+
+@case
+def rewritten_model_outlives_import():
+    """The frontend rewrites a blocked int4 DequantizeLinear before import,
+    and the module keeps reading that model's initializer bytes until it
+    is written: every compile of the same model succeeds."""
+    rng = np.random.default_rng(0xB5)
+    case_ = cases.dequantize_matmul(rng, 4, 128, 16, bits=4, axis=0, block_size=32, name="rewritten_lifetime")
+    model = case_.save(output)
+    for attempt in range(12):
+        harness.compile_library(model, f"rewritten_lifetime_{attempt}", [])
+
 @case
 def rejected():
     """Every variant outside the contract is a compile-time error."""
     rng = np.random.default_rng(0xD3)
-    # Blocked quantization (opset 21 block_size). ONNX-MLIR's verifier
-    # rejects a blocked scale; a block of one element passes it.
-    for block, diagnostic in (
-        (4, "'onnx.DequantizeLinear' op x_scale and x_zero_point 1-D tensor length must match"),
-        (1, "ONNX DequantizeLinear with block_size 1 is not supported"),
-    ):
-        nodes = [
-            helper.make_node("DequantizeLinear", ["q", "scale"], ["w"], axis=0, block_size=block),
-            helper.make_node("Add", ["w", "x"], ["y"]),
-        ]
-        reject(
-            cases.make_case(
-                f"blocked_{block}",
-                nodes,
-                {"x": np.zeros((16,), np.float32)},
-                ["y"],
-                {
-                    "q": quantized("q", rng.integers(-8, 8, (16,)).astype(np.int8), TensorProto.INT8),
-                    "scale": np.full((16 // block,), 0.5, np.float32),
-                },
-                opset=21,
-            ),
-            diagnostic,
-        )
     # int32 quantized values (opset 13 allows them without a zero point).
     nodes = [
         helper.make_node("DequantizeLinear", ["q", "scale"], ["w"]),

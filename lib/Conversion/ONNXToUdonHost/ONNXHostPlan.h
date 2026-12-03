@@ -349,15 +349,22 @@ llvm::FailureOr<llvm::SmallVector<DeviceResizeAxis>>
 deviceResizeAxes(const GraphRecord &graph, const NodeRecord &node,
                  std::string *reason = nullptr);
 /// An ONNX DequantizeLinear the Device computes: (x - zero_point) * scale of
-/// a constant int8 or uint8 tensor x packed four bytes to a word, with one
-/// f32 scale (and zero point of x's type) for the tensor (axis -1) or one
-/// per index of `axis`; the scale repeats every `inner` elements of x.
+/// a constant int8/uint8 (or, as the frontend writes it, int4/uint4) tensor
+/// x packed four bytes to a word, with one f32 scale (and zero point of x's
+/// type) for the tensor (axis -1), one per index of `axis` (repeating every
+/// `inner` elements of x), or one per block of `block` elements along it.
 struct DeviceDequantize {
   int64_t axis = -1;
   int64_t channels = 1;
   int64_t inner = 1;
   bool isUnsigned = false;
   bool hasZeroPoint = false;
+  /// Bits per value: 8, or 4 (two values to a byte, low nibble first).
+  unsigned bits = 8;
+  /// Elements along `axis` that share a scale (opset 21 blocks), or 0.
+  int64_t block = 0;
+  /// The shape of the values (and of the result).
+  llvm::SmallVector<int64_t> shape;
 };
 /// The DequantizeLinear contract the Device implements (opsets 10 to 23
 /// without blocks), or why `node` is outside it: x is a constant int8 or

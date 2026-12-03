@@ -42,6 +42,10 @@ bool broadcastsTo(RankedTensorType input, RankedTensorType output) {
 }
 } // namespace
 
+int64_t deviceFusionOperandTensor(const NodeRecord &node, unsigned index) {
+  return index < node.inputs.size() ? node.inputs[index] : -1;
+}
+
 unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
   switch (kind) {
   case DeviceFusionKind::Add:
@@ -230,7 +234,7 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
     for (unsigned index = 0; index != deviceFusionValueOperands(kind);
          ++index) {
       // An absent optional input (a DequantizeLinear zero point).
-      if (node.inputs[index] < 0)
+      if (deviceFusionOperandTensor(node, index) < 0)
         continue;
       DeviceFusionOperand value = operand(nodeIndex, index);
       if (value.kind == DeviceFusionOperand::Interior) {
@@ -330,7 +334,8 @@ SmallVector<unsigned> DeviceFusion::plan(const GraphRecord &graph,
         unsigned member = members[index];
         for (unsigned operand = 0;
              operand != deviceFusionValueOperands(*kinds[member]); ++operand) {
-          int64_t input = graph.nodes[member].inputs[operand];
+          int64_t input =
+              deviceFusionOperandTensor(graph.nodes[member], operand);
           int64_t producer = input >= 0 ? fusion.producers[input] : -1;
           if (producer >= 0 && joins(static_cast<unsigned>(producer))) {
             members.push_back(static_cast<unsigned>(producer));

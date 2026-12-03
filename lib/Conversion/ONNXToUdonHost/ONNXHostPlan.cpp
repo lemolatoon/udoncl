@@ -1515,58 +1515,100 @@ FailureOr<DeviceDequantize> deviceDequantize(const GraphRecord &graph,
   if (node.operation != "DequantizeLinear" || node.inputs.size() < 2 ||
       node.inputs[0] < 0 || node.inputs[1] < 0)
     return reject("needs its values and scale");
-  if (int64_t block = integerAttribute(node, "block_size", 0); block != 0)
-    return reject("with block_size " + Twine(block) + " is not supported");
   const TensorRecord &values = graph.tensors[node.inputs[0]];
   const TensorRecord &scale = graph.tensors[node.inputs[1]];
   const TensorRecord &output = graph.tensors[node.output];
+  DeviceDequantize result;
+  // The frontend writes an int4 or blocked DequantizeLinear (which
+  // ONNX-MLIR cannot import) as com.lemolatoon.udoncl DequantizeLinear of
+  // the values' bytes, with their ONNX type and shape as attributes.
+  bool packed = node.attributes && node.attributes.get("element_type");
   Type element = values.type.getElementType();
-  if (!element.isInteger(8))
-    return reject("of " + onnxElementName(element) +
-                  " values is not supported");
+  if (packed) {
+    int64_t type = integerAttribute(node, "element_type", 0);
+    // ONNX data types: UINT8 2, INT8 3, UINT4 21, INT4 22.
+    if (type != 2 && type != 3 && type != 21 && type != 22)
+      return reject("of ONNX data type " + Twine(type) +
+                    " values is not supported");
+    result.bits = type == 21 || type == 22 ? 4 : 8;
+    result.isUnsigned = type == 2 || type == 21;
+    result.shape = integerArrayAttribute(node, "shape", {});
+    if (!element.isInteger(8))
+      return reject("needs its values as bytes");
+  } else {
+    if (!element.isInteger(8))
+      return reject("of " + onnxElementName(element) +
+                    " values is not supported");
+    result.shape.assign(values.type.getShape().begin(),
+                        values.type.getShape().end());
+    // udoncl-materialize-onnx-constants makes unsigned constants signless
+    // and marks the DequantizeLinear that reads them.
+    result.isUnsigned =
+        element.isUnsignedInteger() ||
+        (node.attributes && node.attributes.get("udoncl.unsigned_values"));
+  }
   if (!scale.type.getElementType().isF32())
     return reject("with a " + onnxElementName(scale.type.getElementType()) +
                   " scale is not supported");
   if (!output.type.getElementType().isF32() ||
-      output.type.getShape() != values.type.getShape())
+      output.type.getShape() != ArrayRef<int64_t>(result.shape))
     return reject("must produce float32 values of its input's shape");
+  int64_t count = 1;
+  for (int64_t extent : result.shape)
+    count *= extent;
+  if (packed && values.type.getNumElements() !=
+                    (result.bits == 4 ? (count + 1) / 2 : count))
+    return reject("bytes do not hold its values");
   // The values are read as the packed bytes of their static tensor.
   if (values.staticResourceId < 0)
     return reject("of values that are not a constant is not supported");
-  DeviceDequantize result;
-  // udoncl-materialize-onnx-constants makes unsigned constants signless and
-  // marks the DequantizeLinear that reads them.
-  result.isUnsigned =
-      element.isUnsignedInteger() ||
-      (node.attributes && node.attributes.get("udoncl.unsigned_values"));
-  int64_t rank = values.type.getRank();
-  if (scale.type.getNumElements() != 1) {
-    // One scale per index of the axis.
+  int64_t rank = result.shape.size();
+  int64_t block = integerAttribute(node, "block_size", 0);
+  if (block < 0)
+    return reject("block_size " + Twine(block) + " is negative");
+  if (block > 0 || scale.type.getNumElements() != 1) {
     int64_t axis = integerAttribute(node, "axis", 1);
     if (axis < -rank || axis >= rank)
       return reject("axis " + Twine(axis) + " is outside its input");
     if (axis < 0)
       axis += rank;
-    if (scale.type.getRank() != 1 ||
-        scale.type.getDimSize(0) != values.type.getDimSize(axis))
+    result.axis = axis;
+    result.channels = result.shape[axis];
+    for (int64_t index = axis + 1; index < rank; ++index)
+      result.inner *= result.shape[index];
+    if (block > 0) {
+      // One scale per block of `block` elements along the axis: the scale
+      // has the values' shape with ceil(extent / block) along the axis.
+      SmallVector<int64_t> expected(result.shape);
+      expected[axis] = (expected[axis] + block - 1) / block;
+      if (scale.type.getShape() != ArrayRef<int64_t>(expected))
+        return reject("scale must have one element per block along its axis");
+      result.block = block;
+    } else if (scale.type.getRank() != 1 ||
+               scale.type.getDimSize(0) != result.shape[axis]) {
       return reject("scale must have one element or one per index of its "
                     "axis");
-    result.axis = axis;
-    result.channels = values.type.getDimSize(axis);
-    for (int64_t index = axis + 1; index < rank; ++index)
-      result.inner *= values.type.getDimSize(index);
+    }
   } else if (scale.type.getRank() > 1) {
     return reject("scale must be a scalar or a 1-D tensor");
   }
   if (node.inputs.size() > 2 && node.inputs[2] >= 0) {
     const TensorRecord &zeroPoint = graph.tensors[node.inputs[2]];
-    if (zeroPoint.type.getElementType() != element)
-      return reject("zero point must have the type of its values");
-    if (zeroPoint.type.getShape() != scale.type.getShape())
-      return reject("zero point must have the shape of its scale");
     if (zeroPoint.staticResourceId < 0)
       return reject("with a zero point that is not a constant is not "
                     "supported");
+    if (packed) {
+      int64_t scales = scale.type.getNumElements();
+      if (!zeroPoint.type.getElementType().isInteger(8) ||
+          zeroPoint.type.getNumElements() !=
+              (result.bits == 4 ? (scales + 1) / 2 : scales))
+        return reject("zero point must have the type and shape of its scale");
+    } else {
+      if (zeroPoint.type.getElementType() != element)
+        return reject("zero point must have the type of its values");
+      if (zeroPoint.type.getShape() != scale.type.getShape())
+        return reject("zero point must have the shape of its scale");
+    }
     result.hasZeroPoint = true;
   }
   return result;

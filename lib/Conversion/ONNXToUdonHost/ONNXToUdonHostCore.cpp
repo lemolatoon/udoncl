@@ -23,6 +23,9 @@ StringRef providerFor(StringRef operation, StringRef domain,
     if (domain == "com.lemolatoon.udoncl" && functionName == "RmsNorm")
       return "udonatenRmsNorm";
     if (domain == "com.lemolatoon.udoncl" &&
+        functionName == "UdonclDequantizeLinear")
+      return "udonatenDequantize";
+    if (domain == "com.lemolatoon.udoncl" &&
         functionName == "UdonclBoundedPrefix")
       return "udononnxBoundedPrefix";
     return {};
@@ -242,6 +245,8 @@ LogicalResult lowerONNXToUdonHost(ModuleOp module) {
                                       : operation;
     if (semanticOperation == "UdonclBoundedPrefix")
       semanticOperation = "BoundedPrefix";
+    if (semanticOperation == "UdonclDequantizeLinear")
+      semanticOperation = "DequantizeLinear";
     std::string provider = concreteProvider(family, semanticOperation);
     std::string symbol = "__udon_onnx_" + semanticOperation.lower() + "_" +
                          std::to_string(thunkIndex++);

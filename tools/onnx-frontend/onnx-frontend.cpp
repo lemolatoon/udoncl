@@ -27,7 +27,11 @@
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "RewriteModelForImport.h"
+#include "onnx/onnx_pb.h"
+
 #include <filesystem>
+#include <fstream>
 
 static llvm::cl::opt<bool> emitBytecode("emit-bytecode",
                                         llvm::cl::desc("Emit MLIR bytecode"),
@@ -110,8 +114,26 @@ int main(int argc, char **argv) {
       std::filesystem::absolute(onnx_mlir::inputFilename)
           .parent_path()
           .string();
-  int importResult = onnx_mlir::ImportFrontendModelFile(
-      onnx_mlir::inputFilename, context, module, &error, importOptions);
+  // A model with constructs ONNX-MLIR cannot import (int4 or blocked
+  // DequantizeLinear) is rewritten first; any other is imported as is.
+  int importResult = 0;
+  {
+    onnx::ModelProto model;
+    std::ifstream stream(onnx_mlir::inputFilename,
+                         std::ios_base::in | std::ios_base::binary);
+    std::string rewriteError;
+    if (stream && model.ParseFromIstream(&stream) &&
+        vrc::rewriteModelForImport(model, rewriteError)) {
+      onnx_mlir::ImportFrontendModel(model, context, module, importOptions);
+    } else if (!rewriteError.empty()) {
+      llvm::errs() << "failed to import ONNX model " << onnx_mlir::inputFilename
+                   << ": " << rewriteError << "\n";
+      return 1;
+    } else {
+      importResult = onnx_mlir::ImportFrontendModelFile(
+          onnx_mlir::inputFilename, context, module, &error, importOptions);
+    }
+  }
   if (importResult != 0 || !module) {
     llvm::errs() << "failed to import ONNX model " << onnx_mlir::inputFilename
                  << ": " << error << "\n";

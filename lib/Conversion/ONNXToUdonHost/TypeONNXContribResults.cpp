@@ -44,6 +44,11 @@ Type contractElementType(Operation *operation) {
       operation->getNumOperands() >= 3)
     if (auto scales = dyn_cast<TensorType>(operation->getOperand(2).getType()))
       return scales.getElementType();
+  // The frontend's packed DequantizeLinear returns the scale's type.
+  if (isCustom(operation, "com.lemolatoon.udoncl", "UdonclDequantizeLinear") &&
+      operation->getNumOperands() >= 2)
+    if (auto scale = dyn_cast<TensorType>(operation->getOperand(1).getType()))
+      return scale.getElementType();
   return {};
 }
 
@@ -92,6 +97,15 @@ struct TypeONNXContribResultsPass
           previous[result] = imported;
         if (type.getElementType() != element)
           result.setType(withElementType(type, element));
+        // Its result has the shape of the values it unpacks.
+        if (isCustom(operation, "com.lemolatoon.udoncl",
+                     "UdonclDequantizeLinear"))
+          if (auto shape = operation->getAttrOfType<ArrayAttr>("shape")) {
+            SmallVector<int64_t> extents;
+            for (Attribute extent : shape)
+              extents.push_back(cast<IntegerAttr>(extent).getInt());
+            result.setType(RankedTensorType::get(extents, element));
+          }
         return;
       }
       if (operation->getNumOperands() == 0 ||

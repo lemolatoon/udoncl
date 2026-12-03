@@ -19,7 +19,7 @@ cuDNN.
 | Power (ONNX Pow) | ATen `pow.Tensor_Tensor` / `pow.Tensor_Scalar` (`PowKernel.cu`) | UdonATen | f32 base and exponent with NumPy broadcasting; C `pow` semantics |
 | Square root (ONNX Sqrt) | ATen `sqrt` (TensorIterator CUDA `sqrt_kernel_cuda`) | UdonATen | f32 `sqrt(x)` per element |
 | Error function (ONNX Erf) | ATen `erf` (TensorIterator CUDA `erf_kernel_cuda`, `UnarySpecialOpsKernel.cu`) | UdonATen | f32 `erf(x)` per element |
-| Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`) | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis`; constant int8/uint8 values, f32 scale, no blocks |
+| Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`); blocks as TorchAO's groupwise affine dequantization | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis` and `block_size`; constant int8/uint8/int4/uint4 values, f32 scale |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
 | ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
 
@@ -266,6 +266,25 @@ and bfloat16 results of opset 19), and scale or zero point shapes outside
 the per-tensor or per-axis forms. `udoncl-materialize-onnx-constants` makes
 unsigned constants signless and marks the DequantizeLinear that reads them
 `udoncl.unsigned_values`, so the uint8 reading survives.
+
+Opset 21 blocks (`block_size`: `block_size` consecutive elements along
+`axis` share a scale and zero point; the scale has the values' shape with
+`ceil(extent / block_size)` along the axis) are TorchAO's groupwise affine
+dequantization (`dequantize_affine` with a block size per dimension,
+`torchao/quantization/quant_primitives.py`), which computes
+`(q - zero_point) * scale` per group in the same order, so they stay this
+operator. ONNX-MLIR's DequantizeLinear (opset 19) can represent neither
+blocks nor int4/uint4 values (it crashes on an int4 initializer), and
+ONNX-MLIR stays unmodified, so the UdonCL frontend rewrites such a
+DequantizeLinear of a constant before the import: it becomes
+`com.lemolatoon.udoncl` `UdonclDequantizeLinear` of the values' bytes as
+ONNX stores them (int4/uint4 two to a byte, low nibble first) with the
+attributes `axis`, `block_size`, `element_type` (the ONNX data type) and
+`shape`, which the lowering reads as the same DequantizeLinear. The
+kernel reads nibble `e % 2` of byte `e / 2` (or byte `e`), extends its
+sign for int4/int8, and takes the scale and zero point of the element's
+coordinates with the axis coordinate divided by the block size. A graph
+keeps int4 weights at half a byte each in its static tensors.
 
 `udoncl-merge-onnx-sibling-matmulnbits` is a graph rewrite inside that
 contract, not a new operator: `MatMulNBits` nodes that read one activation

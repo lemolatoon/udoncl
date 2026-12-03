@@ -1,4 +1,4 @@
-add_llvm_executable(udoncl-onnx-frontend onnx-frontend.cpp)
+add_llvm_executable(udoncl-onnx-frontend onnx-frontend.cpp RewriteModelForImport.cpp)
 target_sources(udoncl-onnx-frontend PRIVATE ${VRC_ONNX_LOCAL_PASS_SOURCES})
 llvm_update_compile_flags(udoncl-onnx-frontend)
 target_link_libraries(udoncl-onnx-frontend PRIVATE

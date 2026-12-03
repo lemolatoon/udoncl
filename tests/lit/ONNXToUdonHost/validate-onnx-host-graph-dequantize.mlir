@@ -1,9 +1,10 @@
 // RUN: %vrc-opt --split-input-file --verify-diagnostics --udoncl-validate-onnx-host-graph %s
 
 // Graph validation rejects every DequantizeLinear the Device does not
-// compute: blocked quantization, values that are not a constant int8 or
-// uint8 tensor, a scale that is not f32 with one element or one per index
-// of the axis, and a zero point that does not match the values and scale.
+// compute: blocks whose scale does not have one element per block, values
+// that are not a constant int8 or uint8 tensor, a scale that is not f32
+// with one element or one per index of the axis, and a zero point that
+// does not match the values and scale.
 
 func.func private @clEnqueueMarkerWithWaitList(!udonhl.ptr<0>, i32, !udonhl.ptr<0>, !udonhl.ptr<0>) -> i32
 func.func private @__udon_onnx_dq(tensor<4x3xi8>, tensor<4xf32>) -> tensor<4x3xf32>
@@ -15,7 +16,7 @@ func.func private @__static_scale() -> tensor<4xf32>
 func.func @main_graph(%x: tensor<1xf32> {onnx.name = "x"}) -> (tensor<4x3xf32> {onnx.name = "y"}) {
   %q = func.call @__static_q() : () -> tensor<4x3xi8>
   %scale = func.call @__static_scale() : () -> tensor<4xf32>
-  // expected-error @below {{ONNX DequantizeLinear with block_size 2 is not supported}}
+  // expected-error @below {{ONNX DequantizeLinear scale must have one element per block along its axis}}
   %y = func.call @__udon_onnx_dq(%q, %scale) {udon.onnx.attributes = {axis = 0 : si64, block_size = 2 : si64}}
       : (tensor<4x3xi8>, tensor<4xf32>) -> tensor<4x3xf32>
   return %y : tensor<4x3xf32>
