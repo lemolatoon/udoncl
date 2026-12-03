@@ -882,6 +882,10 @@ add_test(NAME sd15-vae-cache
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_sd15_vae.py"
 )
+add_test(NAME sd15-weights-cache
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_sd15_weights.py"
+)
 add_test(NAME sd-vae-example
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/sd_vae_example.py"
