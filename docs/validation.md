@@ -12,8 +12,22 @@ SAXPY entry below calls the former `run_saxpy` export (`RunSaxpy`), which
 Current Unity validation runs through the commit validation service described
 in [validation/unity-ci.md](validation/unity-ci.md); the real-TinyLlama gates
 run through `scripts/tinyllama_gates.py` (see the 2026-11-25 entry), and so
-does the real LFM2 chat gate (2026-11-27 entry) and the SD 1.5 VAE gate
-(2026-12-03 entry).
+does the real LFM2 chat gate (2026-11-27 entry) and the SD 1.5 VAE and UNet
+gates (2026-12-03 entries).
+
+## SD 1.5 UNet example gate (2026-12-03)
+
+Build target `sd-unet` builds one UNet step of `examples/sd` (`sd_unet.c`:
+latent 64 x 64, batch 2 for classifier-free guidance) with the example's
+weights: blocked int4 convolution and linear weights (32 input channels per
+scale), conv_in and conv_out int8 per output channel. Gate `sdunet` runs
+`PublicSdUnetLifecycleTests` on the fixed `sample`, `timestep` and
+`encoder_hidden_states` of the configured tree, and its oracle (`sd-unet`) is
+`tests/boundary/sd_unet_oracle.py`: ONNX Runtime without graph
+optimizations on the same int4 graph. The fixture requires every one of the
+32768 output words within 0.005 + 0.005 |expected|. It passed in Unity
+2022.3.22f1 with the Worlds SDK (D3D11, unpaced) on 5bed5ab7 (largest error
+7.6e-6, no mismatch; the step took 84 frames).
 
 ## SD 1.5 VAE example gate (2026-12-03)
 
