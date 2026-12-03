@@ -4,8 +4,8 @@ using UnityEngine;
 namespace Lemolatoon.Udoncl.Generated
 {
     // Encodes the fixed prompts of the examples/sd text encoder artifact
-    // once and reads the token IDs and the hidden states: StartInitialize,
-    // TryTokenize once per frame until the Host's tokenizer is done,
+    // once and reads the token IDs and the hidden states: TryInitialize
+    // (synchronous), TryTokenize once per frame until the Host's tokenizer is done,
     // StartRun, TryReadTokenIds, StartReadHiddenStates and TryDispose.
     [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
     public sealed class UdonclSdTextEncoderTestController : UdonSharpBehaviour
@@ -39,17 +39,8 @@ namespace Lemolatoon.Udoncl.Generated
                 completed = true;
                 return;
             }
-            status = binding.StartInitialize(this, nameof(OnInitializeComplete));
-            if (status != UdonclSdTextEncoderBinding.StatusSuccess)
-                completed = true;
-        }
-
-        public void OnInitializeComplete()
-        {
+            status = binding.TryInitialize(out libraryStatus);
             phase = 2;
-            status = binding.GetInitializeStatus();
-            if (status == UdonclSdTextEncoderBinding.StatusSuccess)
-                status = binding.TryGetInitializeResult(out libraryStatus);
             if (status != UdonclSdTextEncoderBinding.StatusSuccess || libraryStatus != 0)
             {
                 completed = true;

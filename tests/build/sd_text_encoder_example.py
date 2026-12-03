@@ -230,7 +230,7 @@ class FixtureTests(unittest.TestCase):
     def test_gate_prepares_and_runs_the_fixture(self):
         controller = (self.EDITOR / "Examples/sd-text-encoder-test-controller.cs.txt").read_text(
             encoding="utf-8")
-        for required in ("UdonclSdTextEncoderBinding binding", "StartInitialize(", "TryTokenize(",
+        for required in ("UdonclSdTextEncoderBinding binding", "TryInitialize(", "TryTokenize(",
                          "StartRun(", "TryReadTokenIds(", "StartReadHiddenStates(", "TryDispose(",
                          "UdonclSdTextEncoderBinding.HiddenStatesElementCount"):
             self.assertIn(required, controller)
