@@ -1140,6 +1140,72 @@ private:
     return {loaded, 1};
   }
 
+  /// pow(x, y) as ATen computes it in f32. A constant exponent ATen's
+  /// pow_tensor_scalar special-cases is exact arithmetic (0: 1, 1: x,
+  /// 2: x x, 3: x x x, 0.5: sqrt x, -0.5: 1 / sqrt x, -1: 1 / x,
+  /// -2: 1 / (x x)); any other is exp(y log |x|), negated for a negative x
+  /// and an odd integer y, NaN for a negative x and a fractional y, and 1
+  /// for y = 0 or x = 1, as C pow defines them.
+  Value emitPow(Value x, Value y, std::optional<float> constant) {
+    auto multiply = [&](Value a, Value b) -> Value {
+      return arith::MulFOp::create(builder, location, a, b);
+    };
+    auto reciprocal = [&](Value a) -> Value {
+      return arith::DivFOp::create(builder, location, f32Constant(1.0f), a);
+    };
+    if (constant) {
+      float e = *constant;
+      if (e == 0.0f)
+        return f32Constant(1.0f);
+      if (e == 1.0f)
+        return x;
+      if (e == 2.0f)
+        return multiply(x, x);
+      if (e == 3.0f)
+        return multiply(multiply(x, x), x);
+      if (e == 0.5f)
+        return math::SqrtOp::create(builder, location, x);
+      if (e == -0.5f)
+        return reciprocal(math::SqrtOp::create(builder, location, x));
+      if (e == -1.0f)
+        return reciprocal(x);
+      if (e == -2.0f)
+        return reciprocal(multiply(x, x));
+      y = f32Constant(e);
+    }
+    auto compare = [&](arith::CmpFPredicate predicate, Value a, Value b) {
+      return arith::CmpFOp::create(builder, location, predicate, a, b);
+    };
+    auto select = [&](Value condition, Value a, Value b) -> Value {
+      return arith::SelectOp::create(builder, location, condition, a, b);
+    };
+    Value zero = f32Constant(0.0f);
+    Value one = f32Constant(1.0f);
+    Value negative = compare(arith::CmpFPredicate::OLT, x, zero);
+    Value magnitude =
+        select(negative, arith::NegFOp::create(builder, location, x), x);
+    Value power = math::ExpOp::create(
+        builder, location,
+        multiply(y, math::LogOp::create(builder, location, magnitude)));
+    Value integer = compare(arith::CmpFPredicate::OEQ,
+                            math::FloorOp::create(builder, location, y), y);
+    Value half = math::FloorOp::create(builder, location,
+                                       multiply(y, f32Constant(0.5f)));
+    Value odd =
+        arith::AndIOp::create(builder, location, integer,
+                              compare(arith::CmpFPredicate::ONE,
+                                      multiply(half, f32Constant(2.0f)), y));
+    Value signedPower = select(
+        integer,
+        select(odd, arith::NegFOp::create(builder, location, power), power),
+        f32Constant(std::numeric_limits<float>::quiet_NaN()));
+    Value result = select(negative, signedPower, power);
+    Value unit = arith::OrIOp::create(
+        builder, location, compare(arith::CmpFPredicate::OEQ, y, zero),
+        compare(arith::CmpFPredicate::OEQ, x, one));
+    return select(unit, one, result);
+  }
+
   /// erf(x) in f32 (HLSL has none), within about 1.2 ulp: for |x| <=
   /// 0.927734375, x + x P(x^2); above it 1 - exp(Q(t)) with t = |x| clamped
   /// to 4 (erf rounds to 1 in f32 from about 3.92) and the sign of x. P and
@@ -1441,6 +1507,20 @@ private:
           : kind == DeviceFusionKind::Sin
               ? Value(math::SinOp::create(builder, location, result.value))
               : Value(arith::NegFOp::create(builder, location, result.value));
+      break;
+    }
+    case DeviceFusionKind::Pow: {
+      Emitted base = emitOperand(nodeIndex, 0, broadcast(map, input));
+      DeviceFusionOperand exponent = fusion.operand(nodeIndex, 1);
+      if (exponent.kind == DeviceFusionOperand::Immediate) {
+        result.value = emitPow(base.value, Value(), exponent.immediate);
+        result.loads = base.loads;
+        break;
+      }
+      Emitted power = emitOperand(
+          nodeIndex, 1, broadcast(map, shapeOf(graph, node.inputs[1])));
+      result.value = emitPow(base.value, power.value, std::nullopt);
+      result.loads = base.loads + power.loads;
       break;
     }
     case DeviceFusionKind::Erf:

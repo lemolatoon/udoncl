@@ -5,7 +5,9 @@ usage: onnx_elementwise.py COMPILER OPTIMIZER FRONTEND RUNNER OUTPUT [CASE...]
 The per-element primitives of a decomposed normalization (an opset 14
 LayerNorm export is ReduceMean, Sub, Pow, Add, Sqrt and Div) run as nodes
 of the synthesized kernels with NumPy broadcasting, and must match ONNX
-Runtime's CPU provider within the rounding of their f32 operations.
+Runtime's CPU provider within the rounding of their f32 operations; a Pow
+outside the exponents ATen computes exactly goes through
+exp(y log |x|), within a few ulp for these magnitudes.
 """
 
 from __future__ import annotations
@@ -90,6 +92,46 @@ def sqrt_of_variance():
     check(cases.make_case(
         "sqrt_of_variance", nodes, {"v": rng.uniform(0.0, 3.0, (1, 77, 1)).astype(np.float32)}, ["y"],
         {"eps": np.array(1e-5, np.float32)}, tolerance=(0.0, 2.5e-7)))
+
+
+def pow_constant(name, x, exponent, tolerance):
+    node = helper.make_node("Pow", ["x", "e"], ["y"])
+    return cases.make_case(name, [node], {"x": x}, ["y"], {"e": np.array(exponent, np.float32)},
+                           tolerance=tolerance)
+
+
+@case
+def pow_constant_exponents():
+    """The exponents ATen's pow_tensor_scalar computes exactly (1, 2, 3,
+    0.5, -0.5, -1, -2, 0) on negative and positive bases where they are
+    defined, and others through exp(y log |x|) with the sign of an odd
+    integer exponent."""
+    rng = np.random.default_rng(0x5F)
+    signed = rng.uniform(-4.0, 4.0, (3, 1000)).astype(np.float32)
+    positive = rng.uniform(0.05, 4.0, (3, 1000)).astype(np.float32)
+    exact = (0.0, 2.5e-7)
+    for exponent, x, tolerance in (
+        (1.0, signed, exact), (3.0, signed, (0.0, 4e-7)), (-1.0, signed, exact),
+        (-2.0, signed, (0.0, 4e-7)), (0.5, positive, exact), (-0.5, positive, (0.0, 4e-7)),
+        (0.0, signed, exact), (4.0, signed, (1e-6, 2e-6)), (-3.0, signed, (1e-6, 2e-6)),
+        (1.7, positive, (1e-6, 2e-6)), (-2.25, positive, (1e-6, 2e-6)),
+    ):
+        label = str(exponent).replace("-", "m").replace(".", "p")
+        check(pow_constant(f"pow_{label}", x, exponent, tolerance))
+
+
+@case
+def pow_broadcast_exponents():
+    """Run-time exponents broadcast along the rows: integer-valued ones on
+    signed bases, fractional ones on positive bases."""
+    rng = np.random.default_rng(0x60)
+    node = helper.make_node("Pow", ["x", "e"], ["y"])
+    x = rng.uniform(-3.0, 3.0, (64, 16)).astype(np.float32)
+    e = rng.integers(-3, 5, (16,)).astype(np.float32)
+    check(cases.make_case("pow_integer_exponents", [node], {"x": x, "e": e}, ["y"], tolerance=(1e-6, 2e-6)))
+    x = rng.uniform(0.1, 3.0, (64, 16)).astype(np.float32)
+    e = rng.uniform(-2.5, 2.5, (64, 1)).astype(np.float32)
+    check(cases.make_case("pow_fractional_exponents", [node], {"x": x, "e": e}, ["y"], tolerance=(1e-6, 2e-6)))
 
 
 for name in selected or CASES:

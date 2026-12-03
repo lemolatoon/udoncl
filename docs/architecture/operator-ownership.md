@@ -16,6 +16,7 @@ cuDNN.
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
 | Nearest resize (ONNX Resize, mode nearest) | ATen `upsample_nearest{1,2,3}d` (`UpSampleNearest*.cu`) | UdonATen | ONNX Resize 19 attributes; integer up- or downsampling per axis only |
 | Mean reduction (ONNX ReduceMean) | ATen `mean.dim` (the CUDA reduce kernel `mean_kernel_cuda`, `ReduceMomentKernel.cu`) | UdonATen | ONNX axes (attribute, or a constant input in opset 18), keepdims, noop_with_empty_axes |
+| Power (ONNX Pow) | ATen `pow.Tensor_Tensor` / `pow.Tensor_Scalar` (`PowKernel.cu`) | UdonATen | f32 base and exponent with NumPy broadcasting; C `pow` semantics |
 | Square root (ONNX Sqrt) | ATen `sqrt` (TensorIterator CUDA `sqrt_kernel_cuda`) | UdonATen | f32 `sqrt(x)` per element |
 | Error function (ONNX Erf) | ATen `erf` (TensorIterator CUDA `erf_kernel_cuda`, `UnarySpecialOpsKernel.cu`) | UdonATen | f32 `erf(x)` per element |
 | Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`) | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis`; constant int8/uint8 values, f32 scale, no blocks |
@@ -187,6 +188,19 @@ node as well.
 ONNX `Sqrt` of f32 tensors is ATen `sqrt`, owned by UdonATen as the
 provider `udonatenSqrt`: a per-element node of the synthesized kernels
 (HLSL `sqrt`) with no Host library function and no library Device kernel.
+
+ONNX `Pow` of f32 tensors is ATen `pow` (`pow_tensor_tensor_kernel` and
+`pow_tensor_scalar_kernel` in `PowKernel.cu`), owned by UdonATen as the
+provider `udonatenPow`: a per-element node of the synthesized kernels with
+NumPy broadcasting. A constant scalar exponent that ATen's
+`pow_tensor_scalar` special-cases is exact arithmetic (0: 1, 1: x, 2: x x,
+3: x x x, 0.5: sqrt x, -0.5: 1 / sqrt x, -1: 1 / x, -2: 1 / (x x)); any
+other exponent is `exp(y log |x|)`, negated for a negative base and an
+odd integer exponent, NaN for a negative base and a fractional exponent,
+and 1 for a zero exponent or a base of 1, as C `pow` defines them. Its
+error grows with `|y log |x||` (a few ulp for the magnitudes
+`onnx-elementwise-execution` checks against ONNX Runtime). Integer
+exponent tensors are not Device tensors of this provider.
 
 ONNX `ReduceMean` of f32 tensors is ATen `mean.dim(self, dim, keepdim)`,
 a TensorIterator reduction (`mean_kernel_cuda` sums and multiplies by

@@ -34,7 +34,7 @@ StringRef providerFor(StringRef operation, StringRef domain,
       operation == "LayerNormalization" || operation == "Resize" ||
       operation == "DequantizeLinear" || operation == "Erf" ||
       operation == "ReduceMeanV13" || operation == "ReduceMean" ||
-      operation == "Sqrt")
+      operation == "Sqrt" || operation == "Pow")
     return "udonaten";
   if (operation == "Conv" || operation == "AveragePool" ||
       operation == "Softmax")
@@ -69,6 +69,7 @@ std::string concreteProvider(StringRef family, StringRef operation) {
         .Case("ReduceMeanV13", "udonatenMean")
         .Case("ReduceMean", "udonatenMean")
         .Case("Sqrt", "udonatenSqrt")
+        .Case("Pow", "udonatenPow")
         .Default({})
         .str();
   if (family == "udondnn")
