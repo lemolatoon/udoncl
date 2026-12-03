@@ -1855,6 +1855,16 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-elementwise")
   set_tests_properties(onnx-elementwise-execution PROPERTIES TIMEOUT 600)
+  # Graph outputs that are graph inputs or repeat an output are copied into
+  # their bound buffers.
+  add_test(NAME onnx-graph-outputs-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_graph_outputs.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-graph-outputs")
+  set_tests_properties(onnx-graph-outputs-execution PROPERTIES TIMEOUT 600)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

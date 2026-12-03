@@ -1740,7 +1740,10 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   };
   ArrayRef<unsigned> storage = plan.deviceStorage;
   SmallVector<Value> buffers(graph.tensors.size());
-  SmallVector<Value> publicOutputBuffers(graph.tensors.size());
+  // The buffer bound to each graph output, by output index: an output that
+  // is a graph input, or the same tensor as an earlier output, is copied
+  // into it at the end of the run.
+  SmallVector<Value> publicOutputBuffers(graph.outputs.size());
   auto resolvePhysicalBuffer = [&](Value handle) {
     Value tokenSlot = allocaI32(builder, location);
     auto resolved =
@@ -1776,7 +1779,13 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       builder.setInsertionPointToEnd(missing);
       func::ReturnOp::create(builder, location, onnxStatus(11));
       builder.setInsertionPointToEnd(bound);
-      sessionTokens[tensorIndex] = resolvePhysicalBuffer(memory);
+      Value token = resolvePhysicalBuffer(memory);
+      if (output)
+        publicOutputBuffers[index] = token;
+      // A node that produces the tensor writes the first buffer bound to
+      // it; a graph input keeps its own.
+      if (!sessionTokens[tensorIndex])
+        sessionTokens[tensorIndex] = token;
     };
     for (auto [inputIndex, tensorIndex] : llvm::enumerate(graph.inputs))
       resolveCell(false, inputIndex, tensorIndex);
@@ -1878,8 +1887,6 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
                << tensorIndex;
       buffers[tensorIndex] = sessionTokens[tensorIndex];
     }
-    for (unsigned tensorIndex : graph.outputs)
-      publicOutputBuffers[tensorIndex] = sessionTokens[tensorIndex];
   }
   for (auto [tensorIndex, tensor] : llvm::enumerate(graph.tensors)) {
     if (buffers[tensorIndex] || storage[tensorIndex] != tensorIndex ||
@@ -2676,9 +2683,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
     if (failed(emitNodeDispatch(node, nodeIndex)))
       return failure();
   }
-  for (unsigned tensorIndex : graph.outputs) {
+  for (auto [outputIndex, tensorIndex] : llvm::enumerate(graph.outputs)) {
     Value source = buffer(tensorIndex);
-    Value destination = publicOutputBuffers[tensorIndex];
+    Value destination = publicOutputBuffers[outputIndex];
     if (!source || !destination)
       return emitError(location)
              << "Device ONNX graph output lacks a public buffer";
