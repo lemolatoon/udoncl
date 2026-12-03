@@ -33,7 +33,12 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     import onnxruntime as ort
 
-    session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
+    # The graph as written: ONNX Runtime's default optimizations may fuse a
+    # weight-only DequantizeLinear and MatMul into a kernel of lower
+    # precision (MatMulNBits), which is not the model's arithmetic.
+    options = ort.SessionOptions()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    session = ort.InferenceSession(str(args.model), options, providers=["CPUExecutionProvider"])
     names = [item.name for item in session.get_inputs()]
     if names != ["sample", "timestep", "encoder_hidden_states"]:
         parser.error(f"{args.model} is not the examples/sd UNet graph: {names}")

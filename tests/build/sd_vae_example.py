@@ -390,6 +390,53 @@ class UnetGateTests(unittest.TestCase):
             out = np.fromfile(directory / "o/output-000.f32.bytes", dtype="<f4")
             self.assertEqual(out.tobytes(), (arrays["sample"] + np.float32(981.0)).tobytes())
 
+
+    def test_oracle_keeps_the_int4_arithmetic(self):
+        """ONNX Runtime's default optimizations turn an int4 DequantizeLinear
+        and MatMul into MatMulNBits with lower-precision activations; the
+        oracle computes the graph as written."""
+        import numpy as np
+        import generate_unet_onnx as unet
+        from generate_vae_onnx import bytes_field, node_proto, packed_ints_field, value_info_proto, varint_field
+
+        def int64_tensor(name, values):
+            raw = np.array(values, "<i8").tobytes()
+            return packed_ints_field(1, [len(values)]) + varint_field(2, 7) + bytes_field(8, name) + bytes_field(9, raw)
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            rng = np.random.default_rng(5)
+            weight = rng.uniform(-1, 1, (32, 32)).astype("<f4")
+            model = unet.UNet({}, "int4", 2)
+            dequantized = model.dequantized("proj.weight", [32, 32], weight.tobytes(), 1)
+            model.initializers += [int64_tensor("rows", [2, 32]), int64_tensor("back", [2, 32, 1, 1])]
+            model.nodes += [
+                node_proto("Reshape", ["sample", "rows"], ["flat"], "flat"),
+                node_proto("MatMul", ["flat", dequantized], ["product"], "product"),
+                node_proto("Reshape", ["product", "back"], ["out"], "out"),
+            ]
+            unet.write_model(
+                directory / "m.onnx", model.nodes, model.initializers,
+                [value_info_proto("sample", [2, 32, 1, 1]), value_info_proto("timestep", [1]),
+                 value_info_proto("encoder_hidden_states", [2, 77, 768])],
+                [value_info_proto("out", [2, 32, 1, 1])], opset=21,
+            )
+            sample = rng.standard_normal(64).astype("<f4")
+            (directory / "in.sample.bin").write_bytes(sample.tobytes())
+            (directory / "in.timestep.bin").write_bytes(np.array([981.0], "<f4").tobytes())
+            (directory / "in.context.bin").write_bytes(np.zeros(2 * 77 * 768, "<f4").tobytes())
+            subprocess.run(
+                [sys.executable, ROOT / "tests/boundary/sd_unet_oracle.py", directory / "m.onnx",
+                 str(directory / "in"), directory / "o"],
+                check=True, capture_output=True,
+            )
+            out = np.fromfile(directory / "o/output-000.f32.bytes", dtype="<f4").reshape(2, 32)
+            blocks = weight.astype(np.float64)
+            scale = (np.abs(blocks).max(axis=0) / 7.0).astype(np.float32)
+            exact = np.clip(np.rint(blocks / scale.astype(np.float64)), -8, 7) * scale
+            want = sample.reshape(2, 32).astype(np.float64) @ exact
+            np.testing.assert_allclose(out, want, rtol=0, atol=1e-5)
+
     def test_gate_prepares_and_runs_the_fixture(self):
         controller = (self.EDITOR / "Examples/sd-unet-test-controller.cs.txt").read_text(encoding="utf-8")
         for required in ("UdonclSdUnetBinding binding", "StartInitialize(", "StartRun(",
