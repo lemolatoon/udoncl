@@ -136,3 +136,35 @@ device that CTest uses, so this runner always takes the hardware D3D11
 adapter (`UDONCL_NATIVE_D3D11_DEVICE=hardware`; `hardware:NAME` picks an
 adapter by name). It refuses WARP and fails, rather than falling back,
 when no hardware adapter exists. The SD tests in CTest need no GPU.
+
+## Native pipeline
+
+`native_pipeline/` runs the whole pipeline natively on the GPU: diffusers'
+StableDiffusionPipeline with EulerDiscreteScheduler (scaled_linear betas,
+"leading" spacing, steps_offset 1), 20 steps and classifier-free guidance
+at 7.5 by default. `sd_pipeline.c` is Host C with three UdonONNX sessions
+of one ONNX Host library: with the UNet and text encoder weights given,
+this project also defines `sd_pipeline_models` (`MODEL text_encoder`,
+`MODEL unet`, `MODEL vae`). The Host tokenizes the empty prompt and the
+prompt with UdonTokenizers, draws the initial latent with
+`udonatenNormal_` (PyTorch's CUDA generator, seed 42 by default), runs the
+scheduler and the guidance in float arithmetic and decodes latent /
+0.18215.
+
+The program is compiled natively in the UdonCL build tree: configure it
+with `-DUDONCL_SD_TOKENIZER_DIRECTORY=<CLIP tokenizer>` to build
+`tests/sd-pipeline-native`, which links the Host with the UdonONNX
+runtime, the OpenCL AOT runtime and the Host libraries over
+`tests/boundary/onnx_native_host.cpp`. `run_pipeline.py` records each
+model's generated Create and Run as a model file
+(`tests/boundary/onnx_native_models.py`), runs the program on the hardware
+D3D11 adapter and writes `image.png`; `reference.py` runs the same graphs
+in ONNX Runtime and the scheduler in NumPy on the program's token IDs and
+initial noise and compares every step:
+
+```text
+python examples/sd/native_pipeline/run_pipeline.py --build-dir build \
+    --example-dir build-sd --output out/native
+python examples/sd/native_pipeline/reference.py --example-dir build-sd \
+    --native out/native --output out/reference
+```

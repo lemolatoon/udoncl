@@ -1947,6 +1947,36 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-native-sessions>
       "${PROJECT_BINARY_DIR}/tests/onnx-native-sessions")
   set_tests_properties(onnx-native-sessions PROPERTIES TIMEOUT 600)
+  # The SD 1.5 pipeline of examples/sd/native_pipeline, natively, when the
+  # CLIP tokenizer files are given. It needs the SD weights and the GPU, so
+  # run_pipeline.py runs it and no test does.
+  set(UDONCL_SD_TOKENIZER_DIRECTORY "" CACHE PATH
+    "CLIP tokenizer files (scripts/fetch_clip_tokenizer.py): builds sd-pipeline-native")
+  if(UDONCL_SD_TOKENIZER_DIRECTORY)
+    set(_sd_tokenizer "${CMAKE_CURRENT_BINARY_DIR}/sd-pipeline-tokenizer")
+    add_custom_command(
+      OUTPUT "${_sd_tokenizer}/clip_tokenizer.c"
+             "${_sd_tokenizer}/clip_tokenizer.h"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_sd_tokenizer}"
+      COMMAND "${Python3_EXECUTABLE}"
+              "${PROJECT_SOURCE_DIR}/scripts/compile_tokenizer_tables.py"
+              "${UDONCL_SD_TOKENIZER_DIRECTORY}" --output "${_sd_tokenizer}"
+              --symbol clip_tokenizer
+      DEPENDS "${PROJECT_SOURCE_DIR}/scripts/compile_tokenizer_tables.py"
+              "${UDONCL_SD_TOKENIZER_DIRECTORY}/tokenizer.json"
+      VERBATIM)
+    add_executable(sd-pipeline-native
+      "${PROJECT_SOURCE_DIR}/examples/sd/native_pipeline/sd_pipeline.c"
+      "${PROJECT_SOURCE_DIR}/examples/sd/native_pipeline/sd_pipeline_main.c"
+      "${_sd_tokenizer}/clip_tokenizer.c"
+      "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/src/udontokenizers.c")
+    set_target_properties(sd-pipeline-native PROPERTIES
+      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+    target_include_directories(sd-pipeline-native PRIVATE
+      "${_sd_tokenizer}"
+      "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/include")
+    target_link_libraries(sd-pipeline-native PRIVATE onnx-native-host)
+  endif()
   add_test(NAME onnx-bounded-kv-execution
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_bounded_kv.py"
