@@ -1816,6 +1816,15 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-dequantize")
   set_tests_properties(onnx-dequantize-execution PROPERTIES TIMEOUT 600)
+  # Erf as a synthesized per-element node against ONNX Runtime.
+  add_test(NAME onnx-erf-execution
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_erf.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      $<TARGET_FILE:udoncl-onnx-frontend>
+      $<TARGET_FILE:onnx-host-trace>
+      "${PROJECT_BINARY_DIR}/tests/onnx-erf")
+  set_tests_properties(onnx-erf-execution PROPERTIES TIMEOUT 600)
   # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
   # library and run natively against the ONNX Runtime logits and actions of
   # its training report, an exact logit tie included.

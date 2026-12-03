@@ -1085,6 +1085,60 @@ private:
     return {loaded, 1};
   }
 
+  /// erf(x) in f32 (HLSL has none), within about 1.2 ulp: for |x| <=
+  /// 0.927734375, x + x P(x^2); above it 1 - exp(Q(t)) with t = |x| clamped
+  /// to 4 (erf rounds to 1 in f32 from about 3.92) and the sign of x. P and
+  /// Q are least-squares fits of (erf(x) - x) / x in x^2 and of
+  /// log(1 - erf(t)), evaluated by Horner's rule. Both forms are computed
+  /// and selected, so NaN stays NaN (it fails the region test) and -0
+  /// stays -0.
+  Value emitErf(Value x) {
+    static constexpr float small[] = {
+        0.12837916612625122f,   -0.37612634897232056f, 0.11283708363771439f,
+        -0.026860065758228302f, 0.005202616099268198f, -0.0008159910212270916f,
+        8.439832890871912e-05f};
+    static constexpr float large[] = {
+        0.0003705989511217922f, -1.13047456741333f,     -0.63133305311203f,
+        -0.11064652353525162f,  0.02682477980852127f,   -0.004944909363985062f,
+        0.0006517262081615627f, -5.62112545594573e-05f, 2.701864787013619e-06f,
+        -4.83524189576201e-08f};
+    auto horner = [&](ArrayRef<float> coefficients, Value argument) {
+      Value result = f32Constant(coefficients.back());
+      for (float coefficient : llvm::reverse(coefficients.drop_back()))
+        result = arith::AddFOp::create(
+            builder, location,
+            arith::MulFOp::create(builder, location, result, argument),
+            f32Constant(coefficient));
+      return result;
+    };
+    auto compare = [&](arith::CmpFPredicate predicate, Value a, Value b) {
+      return arith::CmpFOp::create(builder, location, predicate, a, b);
+    };
+    Value zero = f32Constant(0.0f);
+    Value negative = compare(arith::CmpFPredicate::OLT, x, zero);
+    Value magnitude =
+        arith::SelectOp::create(builder, location, negative,
+                                arith::NegFOp::create(builder, location, x), x);
+    Value square = arith::MulFOp::create(builder, location, x, x);
+    Value near = arith::AddFOp::create(
+        builder, location, x,
+        arith::MulFOp::create(builder, location, x, horner(small, square)));
+    Value limit = f32Constant(4.0f);
+    Value clamped = arith::SelectOp::create(
+        builder, location, compare(arith::CmpFPredicate::OGT, magnitude, limit),
+        limit, magnitude);
+    Value tail = arith::SubFOp::create(
+        builder, location, f32Constant(1.0f),
+        math::ExpOp::create(builder, location, horner(large, clamped)));
+    Value far = arith::SelectOp::create(
+        builder, location, negative,
+        arith::NegFOp::create(builder, location, tail), tail);
+    return arith::SelectOp::create(builder, location,
+                                   compare(arith::CmpFPredicate::OGT, magnitude,
+                                           f32Constant(0.927734375f)),
+                                   far, near);
+  }
+
   /// Byte `index` of the int8 or uint8 leaf `tensor`, whose buffer packs
   /// four bytes to a little-endian word, as f32.
   Value emitByteLoad(unsigned tensor, const Bounded &index, bool isUnsigned) {
@@ -1330,6 +1384,10 @@ private:
               : Value(arith::NegFOp::create(builder, location, result.value));
       break;
     }
+    case DeviceFusionKind::Erf:
+      result = emitOperand(nodeIndex, 0, reshape(map, input));
+      result.value = emitErf(result.value);
+      break;
     case DeviceFusionKind::Alias:
       result = emitOperand(nodeIndex, 0, reshape(map, input));
       break;

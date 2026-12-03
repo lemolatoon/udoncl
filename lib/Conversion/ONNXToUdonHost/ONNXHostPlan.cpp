@@ -1711,6 +1711,11 @@ bool supportsDeviceNodeWithin(const GraphRecord &graph, const NodeRecord &node,
   if (node.operation == "AveragePool")
     return !synthesized && node.provider == "udondnnPoolingForward" &&
            hasF32InputsAndOutput(1);
+  // ATen erf has no library Device kernel; it is a per-element node of the
+  // synthesized kernels.
+  if (node.operation == "Erf")
+    return synthesized && node.provider == "udonatenErf" &&
+           supportsLargeActivation(16384);
   if (node.operation == "Cos" || node.operation == "Sin" ||
       node.operation == "Neg")
     return node.provider == "udononnx" + node.operation &&

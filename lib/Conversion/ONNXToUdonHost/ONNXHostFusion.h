@@ -41,6 +41,7 @@ enum class DeviceFusionKind {
   Sigmoid,
   Tanh,
   Cos,
+  Erf,
   Sin,
   Neg,
   Slice,

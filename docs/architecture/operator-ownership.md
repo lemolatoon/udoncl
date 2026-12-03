@@ -15,6 +15,7 @@ cuDNN.
 | LayerNorm (ONNX LayerNormalization; InstanceNormalization and exported GroupNorm after the frontend's canonicalization) | ATen `native_layer_norm(input, normalized_shape, weight, bias, eps)` and its CUDA kernel | UdonATen | normalized shape from `axis`, weight and bias, epsilon; ONNX scale and bias broadcast to the input |
 | Tile/repeat | ATen tensor-shape/repeat implementation | UdonATen | `tile(input, dims)` semantics |
 | Nearest resize (ONNX Resize, mode nearest) | ATen `upsample_nearest{1,2,3}d` (`UpSampleNearest*.cu`) | UdonATen | ONNX Resize 19 attributes; integer up- or downsampling per axis only |
+| Error function (ONNX Erf) | ATen `erf` (TensorIterator CUDA `erf_kernel_cuda`, `UnarySpecialOpsKernel.cu`) | UdonATen | f32 `erf(x)` per element |
 | Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`) | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis`; constant int8/uint8 values, f32 scale, no blocks |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
 | ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
@@ -165,6 +166,16 @@ ONNX `Div` of f32 tensors (ATen `div.Tensor`, true division) keeps its
 `udononnxDiv` provider, which has no Host library function and no library
 Device kernel; on the Device it is a per-element node of the synthesized
 kernels with NumPy broadcasting, like Add and Mul.
+
+ONNX `Erf` of f32 tensors is ATen `erf` (a unary TensorIterator kernel,
+`erf_kernel_cuda`, which calls CUDA's `erff`). UdonATen owns it as the
+provider `udonatenErf`, which has no Host library function and no library
+Device kernel: it is a per-element node of the synthesized kernels. HLSL
+has no erf, so the kernel computes `x + x P(x^2)` for |x| <= 0.927734375
+and `1 - exp(Q(min(|x|, 4)))` with the sign of x above it, both within
+about 1.2 ulp of erf in float32 (least-squares fits, Horner's rule);
+`onnx-erf-execution` checks both regions, their boundary, saturation and
+the exact GELU of a transformer against ONNX Runtime.
 
 ONNX `DequantizeLinear` is ATen `dequantize` (the PyTorch ONNX exporter
 maps `aten::dequantize` to it): `AffineQuantizer.cpp` dispatches a
