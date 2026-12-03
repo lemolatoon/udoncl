@@ -105,7 +105,7 @@ def main():
             encoding='utf-8')
         assert 'relocations = [' in evaluated
         for symbol in (
-            'udononnxCreateSession', 'udononnxBindInputAt',
+            'udononnxCreateSessionAt', 'udononnxBindInputAt',
             'udononnxBindOutputAt', 'clCreateContext', 'clCreateCommandQueue',
         ):
             assert not defines(evaluated, symbol), symbol

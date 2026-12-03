@@ -72,7 +72,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
       clCreateBuffer(context, CL_MEM_WRITE_ONLY, 2 * sizeof(float), 0, &error);
   if (!logits || error != CL_SUCCESS)
     goto fail;
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "cartpole", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     goto fail;
   status = udononnxBindInput(session, "observation", observation, 2,

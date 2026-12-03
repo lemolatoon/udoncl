@@ -756,7 +756,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
                          &error);
   logits =
       clCreateBuffer(context, CL_MEM_WRITE_ONLY, 10 * sizeof(float), 0, &error);
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "mnist", &session);
   status = udononnxBindInput(session, "image", image, 4, image_dims, 0);
   status = udononnxBindOutput(session, "logits", logits, 2, logits_dims, 0);
   /* ... each step checks its status and releases everything on failure ... */
@@ -820,7 +820,7 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "MNIST ONNX generation failed:\n${stdout}${stderr}")
 endif()
 
-udoncl_add_onnx_host_library(mnist_host MODEL "${model}"
+udoncl_add_onnx_host_library(mnist_host MODEL mnist "${model}"
   DIMENSIONS batch=1)
 target_include_directories(mnist_host INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"
@@ -1247,7 +1247,7 @@ __kernel void tinyllama_argmax(__global const float *logits,
 ```cmake
 math(EXPR past_length "${capacity} - 1")
 udoncl_add_onnx_host_library(tinyllama_model
-  MODEL "${UDONCL_TINYLLAMA_ONNX_MODEL}"
+  MODEL tinyllama "${UDONCL_TINYLLAMA_ONNX_MODEL}"
   DIMENSIONS batch_size=1 sequence_length=1
   DIMENSION_BOUNDS past_sequence_length=${past_length})
 

@@ -508,6 +508,23 @@ def FoldConstantHostTablesPass : Pass<"vrc-fold-constant-host-tables", "mlir::Mo
   ];
   let dependentDialects = ["::vrc::udonhl::UdonHLDialect", "mlir::arith::ArithDialect"];
 }
+def ResolveONNXModelNamesPass : Pass<"vrc-resolve-onnx-model-names", "mlir::ModuleOp"> {
+  let summary = "Fold the constant model names of UdonONNX sessions into model indices";
+  let description = [{
+    In a module with ONNX binding metadata (`udoncl.onnx_binding`, whose
+    `model_name` and `model_index` name the model the Host compiles), every
+    `udononnxCreateSession(context, queue, model, session)` call whose model
+    is the address of a constant NUL-terminated byte global (moved by
+    constant byte offsets) becomes
+    `udononnxCreateSessionAt(context, queue, index, session)` with the index
+    of the model of that name, so no model is looked up at run time.
+
+    A model name that is not known at compile time and a name no model has
+    are errors at the call that list the models' names. A module without
+    ONNX binding metadata is unchanged.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect", "mlir::func::FuncDialect"];
+}
 def ResolveONNXTensorNamesPass : Pass<"vrc-resolve-onnx-tensor-names", "mlir::ModuleOp"> {
   let summary = "Fold the constant tensor names of UdonONNX binds into graph indices";
   let description = [{

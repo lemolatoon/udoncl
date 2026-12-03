@@ -51,7 +51,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
                            CAPACITY * WIDTH * sizeof(float), 0, &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "bounded", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
   return udononnxBindInput(session, "step", step, 2, step_dims, 0);

@@ -1,7 +1,9 @@
-// Folds the constant tensor name of every UdonONNX bind into the index of
-// its graph input or output. A bind whose name is only known at run time
-// would store into a session slot the static Device resource analysis cannot
-// tell apart, so it is rejected.
+// Folds the constant model name of every UdonONNX session into the index of
+// its model, and the constant tensor name of every UdonONNX bind into the
+// index of its graph input or output. A session or a bind whose name is only
+// known at run time would need a run-time lookup and would store into a
+// session slot the static Device resource analysis cannot tell apart, so it
+// is rejected.
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -14,6 +16,7 @@
 #include <string>
 using namespace mlir;
 namespace vrc {
+#define GEN_PASS_DEF_RESOLVEONNXMODELNAMESPASS
 #define GEN_PASS_DEF_RESOLVEONNXTENSORNAMESPASS
 #include "VRC/Conversion/Passes.h.inc"
 namespace {
@@ -71,6 +74,83 @@ std::string tensorNames(ArrayAttr tensors) {
         names.push_back(("\"" + name.getValue() + "\"").str());
   return names.empty() ? std::string("none") : llvm::join(names, ", ");
 }
+
+/// Declares `name` with the operand and result types of `call` unless the
+/// module has it.
+void declareLike(ModuleOp module, SymbolTable &symbols, func::CallOp call,
+                 StringRef name, ValueRange operands) {
+  if (symbols.lookup(name))
+    return;
+  OpBuilder builder(module.getBodyRegion());
+  builder.setInsertionPointToEnd(module.getBody());
+  auto declaration = func::FuncOp::create(
+      builder, call.getLoc(), name,
+      FunctionType::get(module.getContext(), operands.getTypes(),
+                        call.getResultTypes()));
+  declaration.setPrivate();
+  symbols.insert(declaration);
+}
+
+struct ResolveONNXModelNamesPass
+    : impl::ResolveONNXModelNamesPassBase<ResolveONNXModelNamesPass> {
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    auto binding = module->getAttrOfType<DictionaryAttr>("udoncl.onnx_binding");
+    if (!binding)
+      return;
+    SmallVector<func::CallOp> creates;
+    module.walk([&](func::CallOp call) {
+      if (call.getCallee() == "udononnxCreateSession")
+        creates.push_back(call);
+    });
+    if (creates.empty())
+      return;
+    auto modelName = binding.getAs<StringAttr>("model_name");
+    auto modelIndex = binding.getAs<IntegerAttr>("model_index");
+    if (!modelName || !modelIndex) {
+      module.emitError("ONNX binding has no model name or index");
+      return signalPassFailure();
+    }
+    std::string names = ("\"" + modelName.getValue() + "\"").str();
+    SymbolTable symbols(module);
+    bool failedCreate = false;
+    for (func::CallOp call : creates) {
+      if (call.getNumOperands() != 4 || call.getNumResults() != 1) {
+        call.emitError("udononnxCreateSession requires (context, queue, "
+                       "model, session)");
+        failedCreate = true;
+        continue;
+      }
+      std::optional<std::string> name =
+          constantString(call.getOperand(2), symbols);
+      if (!name) {
+        call.emitError() << "udononnxCreateSession requires a model name "
+                            "known at compile time (models: "
+                         << names << ")";
+        failedCreate = true;
+        continue;
+      }
+      if (*name != modelName.getValue()) {
+        call.emitError() << "udononnxCreateSession: the Host has no model \""
+                         << *name << "\" (models: " << names << ")";
+        failedCreate = true;
+        continue;
+      }
+      OpBuilder builder(call);
+      SmallVector<Value> operands(call.getOperands());
+      operands[2] = arith::ConstantIntOp::create(builder, call.getLoc(),
+                                                 modelIndex.getInt(), 32);
+      declareLike(module, symbols, call, "udononnxCreateSessionAt", operands);
+      auto replacement = func::CallOp::create(builder, call.getLoc(),
+                                              "udononnxCreateSessionAt",
+                                              call.getResultTypes(), operands);
+      call.replaceAllUsesWith(replacement.getResults());
+      call.erase();
+    }
+    if (failedCreate)
+      signalPassFailure();
+  }
+};
 
 struct ResolveONNXTensorNamesPass
     : impl::ResolveONNXTensorNamesPassBase<ResolveONNXTensorNamesPass> {

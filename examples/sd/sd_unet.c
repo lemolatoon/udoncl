@@ -99,7 +99,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
                            SD_UNET_CONTEXT_WORDS * sizeof(float),
                            sd_unet_context_words, 0, 0, 0) != CL_SUCCESS)
     goto fail;
-  status = udononnxCreateSession(udoncl_context, queue, &session);
+  status = udononnxCreateSession(udoncl_context, queue, "unet", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     goto fail;
   status = udononnxBindInput(session, "sample", sample, 4, sample_dims, 0);

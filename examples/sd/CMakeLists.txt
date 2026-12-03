@@ -49,7 +49,7 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "SD VAE ONNX generation failed:\n${stdout}${stderr}")
 endif()
 
-udoncl_add_onnx_host_library(sd_vae_model MODEL "${model}")
+udoncl_add_onnx_host_library(sd_vae_model MODEL vae "${model}")
 target_include_directories(sd_vae_model INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"
   "${UdonDNN_INCLUDE_DIRS}"
@@ -113,7 +113,7 @@ if(UDONCL_SD_UNET_WEIGHTS)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "SD UNet ONNX generation failed:\n${stdout}${stderr}")
   endif()
-  udoncl_add_onnx_host_library(sd_unet_model MODEL "${unet_model}")
+  udoncl_add_onnx_host_library(sd_unet_model MODEL unet "${unet_model}")
   target_include_directories(sd_unet_model INTERFACE
     "${UdonBLAS_INCLUDE_DIRS}"
     "${UdonDNN_INCLUDE_DIRS}"

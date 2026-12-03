@@ -405,7 +405,7 @@ def main():
         '  cl_context context = (cl_context)(uintptr_t)(uint32_t)context_value;\n'
         '  return udononnxCreateSession(\n'
         '      context, (cl_command_queue)(uintptr_t)(uint32_t)context_value,\n'
-        '      &session);\n'
+        '      "model", &session);\n'
         '}\n',
         encoding='utf-8',
     )

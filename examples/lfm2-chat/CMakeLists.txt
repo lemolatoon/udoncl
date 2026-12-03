@@ -50,7 +50,7 @@ endif()
 # every present key and value are one row longer than the past.
 math(EXPR past_length "${capacity} - 1")
 udoncl_add_onnx_host_library(lfm2_model
-  MODEL "${UDONCL_LFM2_ONNX_MODEL}"
+  MODEL lfm2 "${UDONCL_LFM2_ONNX_MODEL}"
   DIMENSIONS batch_size=1 sequence_length=1
   DIMENSION_BOUNDS past_sequence_length=${past_length}
   DIMENSION_ALIASES total_sequence_length=past_sequence_length+1)

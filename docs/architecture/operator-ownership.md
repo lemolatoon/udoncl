@@ -472,7 +472,7 @@ signature to the ORT declaration it mirrors.
 
 | UdonONNX | ONNX Runtime C API |
 |---|---|
-| `udononnxCreateSession(context, queue, &session)` | `CreateSession(env, model_path, options, &session)` |
+| `udononnxCreateSession(context, queue, model, &session)` | `CreateSession(env, model_path, options, &session)` |
 | `udononnxBindInput(session, name, memory, rank, dims, buffer_dims)` | `CreateIoBinding` + `CreateTensorWithDataAsOrtValue` + `BindInput(binding, name, value)` |
 | `udononnxBindOutput(...)` | `CreateIoBinding` + `CreateTensorWithDataAsOrtValue` + `BindOutput(binding, name, value)` |
 | `udononnxRun(session)` | `RunWithBinding(session, run_options, binding)` |
@@ -481,11 +481,19 @@ signature to the ORT declaration it mirrors.
 Deviations, each forced by the Udon target or stated by a test:
 
 - The model is compiled into the Host (its weights are Unity Textures), so
-  there is no environment, session options or model path, and one model per
-  Host. CreateSession takes the OpenCL context and in-order queue the session
-  runs on; it allocates the Device buffers the session owns and enqueues
-  nothing (no marker, no event).
-- One live session per Host: a second CreateSession before
+  there is no environment or session options, and `model` is not a path but
+  the name the build gives the model: `udoncl_add_onnx_host_library(<target>
+  MODEL <name> <model.onnx>)`, or the target name for `MODEL <model.onnx>`.
+  The name to model mapping lives only in the build. A name the Host has no
+  model of is `UDONONNX_STATUS_INVALID_VALUE`. CreateSession takes the OpenCL
+  context and in-order queue the session runs on; it allocates the Device
+  buffers the session owns and enqueues nothing (no marker, no event).
+- Built for Udon, the model name is a compile-time constant
+  (`vrc-resolve-onnx-model-names` folds it to the model's index;
+  `udononnxCreateSessionAt` is the private indexed create); another
+  argument, or a name the Host has no model of, is a compile error that lists
+  the Host's model names.
+- One live session per model: a second CreateSession of a model before
   ReleaseSession is `UDONONNX_STATUS_INVALID_STATE`; CreateSession after
   ReleaseSession is allowed.
 - The session owns its binding; there is no `OrtIoBinding` object.

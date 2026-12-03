@@ -31,10 +31,16 @@ static const udononnxModel_t copy_model = {"copy",       3, copy_inputs, 1,
                                            copy_outputs, 1};
 static const udononnxModel_t dynamic_model = {
     "dynamic", 4, dynamic_inputs, 1, copy_outputs, 1};
-static const udononnxModel_t *active_model = &copy_model;
 
-static cl_mem bound_input;
-static cl_mem bound_output;
+/* The registry the stubbed Host links: one model, or both. */
+static const udononnxModel_t *models[2] = {&copy_model, &dynamic_model};
+static size_t model_count = 1;
+
+/* The generated binding of each graph, indexed by its registry index. */
+static cl_mem bound_inputs[2];
+static cl_mem bound_outputs[2];
+#define bound_input bound_inputs[0]
+#define bound_output bound_outputs[0]
 /* The extent and pitch of the dynamic axis of the last bind. */
 static int32_t bound_extent = -1;
 static int32_t bound_pitch = -1;
@@ -42,19 +48,28 @@ static int creates;
 static int disposes;
 static udononnxStatus_t dispose_status = UDONONNX_STATUS_SUCCESS;
 
-size_t udononnxGeneratedGetModelCount(void) { return 1; }
+/* The registry index of a listed graph id, or -1. */
+static int graph_slot(uint32_t graph_id) {
+  size_t index;
+  for (index = 0; index < model_count; ++index)
+    if (models[index]->graph_id == graph_id)
+      return (int)index;
+  return -1;
+}
+
+size_t udononnxGeneratedGetModelCount(void) { return model_count; }
 
 udononnxStatus_t udononnxGeneratedGetModel(size_t index,
                                            const udononnxModel_t **model) {
-  if (!model || index != 0)
+  if (!model || index >= model_count)
     return UDONONNX_STATUS_INVALID_VALUE;
-  *model = active_model;
+  *model = models[index];
   return UDONONNX_STATUS_SUCCESS;
 }
 
 udononnxStatus_t udononnxGeneratedCreate(uint32_t graph_id,
                                          cl_command_queue queue) {
-  if (graph_id != active_model->graph_id || !queue)
+  if (graph_slot(graph_id) < 0 || !queue)
     return UDONONNX_STATUS_INVALID_VALUE;
   ++creates;
   return UDONONNX_STATUS_SUCCESS;
@@ -63,35 +78,39 @@ udononnxStatus_t udononnxGeneratedCreate(uint32_t graph_id,
 udononnxStatus_t udononnxGeneratedBindMemory(uint32_t graph_id, uint32_t output,
                                              uint32_t index, cl_mem memory,
                                              int32_t extent, int32_t pitch) {
-  if (graph_id != active_model->graph_id || index != 0)
+  int slot = graph_slot(graph_id);
+  if (slot < 0 || index != 0)
     return UDONONNX_STATUS_INVALID_VALUE;
   bound_extent = extent;
   bound_pitch = pitch;
   if (output)
-    bound_output = memory;
+    bound_outputs[slot] = memory;
   else
-    bound_input = memory;
+    bound_inputs[slot] = memory;
   return UDONONNX_STATUS_SUCCESS;
 }
 
 udononnxStatus_t udononnxGeneratedRun(uint32_t graph_id, cl_command_queue queue,
                                       cl_event *completion) {
-  if (graph_id != active_model->graph_id || !completion)
+  int slot = graph_slot(graph_id);
+  if (slot < 0 || !completion)
     return UDONONNX_STATUS_INVALID_VALUE;
-  if (!bound_input || !bound_output)
+  if (!bound_inputs[slot] || !bound_outputs[slot])
     return UDONONNX_STATUS_MISSING_BINDING;
-  return clEnqueueCopyBuffer(queue, bound_input, bound_output, 0, 0,
-                             4 * sizeof(float), 0, 0, completion) == CL_SUCCESS
+  return clEnqueueCopyBuffer(queue, bound_inputs[slot], bound_outputs[slot], 0,
+                             0, 4 * sizeof(float), 0, 0,
+                             completion) == CL_SUCCESS
              ? UDONONNX_STATUS_SUCCESS
              : UDONONNX_STATUS_OPENCL_ERROR;
 }
 
 udononnxStatus_t udononnxGeneratedDispose(uint32_t graph_id) {
-  if (graph_id != active_model->graph_id)
+  int slot = graph_slot(graph_id);
+  if (slot < 0)
     return UDONONNX_STATUS_INVALID_VALUE;
   ++disposes;
-  bound_input = 0;
-  bound_output = 0;
+  bound_inputs[slot] = 0;
+  bound_outputs[slot] = 0;
   return dispose_status;
 }
 
@@ -192,21 +211,21 @@ int main(void) {
 
   /* CreateSession checks its arguments and allocates without a Device
    * command. */
-  EXPECT(udononnxCreateSession(context, queue, 0) ==
+  EXPECT(udononnxCreateSession(context, queue, "copy", 0) ==
          UDONONNX_STATUS_INVALID_VALUE);
-  EXPECT(udononnxCreateSession(0, queue, &session) ==
+  EXPECT(udononnxCreateSession(0, queue, "copy", &session) ==
              UDONONNX_STATUS_INVALID_VALUE &&
          !session);
-  EXPECT(udononnxCreateSession(context, other_queue, &session) ==
+  EXPECT(udononnxCreateSession(context, other_queue, "copy", &session) ==
              UDONONNX_STATUS_CONTEXT_MISMATCH &&
          !session && creates == 0);
-  EXPECT(udononnxCreateSession(context, queue, &session) ==
+  EXPECT(udononnxCreateSession(context, queue, "copy", &session) ==
              UDONONNX_STATUS_SUCCESS &&
          session && creates == 1);
 
   /* A Host has one live session. */
   second = session;
-  EXPECT(udononnxCreateSession(context, queue, &second) ==
+  EXPECT(udononnxCreateSession(context, queue, "copy", &second) ==
              UDONONNX_STATUS_INVALID_STATE &&
          !second && creates == 1);
   EXPECT(udononnxRun(foreign) == UDONONNX_STATUS_INVALID_VALUE);
@@ -266,7 +285,7 @@ int main(void) {
                               0, 0, 0) == CL_SUCCESS);
 
   /* Create after Release gives a new session that binds again. */
-  EXPECT(udononnxCreateSession(context, queue, &session) ==
+  EXPECT(udononnxCreateSession(context, queue, "copy", &session) ==
              UDONONNX_STATUS_SUCCESS &&
          creates == 2);
   EXPECT(udononnxRun(session) == UDONONNX_STATUS_MISSING_BINDING);
@@ -281,8 +300,8 @@ int main(void) {
 
   /* A dimension the model bounds takes any extent from 0 to its bound, and
    * the binding passes it with its pitch (the extent for NULL buffer_dims). */
-  active_model = &dynamic_model;
-  EXPECT(udononnxCreateSession(context, queue, &session) ==
+  models[0] = &dynamic_model;
+  EXPECT(udononnxCreateSession(context, queue, "dynamic", &session) ==
          UDONONNX_STATUS_SUCCESS);
   EXPECT(udononnxBindInput(session, "mask", input, 2, mask_dims, 0) ==
              UDONONNX_STATUS_SUCCESS &&
@@ -310,6 +329,64 @@ int main(void) {
          UDONONNX_STATUS_NOT_SUPPORTED);
   EXPECT(!bound_input);
   EXPECT(udononnxReleaseSession(session) == UDONONNX_STATUS_SUCCESS);
+  models[0] = &copy_model;
+
+  /* CreateSession names the model by the name the build gave it; another
+   * name, a model of another Host and no name are invalid. */
+  EXPECT(udononnxCreateSession(context, queue, 0, &session) ==
+             UDONONNX_STATUS_INVALID_VALUE &&
+         !session);
+  EXPECT(udononnxCreateSession(context, queue, "missing", &session) ==
+             UDONONNX_STATUS_INVALID_VALUE &&
+         !session);
+  EXPECT(udononnxCreateSession(context, queue, "dynamic", &session) ==
+             UDONONNX_STATUS_INVALID_VALUE &&
+         !session);
+  EXPECT(udononnxCreateSession(context, queue, "cop", &session) ==
+             UDONONNX_STATUS_INVALID_VALUE &&
+         !session);
+
+  /* A Host with several models has one live session per model; each binds
+   * and runs its own graph. */
+  model_count = 2;
+  EXPECT(udononnxCreateSession(context, queue, "copy", &session) ==
+         UDONONNX_STATUS_SUCCESS);
+  EXPECT(udononnxCreateSession(context, queue, "dynamic", &second) ==
+             UDONONNX_STATUS_SUCCESS &&
+         second && second != session);
+  {
+    udononnxSession_t *third = session;
+    EXPECT(udononnxCreateSession(context, queue, "dynamic", &third) ==
+               UDONONNX_STATUS_INVALID_STATE &&
+           !third);
+  }
+  EXPECT(udononnxBindInput(session, "mask", input, 2, mask_dims, 0) ==
+         UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxBindInput(second, "x", input, 2, dims, 0) ==
+         UDONONNX_STATUS_INVALID_VALUE);
+  EXPECT(udononnxBindInput(session, "x", input, 2, dims, 0) ==
+             UDONONNX_STATUS_SUCCESS &&
+         bound_inputs[0] == input && !bound_inputs[1]);
+  EXPECT(udononnxBindOutput(session, "y", output, 2, dims, 0) ==
+         UDONONNX_STATUS_SUCCESS);
+  EXPECT(udononnxRun(second) == UDONONNX_STATUS_MISSING_BINDING);
+  EXPECT(udononnxBindInput(second, "mask", input, 2, mask_dims, 0) ==
+             UDONONNX_STATUS_SUCCESS &&
+         bound_inputs[1] == input);
+  memset(result, 0, sizeof(result));
+  EXPECT(clEnqueueWriteBuffer(queue, output, CL_TRUE, 0, sizeof(result), result,
+                              0, 0, 0) == CL_SUCCESS);
+  EXPECT(udononnxRun(session) == UDONONNX_STATUS_SUCCESS);
+  EXPECT(clEnqueueReadBuffer(queue, output, CL_TRUE, 0, sizeof(result), result,
+                             0, 0, 0) == CL_SUCCESS);
+  EXPECT(memcmp(result, source, sizeof(result)) == 0);
+  /* Releasing one session leaves the other live. */
+  EXPECT(udononnxReleaseSession(second) == UDONONNX_STATUS_SUCCESS &&
+         !bound_inputs[1] && bound_inputs[0] == input);
+  EXPECT(udononnxRun(second) == UDONONNX_STATUS_NOT_INITIALIZED);
+  EXPECT(udononnxRun(session) == UDONONNX_STATUS_SUCCESS);
+  EXPECT(udononnxReleaseSession(session) == UDONONNX_STATUS_SUCCESS);
+  model_count = 1;
 
   EXPECT(clReleaseMemObject(output) == CL_SUCCESS);
   EXPECT(clReleaseMemObject(input) == CL_SUCCESS);

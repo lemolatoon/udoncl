@@ -46,7 +46,7 @@ endif()
 # conversation reached, at most capacity - 1 rows.
 math(EXPR past_length "${capacity} - 1")
 udoncl_add_onnx_host_library(tinyllama_model
-  MODEL "${UDONCL_TINYLLAMA_ONNX_MODEL}"
+  MODEL tinyllama "${UDONCL_TINYLLAMA_ONNX_MODEL}"
   DIMENSIONS batch_size=1 sequence_length=1
   DIMENSION_BOUNDS past_sequence_length=${past_length})
 target_include_directories(tinyllama_model INTERFACE

@@ -6,9 +6,9 @@
  * (docs/architecture/operator-ownership.md, "Device-resident model I/O"):
  *
  * - a status value instead of OrtStatus*;
- * - the model is compiled into the Host, so CreateSession takes the OpenCL
- *   context and in-order queue instead of an environment, a model path and
- *   session options;
+ * - the models are compiled into the Host, so CreateSession takes the
+ *   OpenCL context and in-order queue instead of an environment and session
+ *   options, and the name the build gave the model instead of a model path;
  * - the session owns its binding (no OrtIoBinding object), and a bound
  *   tensor is a cl_mem with a rank and dimensions instead of an OrtValue
  *   (CreateTensorWithDataAsOrtValue's shape and shape_len); the element type
@@ -24,6 +24,7 @@
  *                          OrtSession** out); */
 typedef udononnxStatus_t (*udononnxCreateSessionFn)(cl_context context,
                                                     cl_command_queue queue,
+                                                    const char *model,
                                                     udononnxSession_t **out);
 
 /* OrtStatus* BindInput(OrtIoBinding* binding_ptr, const char* name,

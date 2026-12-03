@@ -141,7 +141,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
     goto fail;
 #endif
   status = udononnxCreateSession(transformer_context, transformer_queue,
-                                 &transformer_session);
+                                 "transformer", &transformer_session);
   if (status != UDONONNX_STATUS_SUCCESS)
     goto fail;
   TRANSFORMER_INPUTS(TRANSFORMER_BIND_INPUT)

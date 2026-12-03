@@ -21,7 +21,8 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "Q4 component ONNX generation failed:\n${stdout}${stderr}")
 endif()
 
-udoncl_add_onnx_host_library(q4_component_model_host MODEL "${model}")
+udoncl_add_onnx_host_library(q4_component_model_host
+  MODEL q4_component "${model}")
 target_include_directories(q4_component_model_host INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"
   "${UdonDNN_INCLUDE_DIRS}"

@@ -76,7 +76,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
                           0, &error);
   if (!output || error != CL_SUCCESS)
     goto fail;
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "rms_component", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     goto fail;
   status = udononnxBindInput(session, "input", input, 2, input_dims, 0);

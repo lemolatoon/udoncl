@@ -66,6 +66,16 @@ udononnxStatus_t udononnxGeneratedRun(uint32_t graph_id, cl_command_queue queue,
                                       cl_event *completion);
 udononnxStatus_t udononnxGeneratedDispose(uint32_t graph_id);
 
+/* The most models a Host has: one session slot each. */
+#define UDONONNX_MAX_MODELS 8
+
+/* Creates the session of model `index` of the registry. Building for Udon,
+ * udonclc folds the constant model name of every udononnxCreateSession call
+ * to this index. */
+udononnxStatus_t udononnxCreateSessionAt(cl_context context,
+                                         cl_command_queue queue, size_t index,
+                                         udononnxSession_t **session);
+
 /* The UdonONNX session bind of graph input or output `index`. Building for
  * Udon, udonclc folds the constant tensor name of every udononnxBindInput
  * and udononnxBindOutput call to this index. */

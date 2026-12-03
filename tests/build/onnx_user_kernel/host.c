@@ -61,7 +61,8 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
       clCreateBuffer(context, CL_MEM_WRITE_ONLY, sizeof(uint32_t), 0, &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  status = udononnxCreateSession(context, queue, &session);
+  status =
+      udononnxCreateSession(context, queue, "user_kernel_model_host", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
   for (int tensor = 0; tensor < TENSORS; ++tensor) {

@@ -12,11 +12,12 @@
  *   udononnxReleaseSession ReleaseSession
  *
  * docs/architecture/operator-ownership.md lists where it deviates: the model
- * is compiled into the Host (no environment, options or model path, and one
- * live session per Host), the session owns its binding, a tensor is a cl_mem
- * with a rank and dimensions whose element type is the model's, every call
- * returns a udononnxStatus_t, and Run returns once the graph is enqueued on
- * the session's in-order queue. */
+ * is compiled into the Host and named instead of a model path (no
+ * environment or options, and one live session per model), the session owns
+ * its binding, a
+ * tensor is a cl_mem with a rank and dimensions whose element type is the
+ * model's, every call returns a udononnxStatus_t, and Run returns once the
+ * graph is enqueued on the session's in-order queue. */
 
 #include <CL/cl.h>
 #include <stdint.h>
@@ -28,12 +29,18 @@ extern "C" {
 
 typedef struct udononnxSession udononnxSession_t;
 
-/* Creates the session of the Host's model on `context` and `queue`. It
- * allocates the Device buffers the session owns and enqueues nothing; the
- * model weights are compiled into the Host. A Host has one live session:
- * a second Create before Release is UDONONNX_STATUS_INVALID_STATE. */
+/* Creates the session of the Host's model `model` on `context` and `queue`.
+ * `model` names a model the build compiled into the Host
+ * (udoncl_add_onnx_host_library MODEL <name> <model.onnx>; MODEL
+ * <model.onnx> names it by the target), another name is
+ * UDONONNX_STATUS_INVALID_VALUE. Create allocates the Device buffers the
+ * session owns and enqueues nothing; the model weights are compiled into the
+ * Host. A model has one live session: a second Create before Release is
+ * UDONONNX_STATUS_INVALID_STATE. Building for Udon, `model` must be a
+ * compile-time constant string, which udonclc resolves to the model. */
 udononnxStatus_t udononnxCreateSession(cl_context context,
                                        cl_command_queue queue,
+                                       const char *model,
                                        udononnxSession_t **session);
 
 /* Binds `memory` (owned by the caller) to the graph input or output `name`.

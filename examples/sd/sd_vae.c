@@ -88,7 +88,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
                            SD_LATENT_WORDS * sizeof(float), sd_latent_words, 0,
                            0, 0) != CL_SUCCESS)
     goto fail;
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "vae", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     goto fail;
   status = udononnxBindInput(session, "latent", latent, 4, latent_dims, 0);

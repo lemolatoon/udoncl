@@ -267,7 +267,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
   result = create_buffer(sizeof(uint32_t), &error);
   if (!result || error != CL_SUCCESS)
     return cleanup(UDONONNX_STATUS_OPENCL_ERROR);
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "tinyllama", &session);
   if (status == UDONONNX_STATUS_SUCCESS)
     status = bind_fixed();
   if (status != UDONONNX_STATUS_SUCCESS)

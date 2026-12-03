@@ -352,8 +352,10 @@ static float written_conv[CONV_LAYERS][CONV_FLOATS];
 
 udononnxStatus_t udononnxCreateSession(cl_context context,
                                        cl_command_queue queue,
+                                       const char *model,
                                        udononnxSession_t **session) {
   EXPECT(context->live && queue == the_queue);
+  EXPECT(model && !strcmp(model, "lfm2"));
   if (fake_session.live)
     return UDONONNX_STATUS_INVALID_STATE;
   fake_session.live = 1;

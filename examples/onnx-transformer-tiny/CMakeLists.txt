@@ -92,7 +92,7 @@ else()
   set(model_shape_arguments DIMENSIONS sequence=4)
 endif()
 
-udoncl_add_onnx_host_library(transformer_host MODEL "${model}"
+udoncl_add_onnx_host_library(transformer_host MODEL transformer "${model}"
   ${model_shape_arguments})
 target_include_directories(transformer_host INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"
@@ -129,7 +129,7 @@ function(tinyllama_add_model_library target capacity)
         attention_mask=1,${capacity})
   endif()
   udoncl_add_onnx_host_library(${target}
-    MODEL "${model}"
+    MODEL tinyllama "${model}"
     ${shape_arguments})
   target_include_directories(${target}
     INTERFACE

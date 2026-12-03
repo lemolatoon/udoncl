@@ -18,7 +18,8 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "Transpose component ONNX generation failed:\n${stdout}${stderr}")
 endif()
 
-udoncl_add_onnx_host_library(transpose_component_model_host MODEL "${model}")
+udoncl_add_onnx_host_library(transpose_component_model_host
+  MODEL transpose_component "${model}")
 target_include_directories(transpose_component_model_host INTERFACE
   "${UdonONNXOperators_INCLUDE_DIRS}")
 udoncl_add_host_library(transpose_component_user_host host.c)

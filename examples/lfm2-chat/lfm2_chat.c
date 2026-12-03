@@ -363,7 +363,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
     if (error != CL_SUCCESS)
       return UDONONNX_STATUS_OPENCL_ERROR;
   }
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "lfm2", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
   status = bind_fixed();

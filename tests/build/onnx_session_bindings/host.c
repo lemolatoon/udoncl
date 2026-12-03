@@ -56,7 +56,8 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
   sum = create(CL_MEM_WRITE_ONLY, &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  status = udononnxCreateSession(context, queue, &session);
+  status =
+      udononnxCreateSession(context, queue, "session_model_host", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
   for (int i = 0; i < 3; ++i) {

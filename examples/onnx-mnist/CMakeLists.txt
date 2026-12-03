@@ -21,7 +21,7 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "MNIST ONNX generation failed:\n${stdout}${stderr}")
 endif()
 
-udoncl_add_onnx_host_library(mnist_host MODEL "${model}"
+udoncl_add_onnx_host_library(mnist_host MODEL mnist "${model}"
   DIMENSIONS batch=1)
 target_include_directories(mnist_host INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"

@@ -91,7 +91,7 @@ TEST_INITIALIZE udononnxStatus_t initialize(void) {
                           1 * 32 * 4 * 64 * sizeof(float), 0, &error);
   if (!output || error != CL_SUCCESS)
     goto fail;
-  status = udononnxCreateSession(context, queue, &session);
+  status = udononnxCreateSession(context, queue, "model_host", &session);
   if (status != UDONONNX_STATUS_SUCCESS)
     goto fail;
   status = udononnxBindInput(session, "input", input, 4, input_dims, 0);

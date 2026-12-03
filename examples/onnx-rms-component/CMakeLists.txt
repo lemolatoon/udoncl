@@ -20,7 +20,8 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "RMS component ONNX generation failed:\n${stdout}${stderr}")
 endif()
 
-udoncl_add_onnx_host_library(rms_component_model_host MODEL "${model}")
+udoncl_add_onnx_host_library(rms_component_model_host
+  MODEL rms_component "${model}")
 target_include_directories(rms_component_model_host INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"
   "${UdonDNN_INCLUDE_DIRS}"

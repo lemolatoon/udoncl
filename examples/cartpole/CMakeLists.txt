@@ -14,7 +14,8 @@ if(NOT EXISTS "${UDONCL_CARTPOLE_ONNX_MODEL}")
     "Set UDONCL_CARTPOLE_ONNX_MODEL to the ONNX file produced by train_policy.py.")
 endif()
 
-udoncl_add_onnx_host_library(cartpole_model MODEL "${UDONCL_CARTPOLE_ONNX_MODEL}")
+udoncl_add_onnx_host_library(cartpole_model
+  MODEL cartpole "${UDONCL_CARTPOLE_ONNX_MODEL}")
 target_include_directories(cartpole_model INTERFACE
   "${UdonBLAS_INCLUDE_DIRS}"
   "${UdonDNN_INCLUDE_DIRS}"

@@ -77,6 +77,10 @@ All notable changes to this package are recorded here.
   through the UdonONNX session API (`udononnxCreateSession`,
   `udononnxBindInput`, `udononnxBindOutput`, `udononnxRun`,
   `udononnxReleaseSession`), which mirrors the ONNX Runtime C API.
+- `udononnxCreateSession(context, queue, model, &session)` takes the name
+  the build gives the model (`udoncl_add_onnx_host_library(<target> MODEL
+  <name> <model.onnx>)`, or the target name for `MODEL <model.onnx>`), a
+  compile-time constant, where ONNX Runtime takes a model path.
 - The manifest `onnx_binding` describes bounded dynamic dimensions
   (`DIMENSION_BOUNDS`): a dynamic axis is `-1` in the dimensions, with its
   largest extent in `dimension_bounds` and its name in `dimension_names`,

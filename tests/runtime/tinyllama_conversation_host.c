@@ -116,8 +116,12 @@ int udoncl_cl_draw(uint32_t b, uint32_t g, const unsigned char s[4],
 
 udononnxStatus_t udononnxCreateSession(cl_context context,
                                        cl_command_queue queue,
+                                       const char *model,
                                        udononnxSession_t **session) {
   (void)context;
+  /* The Conversation Host names the model its CMake library names. */
+  if (!model || strcmp(model, "tinyllama"))
+    return UDONONNX_STATUS_INVALID_VALUE;
   if (fake_session.live)
     return UDONONNX_STATUS_INVALID_STATE;
   fake_session.live = 1;

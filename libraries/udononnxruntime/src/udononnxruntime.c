@@ -33,10 +33,11 @@ udononnxStatus_t udononnxGetModel(size_t index, const udononnxModel_t **model) {
   return udononnxGeneratedGetModel(index, model);
 }
 
-/* The UdonONNX session (udononnxruntime.h). The model is compiled into the
- * Host, so a Host has one session object; Create hands it out while it is
- * not live. The buffers it binds are kept by the generated binding
- * (udononnxGeneratedBindMemory), which the generated run reads. */
+/* The UdonONNX sessions (udononnxruntime.h). The models are compiled into
+ * the Host, so a Host has one session object per model of its registry;
+ * Create hands it out while it is not live. The buffers it binds are kept
+ * by the generated binding (udononnxGeneratedBindMemory), which the
+ * generated run reads. */
 struct udononnxSession {
   const udononnxModel_t *model;
   cl_context context;
@@ -44,49 +45,71 @@ struct udononnxSession {
   uint32_t live;
 };
 
-static udononnxSession_t udononnx_session;
+static udononnxSession_t udononnx_sessions[UDONONNX_MAX_MODELS];
 
 /* NOT_INITIALIZED for a session that is not live (or none), INVALID_VALUE
- * for a pointer that is not the session of this Host. */
+ * for a pointer that is not a session of this Host. */
 static udononnxStatus_t udononnxCheckSession(const udononnxSession_t *session) {
+  size_t index;
   if (!session)
     return UDONONNX_STATUS_NOT_INITIALIZED;
-  if (session != &udononnx_session)
-    return UDONONNX_STATUS_INVALID_VALUE;
-  return session->live ? UDONONNX_STATUS_SUCCESS
-                       : UDONONNX_STATUS_NOT_INITIALIZED;
+  for (index = 0; index < UDONONNX_MAX_MODELS; ++index)
+    if (session == &udononnx_sessions[index])
+      return session->live ? UDONONNX_STATUS_SUCCESS
+                           : UDONONNX_STATUS_NOT_INITIALIZED;
+  return UDONONNX_STATUS_INVALID_VALUE;
 }
 
-udononnxStatus_t udononnxCreateSession(cl_context context,
-                                       cl_command_queue queue,
-                                       udononnxSession_t **session) {
+udononnxStatus_t udononnxCreateSessionAt(cl_context context,
+                                         cl_command_queue queue, size_t index,
+                                         udononnxSession_t **session) {
   const udononnxModel_t *model = 0;
   cl_context queue_context = 0;
   udononnxStatus_t status;
   if (!session)
     return UDONONNX_STATUS_INVALID_VALUE;
   *session = 0;
-  if (!context || !queue)
+  if (!context || !queue || index >= udononnxGetModelCount())
     return UDONONNX_STATUS_INVALID_VALUE;
-  if (udononnx_session.live)
+  if (index >= UDONONNX_MAX_MODELS)
+    return UDONONNX_STATUS_NOT_SUPPORTED;
+  if (udononnx_sessions[index].live)
     return UDONONNX_STATUS_INVALID_STATE;
   if (clGetCommandQueueInfo(queue, CL_QUEUE_CONTEXT, sizeof(queue_context),
                             &queue_context, 0) != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
   if (queue_context != context)
     return UDONONNX_STATUS_CONTEXT_MISMATCH;
-  status = udononnxGetModel(0, &model);
+  status = udononnxGetModel(index, &model);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
   status = udononnxGeneratedCreate(model->graph_id, queue);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
-  udononnx_session.model = model;
-  udononnx_session.context = context;
-  udononnx_session.queue = queue;
-  udononnx_session.live = 1;
-  *session = &udononnx_session;
+  udononnx_sessions[index].model = model;
+  udononnx_sessions[index].context = context;
+  udononnx_sessions[index].queue = queue;
+  udononnx_sessions[index].live = 1;
+  *session = &udononnx_sessions[index];
   return UDONONNX_STATUS_SUCCESS;
+}
+
+udononnxStatus_t udononnxCreateSession(cl_context context,
+                                       cl_command_queue queue,
+                                       const char *model,
+                                       udononnxSession_t **session) {
+  size_t index;
+  size_t count = udononnxGetModelCount();
+  const udononnxModel_t *listed = 0;
+  if (session)
+    *session = 0;
+  /* Built for Udon, the constant name is resolved at compile time and this
+   * lookup is never reached (udononnxCreateSessionAt). */
+  for (index = 0; model && index < count; ++index)
+    if (udononnxGetModel(index, &listed) == UDONONNX_STATUS_SUCCESS &&
+        udononnxStringEqual(listed->name, model))
+      return udononnxCreateSessionAt(context, queue, index, session);
+  return UDONONNX_STATUS_INVALID_VALUE;
 }
 
 static udononnxStatus_t udononnxBindAt(udononnxSession_t *session,
