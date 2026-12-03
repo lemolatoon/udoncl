@@ -856,10 +856,14 @@ std::optional<Type> inferGenericResultType(Operation *op) {
         int64_t knownElements = 1;
         for (auto [index, dimension] : llvm::enumerate(shape)) {
           auto allowZero = op->getAttrOfType<IntegerAttr>("allowzero");
-          if (dimension == 0 && name == "Reshape" && input &&
-              index < static_cast<size_t>(input.getRank()) &&
-              (!allowZero || allowZero.getInt() == 0))
+          // With allowzero 0 a 0 copies the input's extent at its position,
+          // which is unknown until the input is ranked.
+          if (dimension == 0 && name == "Reshape" &&
+              (!allowZero || allowZero.getInt() == 0)) {
+            if (!input || index >= static_cast<size_t>(input.getRank()))
+              return std::nullopt;
             dimension = input.getDimSize(index);
+          }
           shape[index] = dimension;
           if (dimension == -1) {
             if (inferredIndex >= 0)
