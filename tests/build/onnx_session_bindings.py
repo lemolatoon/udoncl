@@ -59,6 +59,9 @@ def main():
     artifact = target / 'artifact'
     manifest = json.loads(
         (artifact / 'manifest.json').read_text(encoding='utf-8'))
+    # MODEL <model.onnx> names the model by its target.
+    assert manifest['onnx_binding']['model_name'] == 'session_model_host', (
+        manifest['onnx_binding'])
 
     # The UDONCL_PUBLIC variables are the public buffers; each holds the
     # graph tensor its name was bound to, which the manifest states.
@@ -263,6 +266,8 @@ UDONCL_EXPORT udononnxStatus_t run(void) {'''),
         (consumer / 'udoncl/onnx-session-bindings-bounded/artifact/'
          'manifest.json').read_text(encoding='utf-8'))
     onnx_binding = bounded_manifest['onnx_binding']
+    # MODEL <name> <model.onnx> names the model.
+    assert onnx_binding['model_name'] == 'bounded', onnx_binding
     tensors = {tensor['name']: tensor for tensor in
                onnx_binding['inputs'] + onnx_binding['outputs']}
     assert tensors['past']['dimensions'] == [-1, 8], tensors

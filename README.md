@@ -186,9 +186,11 @@ udoncl_add_unity_library(my_unity_library
   "User OpenCL C kernels" in
   [docs/architecture/refactor-baseline-and-mlir-pipeline.md](docs/architecture/refactor-baseline-and-mlir-pipeline.md)).
 - An ONNX model becomes a Host library with
-  `udoncl_add_onnx_host_library(<target> MODEL <model.onnx> DIMENSIONS
-  <name>=<value>... DIMENSION_BOUNDS <name>=<max>...)`, which your own Host
-  C drives through `UdonONNXRuntime`. `DIMENSIONS` fixes a symbolic
+  `udoncl_add_onnx_host_library(<target> MODEL [<model_name>] <model.onnx>
+  DIMENSIONS <name>=<value>... DIMENSION_BOUNDS <name>=<max>...)`, which your
+  own Host C drives through `UdonONNXRuntime`. `<model_name>` (a C
+  identifier, `<target>` when omitted) is the name the Host creates the
+  model's session by. `DIMENSIONS` fixes a symbolic
   dimension of the model. `DIMENSION_BOUNDS` keeps it dynamic with extents
   from 0 to `max`, and the Host gives the extent of each run when it binds
   the tensors. `DIMENSION_ALIASES <name>=<other>+<N>...` names a dimension

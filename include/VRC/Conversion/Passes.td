@@ -396,6 +396,16 @@ def PlanONNXHostGraphPass : Pass<"udoncl-plan-onnx-host-graph", "mlir::ModuleOp"
 }
 def MaterializeONNXHostGlobalsPass : Pass<"udoncl-materialize-onnx-host-globals", "mlir::ModuleOp"> {
   let summary = "Materialize planned ONNX Host global storage without consuming the source graph";
+  let description = [{
+    Creates the Host globals of the planned graph, its model registry
+    storage among them. `model-name` is the name udononnxCreateSession
+    names the model by: the registry's model name, recorded in
+    `udoncl.onnx_model_name`. It is not empty and has no NUL.
+  }];
+  let options = [
+    Option<"modelName", "model-name", "std::string", /*default=*/"\"model\"",
+           "The name udononnxCreateSession names the model by">
+  ];
   let dependentDialects = ["::vrc::udonhl::UdonHLDialect", "mlir::LLVM::LLVMDialect"];
 }
 def MaterializeONNXHostModelRegistryPass : Pass<"udoncl-materialize-onnx-host-model-registry", "mlir::ModuleOp"> {

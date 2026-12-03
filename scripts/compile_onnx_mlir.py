@@ -18,6 +18,7 @@ def canonicalize(
     host_metadata=None,
     dimension_bounds=(),
     dimension_aliases=(),
+    model_name='model',
 ):
     model = model.resolve()
     output = output.resolve()
@@ -91,7 +92,8 @@ def canonicalize(
                 '--udoncl-lower-onnx-to-host',
                 '--udoncl-validate-onnx-host-graph',
                 '--udoncl-plan-onnx-host-graph',
-                '--udoncl-materialize-onnx-host-globals',
+                # The name udononnxCreateSession names the model by.
+                f'--udoncl-materialize-onnx-host-globals=model-name={model_name}',
                 '--udoncl-materialize-onnx-host-model-registry',
                 '--udoncl-attach-onnx-host-metadata',
                 '--udoncl-finalize-onnx-host',
@@ -135,6 +137,9 @@ def main():
     parser.add_argument('--lower-to-host', action='store_true')
     parser.add_argument('--static-data-directory', type=Path)
     parser.add_argument('--host-metadata', type=Path)
+    parser.add_argument('--model-name', default='model',
+                        help='the name udononnxCreateSession names the '
+                        'model by')
     args = parser.parse_args()
     try:
         canonicalize(args.model, args.output, args.frontend.resolve(),
@@ -142,7 +147,8 @@ def main():
                      args.input_shape, args.lower_to_host,
                      args.static_data_directory, args.host_metadata,
                      dimension_bounds=args.dimension_bound,
-                     dimension_aliases=args.dimension_alias)
+                     dimension_aliases=args.dimension_alias,
+                     model_name=args.model_name)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

@@ -155,13 +155,17 @@ class CompileONNXMLIRTests(unittest.TestCase):
                        '--udoncl-lower-onnx-to-host',
                        '--udoncl-validate-onnx-host-graph',
                        '--udoncl-plan-onnx-host-graph',
-                       '--udoncl-materialize-onnx-host-globals',
                        '--udoncl-materialize-onnx-host-model-registry',
                        '--udoncl-attach-onnx-host-metadata',
                        '--udoncl-finalize-onnx-host',
                        '--udoncl-cleanup-onnx-host-source',
                        '--emit-bytecode'):
             self.assertIn(option, command)
+        # The Host globals name the model by the name its session is
+        # created by: "model" when no name is given.
+        globals_option = (
+            '--udoncl-materialize-onnx-host-globals=model-name=model')
+        self.assertIn(globals_option, command)
         self.assertLess(command.index('--udoncl-simplify-onnx-views'),
                         command.index('--udoncl-materialize-onnx-constants'))
         # The decompositions match ranked operators and leave shapes for
@@ -219,10 +223,9 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertLess(command.index('--udoncl-validate-onnx-host-graph'),
                         command.index('--udoncl-plan-onnx-host-graph'))
         self.assertLess(command.index('--udoncl-plan-onnx-host-graph'),
-                        command.index(
-                            '--udoncl-materialize-onnx-host-globals'))
+                        command.index(globals_option))
         self.assertLess(
-            command.index('--udoncl-materialize-onnx-host-globals'),
+            command.index(globals_option),
             command.index('--udoncl-materialize-onnx-host-model-registry'))
         self.assertLess(
             command.index('--udoncl-materialize-onnx-host-model-registry'),

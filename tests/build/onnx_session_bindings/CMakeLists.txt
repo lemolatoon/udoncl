@@ -50,7 +50,7 @@ if(NOT result EQUAL 0)
   message(FATAL_ERROR "ONNX generation failed:\n${stdout}${stderr}")
 endif()
 udoncl_add_onnx_host_library(session_bounded_model_host
-  MODEL "${bounded_model}"
+  MODEL bounded "${bounded_model}"
   DIMENSION_BOUNDS past=15)
 target_include_directories(session_bounded_model_host INTERFACE
   "${UdonONNXOperators_INCLUDE_DIRS}")

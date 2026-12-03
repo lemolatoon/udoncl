@@ -567,6 +567,21 @@ def main():
             'udoncl_add_onnx_host_library(probe MODEL model.onnx PROFILE mnist)',
             'received unknown arguments',
         ),
+        (
+            'model-extra',
+            'udoncl_add_onnx_host_library(probe MODEL probe model.onnx extra)',
+            'received unknown arguments: extra',
+        ),
+        (
+            'model-name',
+            'udoncl_add_onnx_host_library(probe MODEL 1probe model.onnx)',
+            "'1probe' is not a C identifier",
+        ),
+        (
+            'default-model-name',
+            'udoncl_add_onnx_host_library(probe-host MODEL model.onnx)',
+            "'probe-host' is not a C identifier",
+        ),
     ]:
         invalid_source = output / f'onnx-{case}-source'
         invalid_build = output / f'onnx-{case}-build'

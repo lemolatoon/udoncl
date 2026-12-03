@@ -147,7 +147,8 @@ void setBufferViewLayout(Operation *global, int32_t count, int32_t stride,
       }));
 }
 
-void createModelMetadataGlobals(ModuleOp module, const GraphRecord &graph) {
+void createModelMetadataGlobals(ModuleOp module, const GraphRecord &graph,
+                                StringRef modelName) {
   setBufferViewLayout(createZeroGlobal(module, onnxHostModelStorageSymbol,
                                        onnxHostModelStorageBytes),
                       0, 0, {});
@@ -161,7 +162,7 @@ void createModelMetadataGlobals(ModuleOp module, const GraphRecord &graph) {
                        std::max<size_t>(graph.outputs.size(), 1) *
                            onnxHostMetadataStorageBytes),
       0, 0, {});
-  createStringGlobal(module, onnxHostModelNameSymbol, "model");
+  createStringGlobal(module, onnxHostModelNameSymbol, modelName);
   // A dynamic axis is -1 in the dimensions and its largest extent in the
   // dimension bounds of the registry.
   for (bool output : {false, true}) {
@@ -257,6 +258,8 @@ LogicalResult preflightGlobalSymbols(ModuleOp module, const GraphRecord &graph,
 
 struct MaterializeONNXHostGlobalsPass
     : impl::MaterializeONNXHostGlobalsPassBase<MaterializeONNXHostGlobalsPass> {
+  using Base::Base;
+
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<host::UdonHLDialect, LLVM::LLVMDialect>();
   }
@@ -280,6 +283,11 @@ struct MaterializeONNXHostGlobalsPass
       signalPassFailure();
       return;
     }
+    if (modelName.empty() || StringRef(modelName).contains(char(0))) {
+      module.emitError("ONNX model name must be non-empty without NUL");
+      signalPassFailure();
+      return;
+    }
     auto graph = readONNXHostGraph(module);
     if (failed(graph)) {
       signalPassFailure();
@@ -298,7 +306,9 @@ struct MaterializeONNXHostGlobalsPass
     if (!plan->deviceGraph)
       for (const TensorRecord &tensor : graph->tensors)
         createTensorGlobal(module, tensor);
-    createModelMetadataGlobals(module, *graph);
+    createModelMetadataGlobals(module, *graph, modelName);
+    module->setAttr(onnxHostModelNameAttr,
+                    StringAttr::get(module.getContext(), modelName));
     if (!plan->deviceGraph) {
       for (auto [inputIndex, tensorIndex] : llvm::enumerate(graph->inputs)) {
         (void)tensorIndex;

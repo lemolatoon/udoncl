@@ -70,7 +70,10 @@ void attachBindingMetadata(ModuleOp module, const GraphRecord &graph) {
   SmallVector<NamedAttribute> fields{
       builder.getNamedAttr("abi", builder.getStringAttr("udononnx-runtime-v3")),
       builder.getNamedAttr("model_index", builder.getI32IntegerAttr(0)),
-      builder.getNamedAttr("model_name", builder.getStringAttr("model_0")),
+      builder.getNamedAttr(
+          "model_name", module->hasAttr(onnxHostModelNameAttr)
+                            ? module->getAttr(onnxHostModelNameAttr)
+                            : builder.getStringAttr(onnxHostDefaultModelName)),
       builder.getNamedAttr("inputs", ioMetadata(graph.inputs)),
       builder.getNamedAttr("outputs", ioMetadata(graph.outputs)),
   };

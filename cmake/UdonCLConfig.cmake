@@ -169,19 +169,48 @@ function(udoncl_add_onnx_mlir target)
                "${_generated_mlir}")
 endfunction()
 
+# MODEL <name> <model.onnx> names the model udononnxCreateSession creates a
+# session of by <name>, a C identifier. MODEL <model.onnx> names it by the
+# target name.
 function(udoncl_add_onnx_host_library target)
-  set(_one_value MODEL)
-  set(_multi_value DIMENSIONS DIMENSION_BOUNDS DIMENSION_ALIASES INPUT_SHAPES)
-  cmake_parse_arguments(PARSE_ARGV 1 _ARG "" "${_one_value}"
-                        "${_multi_value}")
+  set(_multi_value MODEL DIMENSIONS DIMENSION_BOUNDS DIMENSION_ALIASES
+      INPUT_SHAPES)
+  cmake_parse_arguments(PARSE_ARGV 1 _ARG "" "" "${_multi_value}")
   if(_ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
       "udoncl_add_onnx_host_library received unknown arguments: ${_ARG_UNPARSED_ARGUMENTS}")
   endif()
-  if(NOT _ARG_MODEL)
-    message(FATAL_ERROR "udoncl_add_onnx_host_library requires MODEL")
+  # MODEL takes every argument up to the next keyword: past <name>
+  # <model.onnx>, or past <model.onnx> when the first is no C identifier,
+  # they are unknown arguments.
+  list(LENGTH _ARG_MODEL _model_arguments)
+  if(_model_arguments EQUAL 0)
+    message(FATAL_ERROR
+      "udoncl_add_onnx_host_library requires MODEL <name> <model.onnx> "
+      "or MODEL <model.onnx>")
+  elseif(_model_arguments EQUAL 1)
+    set(_model_name "${target}")
+    set(_ARG_MODEL_PATH "${_ARG_MODEL}")
+  elseif(_model_arguments EQUAL 2)
+    list(GET _ARG_MODEL 0 _model_name)
+    list(GET _ARG_MODEL 1 _ARG_MODEL_PATH)
+  else()
+    list(GET _ARG_MODEL 0 _model_first)
+    if(_model_first MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+      list(SUBLIST _ARG_MODEL 2 -1 _model_unknown)
+    else()
+      list(SUBLIST _ARG_MODEL 1 -1 _model_unknown)
+    endif()
+    message(FATAL_ERROR
+      "udoncl_add_onnx_host_library received unknown arguments: ${_model_unknown}")
   endif()
-  cmake_path(ABSOLUTE_PATH _ARG_MODEL BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  if(NOT _model_name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+    message(FATAL_ERROR
+      "ONNX model name '${_model_name}' is not a C identifier; name the "
+      "model with MODEL <name> <model.onnx>")
+  endif()
+  cmake_path(ABSOLUTE_PATH _ARG_MODEL_PATH
+             BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
              NORMALIZE OUTPUT_VARIABLE _model)
   if(NOT EXISTS "${_model}")
     message(FATAL_ERROR "ONNX model does not exist: ${_model}")
@@ -261,7 +290,8 @@ function(udoncl_add_onnx_host_library target)
       --frontend "${UDONCL_ONNX_FRONTEND_EXECUTABLE}"
       --lower-to-host
       --static-data-directory "${_generated_static_data}"
-      --host-metadata "${_generated_host_metadata}")
+      --host-metadata "${_generated_host_metadata}"
+      --model-name "${_model_name}")
   foreach(_dimension IN LISTS _ARG_DIMENSIONS)
     list(APPEND _compile_command --dimension "${_dimension}")
   endforeach()
@@ -300,6 +330,8 @@ function(udoncl_add_onnx_host_library target)
     "${_model}" "${_UDONCL_ONNX_MLIR_COMPILER}")
   add_library("${target}" INTERFACE)
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL "${_model}")
+  set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL_NAME
+               "${_model_name}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_HOST
                "${_generated_host_mlir}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_HOST_MLIR

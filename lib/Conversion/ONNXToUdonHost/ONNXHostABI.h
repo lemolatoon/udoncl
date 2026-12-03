@@ -67,6 +67,11 @@ inline constexpr llvm::StringLiteral onnxHostOutputMetadataSymbol =
     "__udon_onnx_output_metadata";
 inline constexpr llvm::StringLiteral onnxHostModelNameSymbol =
     "__udon_onnx_model_name";
+// The name udononnxCreateSession names a model by: the pass option of
+// udoncl-materialize-onnx-host-globals, recorded in this module attribute.
+inline constexpr llvm::StringLiteral onnxHostModelNameAttr =
+    "udoncl.onnx_model_name";
+inline constexpr llvm::StringLiteral onnxHostDefaultModelName = "model";
 inline constexpr llvm::StringLiteral onnxHostHasRunSymbol =
     "__udon_onnx_has_run";
 
