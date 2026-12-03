@@ -1,0 +1,76 @@
+using UdonSharp;
+using UnityEngine;
+
+namespace Lemolatoon.Udoncl.Generated
+{
+    // Predicts the noise of the fixed inputs of the examples/sd UNet step
+    // artifact once and reads it: StartInitialize (the Host writes the
+    // fixed inputs), StartRun, StartReadNoise and TryDispose.
+    [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
+    public sealed class UdonclSdUnetTestController : UdonSharpBehaviour
+    {
+        public UdonclSdUnetBinding binding;
+        public float[] noise;
+        public bool completed;
+        public int status;
+        public int libraryStatus;
+        public int phase;
+
+        public void Run()
+        {
+            completed = false;
+            status = UdonclSdUnetBinding.StatusSuccess;
+            libraryStatus = 0;
+            phase = 1;
+            if (
+                binding == null
+                || noise == null
+                || noise.Length != UdonclSdUnetBinding.NoiseElementCount
+            )
+            {
+                status = UdonclSdUnetBinding.StatusInvalidArgument;
+                completed = true;
+                return;
+            }
+            status = binding.StartInitialize(this, nameof(OnInitializeComplete));
+            if (status != UdonclSdUnetBinding.StatusSuccess)
+                completed = true;
+        }
+
+        public void OnInitializeComplete()
+        {
+            phase = 2;
+            status = binding.GetInitializeStatus();
+            if (status == UdonclSdUnetBinding.StatusSuccess)
+                status = binding.TryGetInitializeResult(out libraryStatus);
+            if (status == UdonclSdUnetBinding.StatusSuccess && libraryStatus == 0)
+                status = binding.StartRun(this, nameof(OnRunComplete));
+            if (status != UdonclSdUnetBinding.StatusSuccess || libraryStatus != 0)
+                completed = true;
+        }
+
+        public void OnRunComplete()
+        {
+            phase = 3;
+            status = binding.GetRunStatus();
+            if (status == UdonclSdUnetBinding.StatusSuccess)
+                status = binding.TryGetRunResult(out libraryStatus);
+            if (status == UdonclSdUnetBinding.StatusSuccess && libraryStatus == 0)
+                status = binding.StartReadNoise(noise, this, nameof(OnNoiseComplete));
+            if (status != UdonclSdUnetBinding.StatusSuccess || libraryStatus != 0)
+                completed = true;
+        }
+
+        public void OnNoiseComplete()
+        {
+            phase = 4;
+            status = binding.GetLastReadbackStatus();
+            if (status == UdonclSdUnetBinding.StatusSuccess)
+            {
+                phase = 5;
+                status = binding.TryDispose(out libraryStatus);
+            }
+            completed = true;
+        }
+    }
+}

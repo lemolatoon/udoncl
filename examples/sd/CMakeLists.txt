@@ -77,3 +77,57 @@ udoncl_add_unity_library(sd-vae
     UdonONNXOperators::UdonONNXOperators
     UdonATen::UdonATen
     UdonBLAS::UdonBLAS)
+
+# One UNet denoising step (sd_unet.c), when the UNet weights are given
+# (scripts/fetch_sd15_weights.py unet): the noise prediction for fixed
+# inputs, batch 2 (the conditional and unconditional halves of
+# classifier-free guidance) at the latent side above.
+set(UDONCL_SD_UNET_WEIGHTS "" CACHE FILEPATH
+  "The SD 1.5 UNet fp16 safetensors file (scripts/fetch_sd15_weights.py unet)")
+if(UDONCL_SD_UNET_WEIGHTS)
+  if(NOT EXISTS "${UDONCL_SD_UNET_WEIGHTS}")
+    message(FATAL_ERROR "UDONCL_SD_UNET_WEIGHTS does not exist")
+  endif()
+  math(EXPR unet_remainder "${UDONCL_SD_LATENT_SIDE} % 8")
+  if(NOT unet_remainder EQUAL 0)
+    message(FATAL_ERROR "The UNet needs UDONCL_SD_LATENT_SIDE to be a multiple of 8")
+  endif()
+  set(unet_model "${CMAKE_CURRENT_BINARY_DIR}/sd_unet.onnx")
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/generate_unet_onnx.py"
+            "${UDONCL_SD_UNET_WEIGHTS}" -o "${unet_model}"
+            --latent-side ${UDONCL_SD_LATENT_SIDE} --batch 2
+            --weight-type ${UDONCL_SD_VAE_WEIGHT_TYPE}
+            --inputs-header "${CMAKE_CURRENT_BINARY_DIR}/sd_unet_inputs.h"
+            --inputs-raw "${CMAKE_CURRENT_BINARY_DIR}/sd_unet_inputs"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE stdout
+    ERROR_VARIABLE stderr)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "SD UNet ONNX generation failed:\n${stdout}${stderr}")
+  endif()
+  udoncl_add_onnx_host_library(sd_unet_model MODEL "${unet_model}")
+  target_include_directories(sd_unet_model INTERFACE
+    "${UdonBLAS_INCLUDE_DIRS}"
+    "${UdonDNN_INCLUDE_DIRS}"
+    "${UdonATen_INCLUDE_DIRS}")
+  udoncl_add_host_library(sd_unet_host sd_unet.c)
+  target_include_directories(sd_unet_host INTERFACE
+    "${UdonONNXRuntime_INCLUDE_DIRS}"
+    "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_definitions(sd_unet_host INTERFACE
+    SD_LATENT_SIDE=${UDONCL_SD_LATENT_SIDE}
+    SD_BATCH=2)
+  udoncl_add_unity_library(sd-unet
+    DEVICE_TEXEL_FORMAT rgba32_float
+    OMIT_INTERMEDIATE_IR
+    HOST_LIBRARIES
+      sd_unet_model
+      sd_unet_host
+      UdonONNXRuntime::UdonONNXRuntime
+    LIBRARIES
+      UdonONNXOperators::UdonONNXOperators
+      UdonATen::UdonATen
+      UdonBLAS::UdonBLAS)
+endif()

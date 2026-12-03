@@ -60,3 +60,29 @@ texel, so word `w` is component `w % 4` of texel `w / 4`; the shader reads
 the width from the texture. At 512 x 512 the largest activation (256
 channels after the last upsampling) is 67108864 words; the weights are 49.5
 million bytes as int8 and 49.5 million words as float32.
+
+## UNet step
+
+With `-DUDONCL_SD_UNET_WEIGHTS=<diffusion_pytorch_model.fp16.safetensors>`
+(`python scripts/fetch_sd15_weights.py unet`) the project also builds
+`sd-unet`: one denoising step of the SD 1.5 UNet in `sd_unet.c`, whose U#
+binding is `UdonclSdUnetBinding` (program `sd_unet`).
+`generate_unet_onnx.py` writes the UNet graph at configure time from the
+fp16 weights (opset 17, the operators of PyTorch's export, without torch;
+it needs NumPy), with the same `UDONCL_SD_VAE_WEIGHT_TYPE` (int8 per output
+channel by default), for batch 2 (the conditional and unconditional halves
+of classifier-free guidance) at `UDONCL_SD_LATENT_SIDE`.
+
+| Export | Meaning |
+| --- | --- |
+| `initialize` | Creates the session, binds `sample`, `timestep`, `context` and `noise`, and writes the fixed inputs |
+| `run` | Predicts the noise of the bound inputs; returns once the run is enqueued |
+| `dispose` | Releases the session and the buffers |
+
+`sample` is `2 x 4 x side x side`, `timestep` one word (981 after
+initialize), `context` the encoder hidden states `2 x 77 x 768`, and
+`noise` the predicted noise of the shape of `sample`. The fixed inputs
+continue the latent stream of the VAE example (`sd_unet_inputs.h`).
+Self-attention at a 64 x 64 latent has scores of 268435456 words; the
+compiler computes them in chunks of four (batch, head) pairs, each one
+Device buffer.

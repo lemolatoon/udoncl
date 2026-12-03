@@ -8,3 +8,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Udoncl.TinyLlama.MinimalChat.Focused.Tests")]
 [assembly: InternalsVisibleTo("Udoncl.Lfm2.Chat.Focused.Tests")]
 [assembly: InternalsVisibleTo("Udoncl.SdVae.Focused.Tests")]
+[assembly: InternalsVisibleTo("Udoncl.SdUnet.Focused.Tests")]

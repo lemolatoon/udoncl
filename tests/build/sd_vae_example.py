@@ -122,6 +122,47 @@ class OutputTests(unittest.TestCase):
             self.assertEqual(struct.pack(f"<{len(words)}I", *words), latent.tobytes())
 
 
+class UnetGeneratorTests(unittest.TestCase):
+    def test_fixed_inputs_continue_the_latent_stream(self):
+        import numpy as np
+        import generate_unet_onnx as unet
+
+        sample, timestep, context = unet.fixed_inputs(8, 2)
+        stream = np.asarray(generator.fixed_latent(2 * 4 * 64 + 2 * 77 * 768), np.float32)
+        self.assertEqual(sample.tobytes(), stream[:512].tobytes())
+        self.assertEqual(timestep.tolist(), [981.0])
+        self.assertEqual(context.shape, (2, 77, 768))
+        self.assertEqual(context.tobytes(), (stream[512:] * np.float32(0.5)).tobytes())
+
+    def test_header_matches_the_raw_inputs(self):
+        import numpy as np
+        import generate_unet_onnx as unet
+
+        sample, timestep, context = unet.fixed_inputs(8, 1)
+        with tempfile.TemporaryDirectory() as directory:
+            header = Path(directory) / "inputs.h"
+            unet.write_header(header, sample, timestep, context)
+            text = header.read_text(encoding="utf-8")
+            self.assertIn(f"#define SD_UNET_SAMPLE_WORDS {sample.size}\n", text)
+            self.assertIn(f"#define SD_UNET_CONTEXT_WORDS {context.size}\n", text)
+            self.assertIn("sd_unet_timestep_word = 0x44754000u;", text)
+            body = text.split("sd_unet_sample_words", 1)[1].split("{", 1)[1].split("}", 1)[0]
+            words = [int(item.strip().rstrip("u"), 16) for item in body.split(",") if item.strip()]
+            self.assertEqual(np.array(words, "<u4").tobytes(), sample.astype("<f4").tobytes())
+
+    def test_fp16_reader(self):
+        import numpy as np
+        import generate_unet_onnx as unet
+
+        values = np.array([1.5, -2.0, 0.25], "<f2")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "w.safetensors"
+            path.write_bytes(safetensors({"w": ("F16", [3], values.tobytes())}))
+            shape, raw = unet.read_safetensors(path)["w"]
+            self.assertEqual(shape, (3,))
+            self.assertEqual(np.frombuffer(raw, "<f4").tolist(), [1.5, -2.0, 0.25])
+
+
 class GateTests(unittest.TestCase):
     EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
 
@@ -202,6 +243,64 @@ class GateTests(unittest.TestCase):
         parameters = inspect.signature(module.run_unity_mcp_gate).parameters
         self.assertIn("sd_vae_artifact", parameters)
         self.assertIn("sd_vae_oracle", parameters)
+
+
+class UnetGateTests(unittest.TestCase):
+    EDITOR = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor"
+
+    def test_oracle_reads_the_raw_inputs(self):
+        import numpy as np
+        from onnx_builder import graph_proto, model_proto, node_proto, value_info_proto
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            # A stand-in step: out = sample + timestep.
+            graph = graph_proto(
+                "stand_in",
+                [node_proto("Add", ["sample", "timestep"], ["out"], "out")],
+                [],
+                [value_info_proto("sample", [2, 4, 1, 1]), value_info_proto("timestep", [1]),
+                 value_info_proto("encoder_hidden_states", [2, 77, 768])],
+                [value_info_proto("out", [2, 4, 1, 1])],
+            )
+            (directory / "m.onnx").write_bytes(model_proto(graph, opset=17))
+            rng = np.random.default_rng(3)
+            arrays = {"sample": rng.standard_normal(8).astype("<f4"), "timestep": np.array([981.0], "<f4"),
+                      "context": rng.standard_normal(2 * 77 * 768).astype("<f4")}
+            for name, array in arrays.items():
+                (directory / f"in.{name}.bin").write_bytes(array.tobytes())
+            subprocess.run(
+                [sys.executable, ROOT / "tests/boundary/sd_unet_oracle.py", directory / "m.onnx",
+                 str(directory / "in"), directory / "o"],
+                check=True, capture_output=True,
+            )
+            oracle = json.loads((directory / "o/oracle.json").read_text(encoding="utf-8"))
+            self.assertEqual([item["name"] for item in oracle["inputs"]],
+                             ["sample", "timestep", "encoder_hidden_states"])
+            out = np.fromfile(directory / "o/output-000.f32.bytes", dtype="<f4")
+            self.assertEqual(out.tobytes(), (arrays["sample"] + np.float32(981.0)).tobytes())
+
+    def test_gate_prepares_and_runs_the_fixture(self):
+        controller = (self.EDITOR / "Examples/sd-unet-test-controller.cs.txt").read_text(encoding="utf-8")
+        for required in ("UdonclSdUnetBinding binding", "StartInitialize(", "StartRun(",
+                         "StartReadNoise(", "TryDispose(", "UdonclSdUnetBinding.NoiseElementCount"):
+            self.assertIn(required, controller)
+        test = (self.EDITOR / "Examples/sd-unet-lifecycle-test.cs.txt").read_text(encoding="utf-8")
+        for required in ('"Assets/udoncl-generated/sd_unet"', "UDONCL_PUBLIC_SD_UNET_UNITY_BUNDLE",
+                         "UDONCL_PUBLIC_SD_UNET_ORACLE", "IEnumerator GeneratedUSharpBindingPredictsTheFixedNoise()",
+                         '"udoncl sd_unet compare output=out max_abs_error='):
+            self.assertIn(required, test)
+        self.assertNotIn("Vae", test + controller)
+        self.assertIn('InternalsVisibleTo("Udoncl.SdUnet.Focused.Tests")',
+                      (self.EDITOR / "AssemblyInfo.cs").read_text(encoding="utf-8"))
+        importer = (self.EDITOR / "UdonclPackagedExampleImporter.cs").read_text(encoding="utf-8")
+        precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
+        for text in (importer, precommit):
+            self.assertIn("Prepare Public SD UNet Validation", text)
+        self.assertIn('manifest.program.name != "sd_unet"', importer)
+        self.assertIn("PublicSdUnetLifecycleTests.", precommit)
+        for name in ("test-controller", "lifecycle-test"):
+            self.assertTrue((self.EDITOR / f"Examples/sd-unet-{name}.cs.txt.meta").is_file())
 
 
 if __name__ == "__main__":

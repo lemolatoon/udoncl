@@ -1,0 +1,215 @@
+using System;
+using System.Collections;
+using System.IO;
+using Lemolatoon.Udoncl.Editor;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+using VRC.Udon;
+
+namespace Lemolatoon.Udoncl.Editor.Tests
+{
+    // The examples/sd UNet step predicts the noise of its fixed inputs
+    // through the generated binding; it must match the ONNX Runtime oracle
+    // of the same graph and inputs (tests/boundary/sd_unet_oracle.py).
+    public sealed class PublicSdUnetLifecycleTests
+    {
+        private const string GeneratedRoot = "Assets/udoncl-generated/sd_unet";
+        private const string BindingClass = "UdonclSdUnetBinding";
+        private const string ControllerClass = "UdonclSdUnetTestController";
+        private const string GeneratedNamespace = "Lemolatoon.Udoncl.Generated.";
+        private const string ControllerSource =
+            "Assets/UdonclSampleValidation/" + ControllerClass + ".cs";
+        private const string ControllerProgram =
+            GeneratedRoot + "/Tests/" + ControllerClass + ".asset";
+        // The tolerance of the SD VAE fixture, for noise of magnitude ~1.
+        private const float AbsoluteTolerance = 0.005f;
+        private const float RelativeTolerance = 0.005f;
+        private ValidatedOnnxOracle oracle;
+
+        [OneTimeSetUp]
+        public void ImportSdUnetArtifact()
+        {
+            string artifactDirectory = Environment.GetEnvironmentVariable(
+                "UDONCL_PUBLIC_SD_UNET_UNITY_BUNDLE"
+            );
+            Assert.IsFalse(
+                string.IsNullOrWhiteSpace(artifactDirectory),
+                "The SD UNet example artifact path is required."
+            );
+            artifactDirectory = Path.GetFullPath(artifactDirectory);
+            ValidatedArtifact artifact = ArtifactManifestValidator.Validate(artifactDirectory);
+            Assert.AreEqual("sd_unet", artifact.ProgramName);
+            if (!AssetDatabase.IsValidFolder(GeneratedRoot))
+                Assert.AreEqual(GeneratedRoot, UdonclArtifactImporter.Import(artifactDirectory));
+            CollectionAssert.AreEqual(
+                File.ReadAllBytes(Path.Combine(artifactDirectory, "binding.cs")),
+                File.ReadAllBytes(GeneratedRoot + "/Bindings/" + BindingClass + ".cs")
+            );
+            Assert.NotNull(AssetDatabase.LoadAssetAtPath<MonoScript>(ControllerSource));
+            if (!AssetDatabase.IsValidFolder(GeneratedRoot + "/Tests"))
+                AssetDatabase.CreateFolder(GeneratedRoot, "Tests");
+            UdonclArtifactImporter.EnsureCompiledUdonSharpProgramAsset(
+                GeneratedRoot + "/Bindings/" + BindingClass + ".cs",
+                GeneratedRoot + "/Bindings/" + BindingClass + ".asset"
+            );
+            UdonclArtifactImporter.EnsureCompiledUdonSharpProgramAsset(
+                ControllerSource,
+                ControllerProgram
+            );
+            GeneratedBindingFinalizer.FinalizeAvailableBindings();
+
+            string oracleDirectory = Environment.GetEnvironmentVariable(
+                "UDONCL_PUBLIC_SD_UNET_ORACLE"
+            );
+            Assert.IsFalse(
+                string.IsNullOrWhiteSpace(oracleDirectory),
+                "The SD UNet oracle directory is required."
+            );
+            oracle = OnnxOracleSidecar.Load(oracleDirectory);
+            Assert.AreEqual(3, oracle.Inputs.Count);
+            CollectionAssert.AreEqual(
+                new[] { "sample", "timestep", "encoder_hidden_states" },
+                new[] { oracle.Inputs[0].Name, oracle.Inputs[1].Name, oracle.Inputs[2].Name }
+            );
+            Assert.AreEqual(1, oracle.Outputs.Count);
+            Assert.AreEqual("out", oracle.Outputs[0].Name);
+            // The Host binds its public buffers sample, timestep and context
+            // to the graph's inputs and noise to its output.
+            string[] buffers = { "sample", "timestep", "context" };
+            for (int index = 0; index < buffers.Length; ++index)
+            {
+                ValidatedDeviceBuffer input = OnnxPublicBuffers.Find(
+                    artifact.DeviceBuffers,
+                    "input",
+                    index,
+                    buffers[index]
+                );
+                Assert.AreEqual("float32", input.ElementType);
+                Assert.AreEqual(oracle.Inputs[index].Values.Length * sizeof(float), input.LogicalBytes);
+            }
+            ValidatedDeviceBuffer noise = OnnxPublicBuffers.Find(
+                artifact.DeviceBuffers,
+                "output",
+                0,
+                "noise"
+            );
+            Assert.AreEqual("float32", noise.ElementType);
+            Assert.AreEqual(oracle.Outputs[0].ElementCount * sizeof(float), noise.LogicalBytes);
+        }
+
+        [UnityTest]
+        public IEnumerator GeneratedUSharpBindingPredictsTheFixedNoise()
+        {
+            yield return new EnterPlayMode();
+
+            GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                GeneratedRoot + "/Prefabs/" + BindingClass + ".prefab"
+            );
+            Assert.NotNull(prefab);
+            GameObject instance = UnityEngine.Object.Instantiate(prefab);
+            UdonBehaviour controller = UdonclArtifactImporter.AddCompiledUdonSharpBehaviour(
+                instance,
+                ControllerProgram
+            );
+            UdonclArtifactImporter.InitializeUdonBehaviours(instance);
+            yield return null;
+
+            UdonBehaviour binding = UdonclArtifactImporter.FindUdonSharpBacking(
+                instance,
+                GeneratedNamespace + BindingClass
+            );
+            Assert.NotNull(binding);
+            Assert.NotNull(controller);
+            UdonclArtifactImporter.SetUdonProgramVariable(controller, "binding", binding);
+            UdonclArtifactImporter.SetUdonProgramVariable(
+                controller,
+                "noise",
+                new float[oracle.Outputs[0].ElementCount]
+            );
+
+            // Controller phases: 1 initialize, 2 run, 3 sample readback, 4
+            // read, 5 disposed.
+            UdonclFixtureTiming timing = new UdonclFixtureTiming("sd_unet");
+            const int timeoutFrames = 72000;
+            int frame = 0;
+            bool completed = false;
+            try
+            {
+                timing.Begin("initialize", 0);
+                UdonclArtifactImporter.SendUdonCustomEvent(controller, "Run");
+                while (frame < timeoutFrames && !completed)
+                {
+                    ++frame;
+                    yield return null;
+                    timing.Frame();
+                    completed = (bool)
+                        UdonclArtifactImporter.GetUdonProgramVariable(controller, "completed");
+                    int currentPhase = (int)
+                        UdonclArtifactImporter.GetUdonProgramVariable(controller, "phase");
+                    timing.Readbacks(
+                        currentPhase >= 4 ? 1 : 0,
+                        currentPhase == 3 && !completed,
+                        currentPhase < 4 ? "noise" : null
+                    );
+                    if (currentPhase >= 4)
+                        timing.Phase("done", 0);
+                    else if (currentPhase == 3)
+                        timing.Phase("read-noise", 0);
+                    else if (currentPhase == 2)
+                        timing.Phase("run", 1);
+                }
+            }
+            finally
+            {
+                timing.End();
+            }
+            int phase = (int)UdonclArtifactImporter.GetUdonProgramVariable(controller, "phase");
+            int status = (int)UdonclArtifactImporter.GetUdonProgramVariable(controller, "status");
+            int libraryStatus = (int)
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "libraryStatus");
+            float[] actual = (float[])
+                UdonclArtifactImporter.GetUdonProgramVariable(controller, "noise");
+            UnityEngine.Object.Destroy(instance);
+            yield return new ExitPlayMode();
+
+            Assert.IsTrue(completed, "SD UNet step timed out at phase " + phase + ".");
+            Assert.AreEqual(0, status, "Generated binding failed at phase " + phase + ".");
+            Assert.AreEqual(0, libraryStatus, "C Host failed at phase " + phase + ".");
+            Assert.AreEqual(5, phase);
+            float[] expected = oracle.ReadFloat32Output(0);
+            float maxError = 0.0f;
+            int mismatches = 0;
+            for (int index = 0; index < expected.Length; ++index)
+            {
+                float error = Math.Abs(actual[index] - expected[index]);
+                if (float.IsNaN(error) || float.IsInfinity(error))
+                    error = float.PositiveInfinity;
+                maxError = Math.Max(maxError, error);
+                if (error > AbsoluteTolerance + RelativeTolerance * Math.Abs(expected[index]))
+                    ++mismatches;
+            }
+            string comparison = string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "udoncl sd_unet compare output=out max_abs_error={0:R} mismatches={1}/{2}",
+                maxError,
+                mismatches,
+                expected.Length
+            );
+            TestContext.Progress.WriteLine(comparison);
+            Debug.Log(comparison);
+            oracle.RequireFloat32Close(0, actual, AbsoluteTolerance, RelativeTolerance);
+            string result = string.Format(
+                "sd_unet frames={0} outputs={1}{2} run_frames={3}",
+                frame,
+                oracle.Outputs.Count,
+                timing.Summary,
+                timing.PhaseFrames("run")
+            );
+            TestContext.Progress.WriteLine(result);
+            // NUnit progress output does not reach the Editor log.
+            Debug.Log("udoncl " + result);
+        }
+    }
+}
