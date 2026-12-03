@@ -208,3 +208,12 @@ ${stdout}${stderr}")
       UdonATen::UdonATen
       UdonBLAS::UdonBLAS)
 endif()
+
+# The three models of the whole pipeline in one ONNX Host library, when the
+# UNet and text encoder weights are given: native_pipeline/ runs it.
+if(UDONCL_SD_UNET_WEIGHTS AND UDONCL_SD_TEXT_ENCODER_WEIGHTS)
+  udoncl_add_onnx_host_library(sd_pipeline_models
+    MODEL text_encoder "${text_encoder_model}"
+    MODEL unet "${unet_model}"
+    MODEL vae "${model}")
+endif()
