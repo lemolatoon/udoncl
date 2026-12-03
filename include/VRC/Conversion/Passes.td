@@ -508,6 +508,38 @@ def FoldConstantHostTablesPass : Pass<"vrc-fold-constant-host-tables", "mlir::Mo
   ];
   let dependentDialects = ["::vrc::udonhl::UdonHLDialect", "mlir::arith::ArithDialect"];
 }
+def LinkONNXHostsPass : Pass<"vrc-link-onnx-hosts", "mlir::ModuleOp"> {
+  let summary = "Link the ONNX Hosts of several models into one Host";
+  let description = [{
+    Links the finalized ONNX Hosts nested in the module, one
+    `builtin.module` with `udoncl.onnx_binding` per model, into the module
+    itself. One Host moves in unchanged. Of several, model k (in order)
+    gets graph_id k:
+
+    - its function definitions, internal globals, kernel `gpu.module`s and
+      the declarations of their synthesized dispatches
+      (`vrc.synthesized_dispatch`) take the suffix `__<model name>`; the
+      external declarations the Hosts share are kept once and must agree;
+    - its registry entry (`__udon_onnx_model_storage`) records graph_id k;
+    - its static tensors follow those of the models before it, and each
+      record of `udoncl.static_tensors` keeps the model and the id its bytes
+      come from (`source_model`, `source_id`);
+    - udononnxGeneratedGetModelCount returns the number of models, and
+      udononnxGeneratedGetModel, Create, BindMemory, Run and Dispose
+      dispatch graph_id (the index for GetModel) with direct calls of that
+      model's function with graph_id 0; another graph_id is
+      UDONONNX_STATUS_INVALID_VALUE.
+
+    The module attributes combine: `udoncl.onnx_bindings` lists the bindings
+    with their `model_index`, mutable handle capacities add up and their
+    buffer sizes follow one another, operator counts add up, the device
+    graph flag holds when it holds for every model, and the unsupported
+    operators are united. `udoncl.onnx_model_name` and the frontend's
+    `udoncl.dimension_bounds` are per model and dropped. Any other module
+    attribute is an error.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect", "mlir::cf::ControlFlowDialect", "mlir::func::FuncDialect"];
+}
 def ResolveONNXModelNamesPass : Pass<"vrc-resolve-onnx-model-names", "mlir::ModuleOp"> {
   let summary = "Fold the constant model names of UdonONNX sessions into model indices";
   let description = [{
