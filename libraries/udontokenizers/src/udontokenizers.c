@@ -1494,6 +1494,42 @@ udontokenizersEncoderFinishRaw(const udontokenizers_model_t *model,
   return status;
 }
 
+udontokenizersStatus_t udontokenizersEncoderFinishPaddedRaw(
+    const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
+    int32_t *workspace, int32_t max_length, int32_t pad_token_id,
+    int32_t *output_count) {
+  int32_t count = 0;
+  int32_t prefix;
+  int32_t suffix;
+  int32_t keep;
+  int32_t index;
+  udontokenizersStatus_t status;
+  if (!model || !encoder || !workspace || !output_count || max_length < 0)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+  status = udontokenizersEncoderFinishRaw(model, encoder, workspace, &count);
+  if (status != UDONTOKENIZERS_STATUS_SUCCESS)
+    return status;
+  prefix = encoder->add_special_tokens && model->bos_token_id >= 0;
+  suffix = encoder->add_special_tokens ? model->special_suffix_token_count : 0;
+  if (max_length < prefix + suffix)
+    return UDONTOKENIZERS_STATUS_INVALID_ARGUMENT;
+  if (max_length > encoder->capacity)
+    return UDONTOKENIZERS_STATUS_OUTPUT_TOO_SMALL;
+  keep = count - prefix - suffix;
+  if (keep > max_length - prefix - suffix) {
+    keep = max_length - prefix - suffix;
+    /* The trailing special tokens follow the kept text. */
+    for (index = 0; index < suffix; ++index)
+      workspace[prefix + keep + index] = workspace[count - suffix + index];
+    count = max_length;
+  }
+  for (index = count; index < max_length; ++index)
+    workspace[index] = pad_token_id;
+  encoder->count = max_length;
+  *output_count = max_length;
+  return UDONTOKENIZERS_STATUS_SUCCESS;
+}
+
 static udontokenizersStatus_t
 encode(const udontokenizers_model_t *model, udon_string_t input,
        udon_int32_array_t managed_output, int32_t *raw_output, int32_t use_raw,

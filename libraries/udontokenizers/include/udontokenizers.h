@@ -289,6 +289,17 @@ udontokenizersStatus_t
 udontokenizersEncoderFinishRaw(const udontokenizers_model_t *model,
                                udontokenizers_encoder_t *encoder,
                                int32_t *workspace, int32_t *output_count);
+/* Finish, then Hugging Face truncation and padding to a fixed length,
+ * `enable_truncation(max_length)` with `enable_padding(length=max_length,
+ * pad_id=pad_token_id)`: the text's tokens are cut on the right so that they
+ * and the special tokens the encoder added (the BOS and the post
+ * processor's trailing tokens) fill at most max_length, and pad_token_id
+ * fills the rest. *output_count is max_length. max_length must cover the
+ * special tokens and fit the encoder's capacity (OUTPUT_TOO_SMALL). */
+udontokenizersStatus_t udontokenizersEncoderFinishPaddedRaw(
+    const udontokenizers_model_t *model, udontokenizers_encoder_t *encoder,
+    int32_t *workspace, int32_t max_length, int32_t pad_token_id,
+    int32_t *output_count);
 
 /* Hugging Face `normalizer.normalize_str(text)`: writes the UTF-16 code
  * units of the normalized `input`, one per int32 element, and their number.

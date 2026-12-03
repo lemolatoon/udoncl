@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 
-COMPILER_ABI = 12
+COMPILER_ABI = 13
 # Odd multiplier of the merge index hash; halved for very large token IDs.
 MERGE_HASH_MULTIPLIER = 40503
 REQUIRED_ASSETS = (
@@ -1676,6 +1676,30 @@ def _compile_byte_level(
         "chat_template": chat_manifest,
     }
     upper = symbol.upper()
+    # The length and the pad token that callers pass to
+    # udontokenizersEncoderFinishPaddedRaw, as transformers takes them from
+    # tokenizer_config.json. Absent or unbounded values have no define.
+    model_max_length = config.get("model_max_length")
+    if not (isinstance(model_max_length, int) and 0 < model_max_length < 2**31):
+        model_max_length = None
+    pad_token_id = None
+    if config.get("pad_token") is not None:
+        pad_token = _token_content(config.get("pad_token"), "pad_token")
+        _require(pad_token in vocab, "pad_token is absent from tokenizer vocabulary")
+        pad_token_id = int(vocab[pad_token])
+    manifest["model_max_length"] = model_max_length
+    manifest["pad_token_id"] = pad_token_id
+    padding_definitions = ""
+    if model_max_length is not None:
+        padding_definitions += (
+            "/* tokenizer_config.json model_max_length. */\n"
+            f"#define {upper}_MODEL_MAX_LENGTH {model_max_length}\n"
+        )
+    if pad_token_id is not None:
+        padding_definitions += (
+            "/* The ID of tokenizer_config.json pad_token. */\n"
+            f"#define {upper}_PAD_TOKEN_ID {pad_token_id}\n"
+        )
     definitions = f"""
 /* Token IDs are below this count; model outputs past it are not tokens. */
 #define {upper}_VOCAB_COUNT {len(vocab)}
@@ -1686,7 +1710,7 @@ def _compile_byte_level(
 /* Workspace words for an encoder of the largest supported text. */
 #define {upper}_ENCODER_WORKSPACE_WORDS \\
   UDONTOKENIZERS_ENCODER_WORKSPACE_WORDS({upper}_MAX_ENCODER_SYMBOLS)
-"""
+{padding_definitions}"""
     output.mkdir(parents=True, exist_ok=True)
     _write_header(
         output / f"{symbol}.h",
