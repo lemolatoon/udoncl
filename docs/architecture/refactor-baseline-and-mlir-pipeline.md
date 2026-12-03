@@ -258,6 +258,7 @@ repo-private udoncl-onnx-frontend
   udoncl-decompose-onnx-rotary-embedding
   udoncl-decompose-onnx-group-query-attention
   udoncl-infer-onnx-shapes
+  udoncl-split-onnx-oversized-batched-products
   udoncl-bound-onnx-shape-operands
   udoncl-simplify-onnx-empty-concat
   udoncl-simplify-onnx-views

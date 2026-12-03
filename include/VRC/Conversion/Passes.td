@@ -293,6 +293,24 @@ def FoldONNXReduceMeanAxesPass : Pass<"udoncl-fold-onnx-reduce-mean-axes", "mlir
     time stay an input, and graph validation rejects them.
   }];
 }
+def SplitONNXOversizedBatchedProductsPass : Pass<"udoncl-split-onnx-oversized-batched-products", "mlir::ModuleOp"> {
+  let summary = "Compute a batched product beyond one Device buffer in batch chunks";
+  let description = [{
+    Runs on statically shaped ONNX graphs. A batched MatMul whose result is
+    larger than one Device buffer (8192 x 8192 words), read by a chain of
+    operations that treat its leading (batch) axes independently (per
+    element operations whose other operand varies along all of them or
+    broadcasts along all of them, and a Softmax over a trailing axis) and
+    ending in a MatMul whose result fits, is computed in chunks of its
+    flattened leading axes: as many (batch, head) pairs of attention scores
+    as one buffer holds. Each operand that varies along the leading axes is
+    reshaped to [batches, ...] and sliced per chunk, the chain is repeated
+    per chunk, and the chunk results are concatenated in order, two at a
+    time, and reshaped back. Each chunk computes exactly what the whole chain computes for its
+    batches.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
 def DecomposeONNXGemmPass : Pass<"udoncl-decompose-onnx-gemm", "mlir::ModuleOp"> {
   let summary = "Write an ONNX Gemm as MatMul, Mul and Add";
   let description = [{

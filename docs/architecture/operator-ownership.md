@@ -123,6 +123,15 @@ loses its bias input and an ONNX `Add` of the bias as an `[M, 1, ..., 1]`
 tensor follows it, which lowers to UdonATen `udonatenAdd`. Graph validation
 still rejects a Conv that reaches lowering with a bias.
 
+`udoncl-split-onnx-oversized-batched-products` changes no owner either. A
+batched MatMul whose result exceeds one Device buffer (attention scores of
+a 512 x 512 diffusion UNet: [2, 8, 4096, 4096]) and the chain that reads
+it up to the MatMul that reduces it (per-element operations and a Softmax
+over a trailing axis) are repeated per chunk of the flattened batch axes,
+with Reshape, Slice and Concat re-indexing around them; every chunk keeps
+the UdonBLAS, UdonDNN and UdonATen operators of the chain and computes what
+they compute for its batches.
+
 `udoncl-decompose-onnx-gemm` is a graph rewrite between existing owners as
 well. ONNX `Gemm(A, B, C)` is `alpha * op(A) op(B) + beta * C`; PyTorch
 computes a Linear layer (exported as Gemm with transB = 1 and a 1-D bias)

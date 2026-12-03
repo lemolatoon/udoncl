@@ -8,6 +8,7 @@ set(VRC_ONNX_LOCAL_PASS_SOURCES
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXConvBias.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXGemm.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/FoldONNXReduceMeanAxes.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/SplitONNXOversizedBatchedProducts.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXDepthwiseConv.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXGroupQueryAttention.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/DecomposeONNXRotaryEmbedding.cpp"
