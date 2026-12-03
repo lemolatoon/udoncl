@@ -22,6 +22,7 @@ cuDNN.
 | Dequantization (ONNX DequantizeLinear) | ATen `dequantize` of a per-tensor or per-channel affine quantized tensor (`dequantize_tensor_per_{tensor,channel}_affine`, CUDA in `quantized/cuda/AffineQuantizer.cu`); blocks as TorchAO's groupwise affine dequantization | UdonATen | `(x - zero_point) * scale` in float32 with ONNX `axis` and `block_size`; constant int8/uint8/int4/uint4 values, f32 scale |
 | ONNX Runtime weight-only linear | `com.microsoft::MatMulNBits` extension | UdonONNXOperators | ONNX Runtime bits/block-size, packed or unpacked zero point, optional `g_idx`/bias, and FP32/FP16/BF16 activation contract |
 | ONNX Runtime quantized gather | `com.microsoft::GatherBlockQuantized` extension (no PyTorch CUDA kernel) | UdonONNXOperators | ONNX Runtime bits/block-size, gather/quantize axis, packed uint8 zero point contract |
+| Normal sampling (`Tensor.normal_`, `torch.randn`) | ATen `normal_` (`normal_kernel` in `cuda/DistributionTemplates.h`) over the curand device API, `curandStatePhilox4_32_10_t` | UdonATen | `normal_(mean, std, generator)` with the CUDA generator's seed and Philox offset; the same values as PyTorch on CUDA |
 
 Authoritative sources:
 
@@ -45,6 +46,13 @@ Authoritative sources:
   <https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/UnaryGeometricTanhKernel.cu>
 - Embedding implementation:
   <https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/Embedding.cpp>
+- ATen CUDA `normal_kernel` (curand Philox4x32-10 and `curand_normal4`) and
+  the CPU Philox engine with its known-answer test:
+  <https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/DistributionTemplates.h>
+  and
+  <https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/core/PhiloxRNGEngine.h>
+  and
+  <https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/test/cpu_generator_test.cpp>
 - CUDA gather/scatter implementation:
   <https://github.com/pytorch/pytorch/blob/main/aten/src/ATen/native/cuda/ScatterGatherKernel.cu>
 - RMSNorm frontend and fused implementation:
@@ -430,6 +438,44 @@ UdonATen follows PyTorch's CUDA `argmax_kernel_cuda` comparison semantics from
 the lowest index.  The Udon backend may separately request rejection of any
 non-finite input for conversation-result validation; that policy does not alter
 the public ATen-compatible operation.
+
+# Normal sampling
+
+`normal_` is owned by ATen, not cuBLAS, cuDNN, or TorchAO: PyTorch's CUDA
+`normal_kernel` (`aten/src/ATen/native/cuda/DistributionTemplates.h`) calls
+the curand device API itself rather than a curand host generator, so there is
+no library interface to mirror and UdonATen follows the ATen operator
+`normal_(mean, std, generator)`. The kernel `udonaten_normal`
+(`libraries/udonaten/device/normal.cl`) reproduces its float path:
+
+- Thread `idx` of `threads` (256 per block times the grid) runs
+  `curand_init(seed, idx, offset)`. Its `k`-th grid-stride pass draws
+  `curand_normal4`, and component `ii` lands on element
+  `k * 4 * threads + ii * threads + idx`.
+- `curand_normal4` is Box-Muller over one Philox4x32-10 block, with curand's
+  uniform scales. Components 0 and 1 are `s*sin(v)` and `s*cos(v)` of words 0
+  and 1; components 2 and 3 are the same of words 2 and 3. The result is
+  `rand * std + mean` (`transformation::normal`).
+- The seed is the Philox key. The subsequence `idx` fills counter words 2 and
+  3, and `offset / 4` fills words 0 and 1. PyTorch advances the generator
+  offset by `((numel - 1) / (threads * 4) + 1) * 4` per call, so the offset
+  stays a multiple of four.
+
+The kernel computes one element per fragment, and a fragment past `numel`
+copies its word of a `previous` buffer, because a Device pass writes every word
+of its output. Device code has no 64-bit integers, so the kernel computes the
+high word of the Philox multiply from 16-bit limbs and the counter carries from
+bit operations.
+
+PyTorch caps the grid at the resident blocks of the GPU it runs on, so its
+values depend on that GPU once `numel` exceeds the cap. Below the cap,
+`threads` is `numel` rounded up to 256 and the values do not depend on the
+GPU. The CPU test
+(`tests/boundary/udonaten_normal.cpp`) checks the Random123 known answers,
+PyTorch's `TestPhiloxDeterministic` values, `torch.manual_seed(0);
+torch.randn(10, device="cuda")`, PyTorch's scattering loop for capped grids
+and counter carries, and the moments and Kolmogorov-Smirnov distance of the
+samples. The `double` path (`curand_normal2_double`) is not implemented.
 
 # Device-resident model I/O and Host transfers
 
