@@ -3,6 +3,7 @@
 usage: python examples/sd/native_pipeline/run_pipeline.py --build-dir BUILD
            --example-dir EXAMPLE --output OUT [--seed 42] [--steps 20]
            [--prompt TEXT] [--timeout-hours 4]
+           [--texel-format rgba32_float]
 
 BUILD is the UdonCL build tree configured with
 UDONCL_SD_TOKENIZER_DIRECTORY, which builds tests/sd-pipeline-native (the
@@ -14,10 +15,13 @@ tokenizer's ASCII.
 
 The generated Create and Run of each model become model files
 (tests/boundary/onnx_native_models.py) and sd-pipeline-native runs the
-pipeline on them: the synthesized kernels of the models draw on the native
-D3D11 renderer of the hardware adapter (UDONCL_NATIVE_D3D11_DEVICE is
-"hardware" or "hardware:NAME"; WARP is refused as in run_native.py), the
-library kernels run as their CPU builds. OUT receives the model files, the
+pipeline on them: the synthesized and the library kernels of the models
+draw on the native D3D11 renderer of the hardware adapter
+(UDONCL_NATIVE_D3D11_DEVICE is "hardware" or "hardware:NAME"; WARP is
+refused as in run_native.py) from the HLSL their Unity build gets, in the
+texel format of the SD Unity libraries (rgba32_float, examples/sd) unless
+--texel-format names another; with UDONCL_NATIVE_LIBRARY_GPU=0 the library
+kernels run as their CPU builds. OUT receives the model files, the
 program's outputs (sd_pipeline_main.c) and image.png: (x + 1) / 2 of the
 decoded image, clamped to [0, 1] and rounded to 8 bits.
 """
@@ -74,6 +78,7 @@ def main():
     parser.add_argument("--steps", type=int, default=20)
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
     parser.add_argument("--timeout-hours", type=float, default=4.0)
+    parser.add_argument("--texel-format", choices=("rgba32_float", "rgba8_unorm"), default="rgba32_float")
     args = parser.parse_args()
 
     from onnx_native_harness import Harness, hardware_device
@@ -100,6 +105,7 @@ def main():
         build / f"tests/onnx-host-trace{suffix}",
         output,
         device=device,
+        texel_format=args.texel_format,
     )
     start = time.time()
     files = []
