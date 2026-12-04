@@ -27,6 +27,10 @@ target_link_libraries(host-storage-allocation-test PRIVATE
 vrc_configure_target(host-storage-allocation-test)
 add_test(NAME host-storage-allocation
   COMMAND host-storage-allocation-test)
+add_executable(artifact-placement-test artifact/placement.cpp)
+target_link_libraries(artifact-placement-test PRIVATE VRCDialectArtifact MLIRParser)
+vrc_configure_target(artifact-placement-test)
+add_test(NAME artifact-placement COMMAND artifact-placement-test)
 file(READ
   "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/device/matmul_nbits.cl"
   _UDONONNX_TEST_DEVICE_SOURCE)

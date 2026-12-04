@@ -3,6 +3,7 @@
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
+#include "VRC/Dialect/Artifact/ArtifactDialect.h"
 #include "VRC/Dialect/UdonAsm/UdonAsmDialect.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
@@ -60,13 +61,14 @@ int main(int argc, char **argv) {
   mlir::registerAllDialects(registry);
   mlir::registerAllExtensions(registry);
   mlir::func::registerInlinerExtension(registry);
-  registry.insert<vrc::udonhl::UdonHLDialect, vrc::udonasm::UdonAsmDialect,
-                  vrc::vrc::VRCDialect, vrc::vrcgpu::VRCGPUDialect,
-                  mlir::gpu::GPUDialect, mlir::ub::UBDialect, mlir::DLTIDialect,
-                  mlir::arith::ArithDialect, mlir::async::AsyncDialect,
-                  mlir::func::FuncDialect, mlir::cf::ControlFlowDialect,
-                  mlir::scf::SCFDialect, mlir::memref::MemRefDialect,
-                  mlir::LLVM::LLVMDialect>();
+  registry
+      .insert<vrc::artifact::ArtifactDialect, vrc::udonhl::UdonHLDialect,
+              vrc::udonasm::UdonAsmDialect, vrc::vrc::VRCDialect,
+              vrc::vrcgpu::VRCGPUDialect, mlir::gpu::GPUDialect,
+              mlir::ub::UBDialect, mlir::DLTIDialect, mlir::arith::ArithDialect,
+              mlir::async::AsyncDialect, mlir::func::FuncDialect,
+              mlir::cf::ControlFlowDialect, mlir::scf::SCFDialect,
+              mlir::memref::MemRefDialect, mlir::LLVM::LLVMDialect>();
   registry.insert<mlir::ONNXDialect>();
 
   mlir::registerAsmPrinterCLOptions();

@@ -1,0 +1,8 @@
+set(LLVM_TARGET_DEFINITIONS ArtifactDialect.td)
+mlir_tablegen(ArtifactDialect.h.inc -gen-dialect-decls -dialect=artifact EXTRA_INCLUDES ${VRC_TABLEGEN_INCLUDES})
+mlir_tablegen(ArtifactDialect.cpp.inc -gen-dialect-defs -dialect=artifact EXTRA_INCLUDES ${VRC_TABLEGEN_INCLUDES})
+set(LLVM_TARGET_DEFINITIONS ArtifactOps.td)
+mlir_tablegen(ArtifactOps.h.inc -gen-op-decls EXTRA_INCLUDES ${VRC_TABLEGEN_INCLUDES})
+mlir_tablegen(ArtifactOps.cpp.inc -gen-op-defs EXTRA_INCLUDES ${VRC_TABLEGEN_INCLUDES})
+mlir_tablegen(ArtifactOps.md -gen-op-doc EXTRA_INCLUDES ${VRC_TABLEGEN_INCLUDES})
+add_public_tablegen_target(VRCArtifactIncGen)
