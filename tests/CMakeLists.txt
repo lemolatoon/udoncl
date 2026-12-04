@@ -791,6 +791,14 @@ add_test(NAME unity-synthesized-kernel-bundle
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/unity-synthesized-kernel"
 )
+add_test(NAME artifact-checkpoint
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/artifact_checkpoint.py"
+    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+    $<TARGET_FILE:udoncl-onnx-frontend>
+    "${PROJECT_BINARY_DIR}/tests/artifact-checkpoint"
+)
+set_tests_properties(artifact-checkpoint PROPERTIES TIMEOUT 300)
 add_test(NAME unity-device-kernel-derivation
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/unity_device_kernel_derivation.py"

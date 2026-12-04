@@ -8,12 +8,14 @@
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
+#include "VRC/Dialect/Artifact/ArtifactDialect.h"
 #include "VRC/Dialect/UdonAsm/UdonAsmDialect.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "VRC/Dialect/VRCGPU/VRCGPUDialect.h"
 #include "VRC/Target/HLSL/Emitter.h"
 #include "VRC/Target/UdonAssembly/Emitter.h"
+#include "ArtifactCheckpoint.h"
 #include "HostAnnotations.h"
 #include "HostBufferPlan.h"
 #include "OpenCLUserKernels.h"
@@ -23,6 +25,7 @@
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/Async/Passes.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/DLTI/DLTI.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Extensions/InlinerExtension.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
@@ -37,6 +40,7 @@
 #include "mlir/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/CommandLine.h"
@@ -58,6 +62,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IRReader/IRReader.h"
 #include <chrono>
+#include <filesystem>
 #include <set>
 #include <map>
 #include <limits>
@@ -284,6 +289,42 @@ cl::opt<bool> emitNativeDevice(
 cl::opt<bool> emitUnityLibrary(
     "emit-unity-library-bundle",
     cl::desc("Compile scalar Host C exports into an importable Unity bundle"));
+cl::opt<bool> emitLinkedArtifact(
+    "emit-linked-artifact",
+    cl::desc("Save the linked UdonHL Host, VRCGPU Device and package"));
+cl::opt<bool> finalizeArtifact(
+    "finalize-artifact",
+    cl::desc(
+        "Lower a linked artifact's Host into UdonAsm and save the package"));
+cl::opt<bool> exportUnityArtifact(
+    "export-unity-artifact",
+    cl::desc("Project a finalized artifact into an importable Unity bundle"));
+cl::list<std::string> externalStaticModels(
+    "external-static-model",
+    cl::desc(
+        "Deliver all static tensors of this model outside Unity; repeatable"));
+cl::list<int64_t> externalStaticTensors(
+    "external-static-tensors", cl::CommaSeparated,
+    cl::desc("Deliver static tensors with these IDs outside Unity"));
+cl::opt<uint64_t> staticDataShardBytes(
+    "static-data-shard-bytes", cl::init(0),
+    cl::desc("Maximum stored bytes per external static tensor shard"));
+cl::opt<std::string> externalStaticDataOutput(
+    "external-static-data-output",
+    cl::desc("Separate output directory for external static tensor shards"));
+cl::extrahelp artifactHelp(R"(
+Unity artifact checkpoints
+  udonclc --emit-linked-artifact <Unity frontend flags> -o linked
+  udonclc --finalize-artifact linked/artifact.mlir -o finalized
+  udonclc --export-unity-artifact finalized/artifact.mlir -o unity-bundled
+  udonclc --export-unity-artifact finalized/artifact.mlir -o unity-external
+      --external-static-model=encoder --static-data-shard-bytes=67108864
+      --external-static-data-output=static-delivery
+
+Keep each artifact.mlir and its relative tensor sidecars together when moving
+the checkpoint. External tensor selection is optional on each export.
+The external data directory contains the catalog and shards.
+)");
 cl::opt<bool> emitOpenCLUserKernels(
     "emit-opencl-user-kernels",
     cl::desc("Write the OpenCL AOT runtime declarations of the user OpenCL C "
@@ -362,10 +403,9 @@ cl::opt<bool> checkRequest(
         "Validate a request against a prototype manifest; no GPU dispatch"));
 cl::opt<std::string>
     requestFilename("request", cl::desc("JSON dispatch descriptor request"));
-cl::opt<std::string>
-    inputFilename(cl::Positional,
-                  cl::desc("<boundary MLIR, config.json or manifest.json>; "
-                           "none for a Unity library"));
+cl::opt<std::string> inputFilename(
+    cl::Positional,
+    cl::desc("<boundary MLIR, config.json, manifest.json or artifact.mlir>"));
 cl::opt<std::string> outputDirectory("o",
                                      cl::desc("New output bundle directory"));
 
@@ -432,8 +472,23 @@ LogicalResult applyUnityLibraryOptions(json::Object &config) {
 // Validate and generate all content before touching existing assets. A fresh
 // directory is published with one rename; identical existing bundles are
 // reused.
-bool publish(const std::map<std::string, std::string> &files,
-             const std::map<std::string, std::string> &externalFiles = {}) {
+bool publishAt(StringRef outputDirectory,
+               const std::map<std::string, std::string> &files,
+               const std::map<std::string, std::string> &externalFiles = {}) {
+  auto safePath = [](const auto &file) {
+    StringRef path = file.first;
+    SmallVector<StringRef> components;
+    path.split(components, '/');
+    return !path.contains('\\') && !path.contains(':') &&
+           llvm::all_of(components, [](StringRef component) {
+             return !component.empty() && component != "." && component != "..";
+           });
+  };
+  if (!llvm::all_of(files, safePath) ||
+      !llvm::all_of(externalFiles, safePath)) {
+    errs() << "refused an unsafe package-relative output path\n";
+    return false;
+  }
   if (sys::fs::exists(outputDirectory)) {
     for (const auto &file : files) {
       SmallString<256> path(outputDirectory);
@@ -539,6 +594,11 @@ bool publish(const std::map<std::string, std::string> &files,
   if (!ok)
     (void)sys::fs::remove_directories(temporary);
   return ok;
+}
+
+bool publish(const std::map<std::string, std::string> &files,
+             const std::map<std::string, std::string> &externalFiles = {}) {
+  return publishAt(outputDirectory, files, externalFiles);
 }
 
 bool identifier(StringRef value) {
@@ -872,9 +932,7 @@ parseUnityDeviceKernels(const json::Object &config) {
   return result;
 }
 
-void appendUnityBufferPoolSlot(ModuleOp module, ArrayRef<UnityBuffer> buffers) {
-  if (buffers.empty())
-    return;
+void appendUnityBufferPoolSlot(ModuleOp module) {
   auto data = module->getAttrOfType<ArrayAttr>("udonasm.data");
   SmallVector<mlir::Attribute> entries(data.begin(), data.end());
   OpBuilder builder(module.getContext());
@@ -2651,21 +2709,786 @@ staticTensorSource(DictionaryAttr tensor) {
     return std::nullopt;
   return std::make_pair(StringRef(staticTensorDirectory.front()), id.getInt());
 }
+
+using StaticTensorSource =
+    llvm::function_ref<std::optional<std::string>(DictionaryAttr)>;
+using FileMap = std::map<std::string, std::string>;
+
+std::optional<std::string> frontendStaticTensorPath(DictionaryAttr tensor) {
+  auto origin = staticTensorSource(tensor);
+  if (!origin || origin->second < 0)
+    return std::nullopt;
+  SmallString<256> path(origin->first);
+  sys::path::append(path,
+                    "tensor_" + std::to_string(origin->second) + ".bytes");
+  return path.str().str();
+}
+
+struct StaticTensorPayload {
+  std::string inlineBytes;
+  std::string path;
+  std::unique_ptr<MemoryBuffer> mapped;
+
+  StringRef getBytes() const {
+    return mapped ? mapped->getBuffer() : StringRef(inlineBytes);
+  }
+};
+
+FailureOr<StaticTensorPayload>
+readStaticTensorPayload(DictionaryAttr tensor,
+                        StaticTensorSource sourceForTensor) {
+  auto id = tensor.getAs<IntegerAttr>("id");
+  auto length = tensor.getAs<IntegerAttr>("byte_length");
+  auto sha256 = tensor.getAs<StringAttr>("sha256");
+  StaticTensorPayload result;
+  if (auto data = tensor.getAs<DenseElementsAttr>("data")) {
+    auto bytes = denseTensorBytes(data);
+    if (succeeded(bytes))
+      result.inlineBytes = std::move(*bytes);
+  } else if (auto path = sourceForTensor(tensor)) {
+    auto buffer = MemoryBuffer::getFile(*path, false, false);
+    if (buffer) {
+      result.path = std::move(*path);
+      result.mapped = std::move(*buffer);
+    }
+  }
+  StringRef bytes = result.getBytes();
+  if (!id || !length || !sha256 || length.getInt() <= 0 ||
+      static_cast<uint64_t>(length.getInt()) != bytes.size() ||
+      llvm::toHex(
+          llvm::SHA256::hash(ArrayRef<uint8_t>(
+              reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size())),
+          true) != sha256.getValue()) {
+    errs() << "missing or invalid immutable static tensor payload";
+    if (id)
+      errs() << " for ID " << id.getInt();
+    errs() << '\n';
+    return failure();
+  }
+  return result;
+}
+
+void addStaticTensorPayload(StringRef path, StaticTensorPayload payload,
+                            FileMap &files, FileMap &externalFiles) {
+  if (payload.mapped)
+    externalFiles[path.str()] = std::move(payload.path);
+  else
+    files[path.str()] = std::move(payload.inlineBytes);
+}
+
+FailureOr<json::Object> describeStaticTensor(DictionaryAttr tensor,
+                                             StringRef texelFormat) {
+  auto id = tensor ? tensor.getAs<IntegerAttr>("id") : IntegerAttr();
+  auto name = tensor ? tensor.getAs<StringAttr>("name") : StringAttr();
+  auto dataType = tensor ? tensor.getAs<StringAttr>("data_type") : StringAttr();
+  auto shape =
+      tensor ? tensor.getAs<DenseI64ArrayAttr>("shape") : DenseI64ArrayAttr();
+  auto layout = tensor ? tensor.getAs<StringAttr>("layout") : StringAttr();
+  auto alignment =
+      tensor ? tensor.getAs<IntegerAttr>("alignment") : IntegerAttr();
+  auto byteStrides = tensor ? tensor.getAs<DenseI64ArrayAttr>("byte_strides")
+                            : DenseI64ArrayAttr();
+  auto byteLength =
+      tensor ? tensor.getAs<IntegerAttr>("byte_length") : IntegerAttr();
+  auto sha256 = tensor ? tensor.getAs<StringAttr>("sha256") : StringAttr();
+  int64_t texelWords = ::vrc::vrcgpu::gatherTexelWords(texelFormat);
+  if (!id || id.getInt() < 0 || !name || !dataType || !shape || !layout ||
+      !alignment || !byteStrides || !byteLength || !sha256 ||
+      layout.getValue() != "row_major_contiguous" || alignment.getInt() < 1 ||
+      byteStrides.size() != shape.size() || byteLength.getInt() < 1 ||
+      texelWords == 0) {
+    errs() << "immutable static tensor metadata is malformed\n";
+    return failure();
+  }
+  // Words fill rows of 8192. A texel holds consecutive words of its row.
+  int64_t pixels = llvm::divideCeil(byteLength.getInt(), int64_t{4});
+  int64_t rowWords = std::min<int64_t>(pixels, 8192);
+  int64_t height = llvm::divideCeil(pixels, rowWords);
+  int64_t width = llvm::divideCeil(rowWords, texelWords);
+  if (height > 8192) {
+    errs() << "immutable static tensor " << id.getInt()
+           << " exceeds one 8192x8192 RGBA32 texture\n";
+    return failure();
+  }
+  StringRef textureFormat = texelWords == 1 ? "rgba32" : texelFormat;
+  if (auto geometry = tensor.getAs<DictionaryAttr>("texture")) {
+    auto savedWidth = geometry.getAs<IntegerAttr>("width");
+    auto savedHeight = geometry.getAs<IntegerAttr>("height");
+    auto savedFormat = geometry.getAs<StringAttr>("format");
+    if (!savedWidth || savedWidth.getInt() != width || !savedHeight ||
+        savedHeight.getInt() != height || !savedFormat ||
+        savedFormat.getValue() != textureFormat) {
+      errs() << "immutable static tensor " << id.getInt()
+             << " has inconsistent checkpoint texture geometry\n";
+      return failure();
+    }
+  }
+  json::Array dimensions;
+  for (int64_t dimension : shape.asArrayRef())
+    dimensions.push_back(dimension);
+  json::Array strides;
+  for (int64_t stride : byteStrides.asArrayRef())
+    strides.push_back(stride);
+  return json::Object{
+      {"id", id.getInt()},
+      {"name", name.str()},
+      {"data_type", dataType.str()},
+      {"shape", std::move(dimensions)},
+      {"layout", layout.str()},
+      {"alignment", alignment.getInt()},
+      {"byte_strides", std::move(strides)},
+      {"byte_length", byteLength.getInt()},
+      {"sha256", sha256.str()},
+      {"texture",
+       json::Object{{"abi", texelWords == 1 ? "udoncl-static-rgba32-v1"
+                                            : "udoncl-static-words-v1"},
+                    {"width", width},
+                    {"height", height},
+                    {"format", textureFormat},
+                    {"srgb", false},
+                    {"mipmaps", false},
+                    {"filter", "point"}}},
+  };
+}
+
+void phase(StringRef name) {
+  if (debugCompilerPhases) {
+    errs() << "udonclc-phase=" << name << "\n";
+    errs().flush();
+  }
+}
+
+LogicalResult finalizeUnityHost(ModuleOp physicalModule, json::Object &manifest,
+                                ArrayRef<int64_t> captureSites, bool usesCopy,
+                                bool hasBuffers) {
+  physicalModule->setAttr("vrc.external_raw_heap_initialization",
+                          UnitAttr::get(physicalModule.getContext()));
+  PassManager udon(physicalModule.getContext());
+  phase("udon-hl-to-asm");
+  // Again for the globals the async transform introduced.
+  udon.addPass(::vrc::createPromoteHostGlobalsToUdonVariablesPass());
+  // A function kept out of line and called on several objects is cloned
+  // per combination of the objects its pointer arguments reach, where that
+  // places an object (docs/architecture/host-typed-heaps.md, stage 7):
+  // right before the placement, whose decisions it predicts on the same IR.
+  // After the whole-program inliner, the only functions left with call
+  // sites are the ones kept out of line, and every call site is final; after
+  // the once-allocation replacement, whose static objects are then ordinary
+  // objects and whose at-most-once rule counted the calls before any clone;
+  // and after the async transform, so a may-suspend function, whose frame
+  // and resume points are per function, is never cloned.
+  udon.addPass(::vrc::createSpecializeHostObjectArgumentsPass());
+  // The objects left in the raw heap whose every access is typed move to
+  // the typed heaps (docs/architecture/host-typed-heaps.md). After the
+  // promotion, which holds scalar globals in Udon variables instead, and
+  // after the async transform, so no function is cloned any more and every
+  // alloca is one static range. An address spilled across a suspension is a
+  // use the points-to analysis does not model, which keeps its object raw.
+  udon.addPass(::vrc::createPlaceHostObjectsPass());
+  // One material per dispatch site, so the scalar lowering binds each
+  // site's fixed arguments once.
+  ::vrc::AssignUnityDispatchMaterialsPassOptions dispatchMaterialOptions;
+  dispatchMaterialOptions.captureSites.assign(captureSites.begin(),
+                                              captureSites.end());
+  udon.addPass(
+      ::vrc::createAssignUnityDispatchMaterialsPass(dispatchMaterialOptions));
+  ::vrc::buildUdonHostStorageFinalizationPipeline(udon);
+  if (failed(udon.run(physicalModule)) || failed(verify(physicalModule)))
+    return failure();
+  if (hasBuffers)
+    appendUnityBufferPoolSlot(physicalModule);
+  if (usesCopy)
+    appendUnityCopyMaterialSlot(physicalModule);
+  if (failed(appendUnityDispatchMaterialManifest(physicalModule, manifest)))
+    return failure();
+  // The Host program declares the transfer scratch slot only when it
+  // lowered a partial transfer; the finalizer binds it then.
+  if (auto *scratch =
+          (*manifest["program"].getAsObject()).getObject("transfer_scratch")) {
+    bool declared = false;
+    if (auto data = physicalModule->getAttrOfType<ArrayAttr>("udonasm.data"))
+      for (mlir::Attribute attribute : data)
+        if (auto entry = dyn_cast<DictionaryAttr>(attribute))
+          if (auto name = entry.getAs<StringAttr>("name"))
+            declared |= name.getValue() == "__udoncl_transfer_scratch";
+    (*scratch)["program_slot"] = declared;
+  }
+  return success();
+}
+
+LogicalResult publishArtifactCheckpoint(bool finalized, ModuleOp host,
+                                        ModuleOp device, json::Object manifest,
+                                        ArrayRef<int64_t> captureSites,
+                                        ArrayAttr staticTensors,
+                                        StringRef texelFormat,
+                                        StaticTensorSource sourceForTensor) {
+  Builder builder(host.getContext());
+  SmallVector<mlir::Attribute> tensorMetadata;
+  FileMap files, externalFiles;
+  if (staticTensors)
+    for (mlir::Attribute attribute : staticTensors) {
+      auto tensor = dyn_cast<DictionaryAttr>(attribute);
+      auto descriptor = describeStaticTensor(tensor, texelFormat);
+      if (failed(descriptor))
+        return failure();
+      auto payload = readStaticTensorPayload(tensor, sourceForTensor);
+      if (failed(payload))
+        return failure();
+      auto id = *descriptor->getInteger("id");
+      addStaticTensorPayload(udoncl::staticTensorPath(id), std::move(*payload),
+                             files, externalFiles);
+      auto *texture = descriptor->getObject("texture");
+      NamedAttrList fields(tensor);
+      fields.erase("data");
+      fields.set(
+          "texture",
+          builder.getDictionaryAttr({
+              builder.getNamedAttr("width", builder.getI64IntegerAttr(
+                                                *texture->getInteger("width"))),
+              builder.getNamedAttr(
+                  "height",
+                  builder.getI64IntegerAttr(*texture->getInteger("height"))),
+              builder.getNamedAttr(
+                  "format",
+                  builder.getStringAttr(*texture->getString("format"))),
+          }));
+      tensorMetadata.push_back(fields.getDictionary(host.getContext()));
+    }
+  auto text = udoncl::createArtifactCheckpoint(
+      finalized, host, device, std::move(manifest), captureSites,
+      builder.getArrayAttr(tensorMetadata));
+  if (failed(text))
+    return failure();
+  files["artifact.mlir"] = std::move(*text);
+  if (!publish(files, externalFiles))
+    return failure();
+  outs() << (finalized ? "Finalized" : "Linked") << " artifact emitted to "
+         << outputDirectory << '\n';
+  return success();
+}
+
+LogicalResult describeFinalizedDevice(ModuleOp deviceModule,
+                                      json::Object &manifest) {
+  auto *device = manifest.getObject("device");
+  if (!deviceModule) {
+    (*device)["kernels"] = json::Array();
+    return success();
+  }
+  auto deviceManifest = ::vrc::buildBoundaryManifest(deviceModule);
+  auto *compiledDevice = deviceManifest["device"].getAsObject();
+  auto *kernels =
+      compiledDevice ? compiledDevice->getArray("kernels") : nullptr;
+  if (!kernels || kernels->empty()) {
+    errs() << "Unity Device module did not produce a kernel manifest\n";
+    return failure();
+  }
+  (*device)["kernels"] = std::move(*kernels);
+  return success();
+}
+
+bool hasPhysicalSlot(ModuleOp module, StringRef slot) {
+  auto data = module->getAttrOfType<ArrayAttr>("udonasm.data");
+  return data && llvm::any_of(data, [&](mlir::Attribute entry) {
+           auto dictionary = dyn_cast<DictionaryAttr>(entry);
+           auto name =
+               dictionary ? dictionary.getAs<StringAttr>("name") : StringAttr();
+           return name && name.getValue() == slot;
+         });
+}
+
+LogicalResult exportUnityLibrary(
+    ModuleOp physicalModule, ModuleOp deviceModule, json::Object manifest,
+    ArrayAttr unityStaticTensors, StringRef unityTexelFormat, bool usesCopy,
+    bool hasBuffers, bool includeIR, std::map<std::string, std::string> &files,
+    std::map<std::string, std::string> &externalFiles,
+    StaticTensorSource sourceForTensor,
+    const llvm::DenseSet<int64_t> &externalTensorIds = {},
+    llvm::function_ref<LogicalResult()> publishExternal = nullptr) {
+  auto *programManifest = manifest.getObject("program");
+  std::string program =
+      programManifest ? programManifest->getString("name").value_or("").str()
+                      : std::string();
+  if (program.empty()) {
+    errs() << "Unity library manifest named no valid program\n";
+    return failure();
+  }
+  if (failed(describeFinalizedDevice(deviceModule, manifest)))
+    return failure();
+  if (includeIR)
+    (*programManifest)["ir"] = "host.udonasm.mlir";
+  if (deviceModule) {
+    for (auto kernel : deviceModule.getOps<::vrc::vrcgpu::KernelOp>()) {
+      std::string shader, hlsl;
+      raw_string_ostream shaderOut(shader), hlslOut(hlsl);
+      if (failed(::vrc::emitShaderLab(kernel, shaderOut)) ||
+          failed(::vrc::emitFragmentHLSL(kernel, hlslOut)))
+        return failure();
+      shaderOut.flush();
+      hlslOut.flush();
+      std::string prefix =
+          "kernels/kernel_" + std::to_string(kernel.getKernelId());
+      files[prefix + ".shader"] = std::move(shader);
+      files[prefix + ".hlsl"] = std::move(hlsl);
+    }
+  }
+  if (auto initializer = physicalModule->getAttrOfType<DenseI8ArrayAttr>(
+          "udonasm.raw_heap_initializer")) {
+    ArrayRef<int8_t> bytes = initializer.asArrayRef();
+    files["raw-heap.bytes"] =
+        std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    auto *programManifest = manifest["program"].getAsObject();
+    (*programManifest)["raw_heap_initializer"] = "raw-heap.bytes";
+    (*programManifest)["raw_heap_slot"] = "__vrc_raw_heap";
+    (*programManifest)["raw_heap_words"] =
+        static_cast<int64_t>(llvm::divideCeil(bytes.size(), size_t{4}));
+    json::Array *resources = manifest.getArray("resources");
+    if (!resources) {
+      manifest["resources"] = json::Array();
+      resources = manifest.getArray("resources");
+    }
+    resources->push_back(json::Object{
+        {"name", "raw_heap_initializer"},
+        {"kind", "bytes"},
+        {"path", "raw-heap.bytes"},
+        {"bytes", static_cast<int64_t>(bytes.size())},
+    });
+  }
+  // The image of each typed heap, which the binding sets as the heap's
+  // public slot (docs/architecture/host-typed-heaps.md, stage 8).
+  if (auto initializers = physicalModule->getAttrOfType<ArrayAttr>(
+          "udonasm.typed_heap_initializers")) {
+    json::Array entries;
+    json::Array *resources = manifest.getArray("resources");
+    if (!resources) {
+      manifest["resources"] = json::Array();
+      resources = manifest.getArray("resources");
+    }
+    for (mlir::Attribute attribute : initializers) {
+      auto entry = dyn_cast<DictionaryAttr>(attribute);
+      auto heap = entry ? entry.getAs<StringAttr>("heap") : StringAttr();
+      auto slot = entry ? entry.getAs<StringAttr>("slot") : StringAttr();
+      auto elementType =
+          entry ? entry.getAs<StringAttr>("element_type") : StringAttr();
+      auto length = entry ? entry.getAs<IntegerAttr>("length") : IntegerAttr();
+      auto path = entry ? entry.getAs<StringAttr>("initializer") : StringAttr();
+      auto image =
+          entry ? entry.getAs<DenseI8ArrayAttr>("image") : DenseI8ArrayAttr();
+      if (!heap || !slot || !elementType || !length || !path || !image ||
+          length.getInt() <= 0 || image.empty()) {
+        errs() << "typed heap initializer metadata is malformed\n";
+        return failure();
+      }
+      ArrayRef<int8_t> bytes = image.asArrayRef();
+      files[path.str()] = std::string(
+          reinterpret_cast<const char *>(bytes.data()), bytes.size());
+      entries.push_back(json::Object{
+          {"heap", heap.str()},
+          {"slot", slot.str()},
+          {"element_type", elementType.str()},
+          {"length", length.getInt()},
+          {"initializer", path.str()},
+      });
+      resources->push_back(json::Object{
+          {"name", "typed_heap_initializer_" + heap.getValue().lower()},
+          {"kind", "bytes"},
+          {"path", path.str()},
+          {"bytes", static_cast<int64_t>(bytes.size())},
+      });
+    }
+    (*manifest["program"].getAsObject())["typed_heap_initializers"] =
+        std::move(entries);
+  }
+  if (ArrayAttr tensors = unityStaticTensors) {
+    phase("static-tensor-packaging");
+    if (hasPhysicalSlot(physicalModule, "__udoncl_static_tensors"))
+      (*manifest.getObject("program"))["static_tensor_table_slot"] =
+          "__udoncl_static_tensors";
+    json::Array tensorManifest;
+    json::Array *resources = manifest.getArray("resources");
+    if (!resources) {
+      manifest["resources"] = json::Array();
+      resources = manifest.getArray("resources");
+    }
+    for (mlir::Attribute attribute : tensors) {
+      auto tensor = dyn_cast<DictionaryAttr>(attribute);
+      auto descriptor = describeStaticTensor(tensor, unityTexelFormat);
+      if (failed(descriptor))
+        return failure();
+      int64_t id = *descriptor->getInteger("id");
+      bool isExternal = externalTensorIds.contains(id);
+      if (!externalTensorIds.empty())
+        (*descriptor)["storage"] = isExternal ? "external" : "bundled";
+      if (!isExternal) {
+        std::string path = udoncl::staticTensorPath(id);
+        auto payload = readStaticTensorPayload(tensor, sourceForTensor);
+        if (failed(payload))
+          return failure();
+        addStaticTensorPayload(path, std::move(*payload), files, externalFiles);
+        std::string name = "static_tensor_" + std::to_string(id);
+        (*descriptor)["resource"] = name;
+        resources->push_back(json::Object{
+            {"name", name},
+            {"kind", "bytes"},
+            {"path", path},
+            {"bytes", *descriptor->getInteger("byte_length")},
+        });
+      }
+      tensorManifest.push_back(std::move(*descriptor));
+    }
+    manifest["static_tensors"] = std::move(tensorManifest);
+  }
+  if (auto report = physicalModule->getAttrOfType<DictionaryAttr>(
+          "udonasm.storage_report")) {
+    auto serialized = mlirAttributeToJson(report);
+    if (!serialized) {
+      errs() << "Udon Host storage report contains an unsupported attribute\n";
+      return failure();
+    }
+    std::string reportText = formatv("{0:2}\n", *serialized).str();
+    files["storage-report.json"] = reportText;
+    auto *programManifest = manifest["program"].getAsObject();
+    (*programManifest)["storage_report"] = "storage-report.json";
+    json::Array *resources = manifest.getArray("resources");
+    if (!resources) {
+      manifest["resources"] = json::Array();
+      resources = manifest.getArray("resources");
+    }
+    resources->push_back(json::Object{
+        {"name", "host_storage_report"},
+        {"kind", "json"},
+        {"path", "storage-report.json"},
+        {"bytes", static_cast<int64_t>(reportText.size())},
+    });
+  }
+  // A projection can change the tensor delivery policy without modifying the
+  // executable artifact. Generate the binding from this projection's final
+  // metadata, including the physical tensor table slot.
+  programManifest = manifest.getObject("program");
+  if (programManifest->getString("binding_source")) {
+    auto bindingNamespace = programManifest->getString("binding_namespace");
+    auto bindingClass = programManifest->getString("binding_class");
+    if (!bindingNamespace || !bindingClass) {
+      errs() << "Unity library manifest named no binding\n";
+      return failure();
+    }
+    auto binding = ::vrc::buildUdonSharpBindingSource(
+        manifest, *bindingNamespace, *bindingClass);
+    if (!binding) {
+      errs() << toString(binding.takeError()) << '\n';
+      return failure();
+    }
+    files["binding.cs"] = std::move(*binding);
+  }
+  phase("emit-udon-assembly");
+  std::string assembly;
+  raw_string_ostream assemblyOut(assembly);
+  if (failed(::vrc::emitUdonAssembly(physicalModule, assemblyOut)))
+    return failure();
+  files["host.uasm"] = std::move(assembly);
+  files["display.shader"] = unityLibraryDisplayShader(program);
+  if (usesCopy || hasBuffers)
+    files["buffer-copy.shader"] =
+        unityTexelFormat == "rgba8_unorm"
+            ? unityLibraryBufferCopyShader(program)
+            : unityLibraryWordTexelCopyShader(program);
+  if (includeIR) {
+    raw_string_ostream lowered(files["host.udonasm.mlir"]);
+    physicalModule.print(lowered);
+    lowered << "\n";
+  }
+  files["manifest.json"] =
+      formatv("{0:2}\n", json::Value(std::move(manifest))).str();
+  phase("publish");
+  // Existing outputs are only checked for byte-for-byte reuse. Check the
+  // Unity destination before publishing external files on a retry.
+  bool existing = sys::fs::exists(outputDirectory);
+  if (existing && !publish(files, externalFiles))
+    return failure();
+  if (publishExternal && failed(publishExternal()))
+    return failure();
+  if (!existing && !publish(files, externalFiles))
+    return failure();
+  outs() << "Unity Host library emitted to " << outputDirectory << "\n";
+  return success();
+}
+
+FailureOr<llvm::DenseSet<int64_t>>
+selectExternalStaticTensors(::vrc::artifact::PackageOp package) {
+  llvm::DenseSet<int64_t> ids;
+  for (int64_t id : externalStaticTensors) {
+    if (id < 0) {
+      errs() << "invalid immutable static tensor ID " << id << '\n';
+      return failure();
+    }
+    ids.insert(id);
+  }
+  llvm::StringSet<> models, modelsWithTensors;
+  for (StringRef name : externalStaticModels)
+    models.insert(name);
+  auto &body = package->getRegion(0).front();
+  llvm::DenseSet<int64_t> knownIds;
+  for (auto tensor : body.getOps<::vrc::artifact::StaticTensorOp>()) {
+    int64_t id = tensor.getIdAttr().getInt();
+    knownIds.insert(id);
+    if (auto model = tensor->getAttrOfType<StringAttr>("model");
+        model && models.contains(model.getValue())) {
+      modelsWithTensors.insert(model.getValue());
+      ids.insert(id);
+    }
+  }
+  for (const auto &name : models)
+    if (!modelsWithTensors.contains(name.getKey())) {
+      errs() << "no immutable static tensors for model '" << name.getKey()
+             << "'\n";
+      return failure();
+    }
+  for (int64_t id : ids)
+    if (!knownIds.contains(id)) {
+      errs() << "unknown immutable static tensor ID " << id << '\n';
+      return failure();
+    }
+  return ids;
+}
+
+/// Check canonical paths including any existing parent symlinks. A projection
+/// writes separate output trees outside the input artifact.
+LogicalResult checkCheckpointOutputDirectories(bool externalData = false) {
+  namespace fs = std::filesystem;
+  auto canonical = [](StringRef path) -> std::optional<fs::path> {
+    std::error_code error;
+    auto result =
+        fs::weakly_canonical(fs::u8path(path.begin(), path.end()), error);
+    if (error)
+      return std::nullopt;
+    result = fs::absolute(result, error);
+    if (error)
+      return std::nullopt;
+    return result.lexically_normal();
+  };
+  auto input = canonical(inputFilename);
+  auto unity = canonical(outputDirectory);
+  auto contains = [](const fs::path &parent, const fs::path &child) {
+    auto part = child.begin();
+    for (const auto &expected : parent) {
+      if (part == child.end())
+        return false;
+#ifdef _WIN32
+      if (_wcsicmp(expected.c_str(), part->c_str()) != 0)
+#else
+      if (expected != *part)
+#endif
+        return false;
+      ++part;
+    }
+    return true;
+  };
+  if (!input || !unity || contains(input->parent_path(), *unity) ||
+      contains(*unity, input->parent_path())) {
+    errs() << "choose an output directory outside the input artifact\n";
+    return failure();
+  }
+  if (externalData) {
+    auto data = canonical(externalStaticDataOutput);
+    if (!data || contains(*unity, *data) || contains(*data, *unity) ||
+        contains(input->parent_path(), *data) ||
+        contains(*data, input->parent_path())) {
+      errs() << "choose a separate external data output directory outside "
+                "the input artifact\n";
+      return failure();
+    }
+  }
+  return success();
+}
+
+/// Stream the pure Artifact placement plan into temporary shard files. The
+/// catalogue describes the bytes consumed by the texture loader, including
+/// zero padding at the end of a physical texture image.
+FailureOr<std::string>
+materializeStaticDataShards(::vrc::artifact::PackageOp package,
+                            ArrayAttr tensors,
+                            StaticTensorSource sourceForTensor,
+                            StringRef temporary, FileMap &shardFiles) {
+  auto &body = package->getRegion(0).front();
+  llvm::DenseMap<int64_t, DictionaryAttr> metadata;
+  for (mlir::Attribute entry : tensors) {
+    auto tensor = cast<DictionaryAttr>(entry);
+    metadata.try_emplace(tensor.getAs<IntegerAttr>("id").getInt(), tensor);
+  }
+  json::Array catalog;
+  auto placements = body.getOps<::vrc::artifact::PlacementOp>();
+  auto placement = placements.begin();
+  std::optional<int64_t> loadedTensor;
+  StaticTensorPayload payload;
+  for (auto shard : body.getOps<::vrc::artifact::ShardOp>()) {
+    SmallString<256> path(temporary);
+    sys::path::append(path, shard.getPath());
+    if (auto error =
+            sys::fs::create_directories(sys::path::parent_path(path))) {
+      errs() << "cannot stage static data shard: " << error.message() << '\n';
+      return failure();
+    }
+    std::error_code error;
+    ToolOutputFile file(path, error, sys::fs::OF_None);
+    if (error) {
+      errs() << "cannot open static data shard '" << path
+             << "': " << error.message() << '\n';
+      return failure();
+    }
+    json::Array segments;
+    while (placement != placements.end() &&
+           (*placement).getShardIndex() == shard.getIndex()) {
+      auto segment = *placement++;
+      int64_t tensorId = segment.getTensorIdAttr().getInt();
+      if (loadedTensor != tensorId) {
+        auto bytes =
+            readStaticTensorPayload(metadata.lookup(tensorId), sourceForTensor);
+        if (failed(bytes))
+          return failure();
+        payload = std::move(*bytes);
+        loadedTensor = tensorId;
+      }
+      auto count = segment.getByteLength();
+      StringRef bytes =
+          payload.getBytes().substr(segment.getTensorOffset(), count);
+      file.os() << bytes;
+      file.os().write_zeros(count - bytes.size());
+      segments.push_back(json::Object{
+          {"tensor_id", tensorId},
+          {"tensor_offset", segment.getTensorOffsetAttr().getInt()},
+          {"shard_offset", segment.getShardOffsetAttr().getInt()},
+          {"bytes", segment.getByteLengthAttr().getInt()},
+      });
+    }
+    file.os().flush();
+    if (file.os().has_error()) {
+      errs() << "cannot write static data shard '" << path << "'\n";
+      file.os().clear_error();
+      return failure();
+    }
+    file.keep();
+    shardFiles[shard.getPath().str()] = path.str().str();
+    catalog.push_back(json::Object{
+        {"file", shard.getPath()},
+        {"bytes", shard.getByteLengthAttr().getInt()},
+        {"segments", std::move(segments)},
+    });
+  }
+  return formatv("{0:2}\n", json::Value(json::Object{
+                                {"schema_version", 1},
+                                {"shards", std::move(catalog)},
+                            }))
+      .str();
+}
+
+LogicalResult resumeArtifact(MLIRContext &context) {
+  if (failed(checkCheckpointOutputDirectories()))
+    return failure();
+  context.loadAllAvailableDialects();
+  context.getOrLoadDialect<LLVM::LLVMDialect>();
+  auto checkpoint = udoncl::readArtifactCheckpoint(
+      inputFilename, exportUnityArtifact, context);
+  if (failed(checkpoint))
+    return failure();
+  auto &manifest = checkpoint->manifest;
+  const auto *program = manifest.getObject("program");
+  std::string texelFormat =
+      program->getString("texel_format").value_or("rgba8_unorm").str();
+  bool usesCopy =
+      program->getBoolean("buffer_copy_program_slot").value_or(false);
+  bool hasBuffers = !manifest.getObject("device")->getArray("buffers")->empty();
+  auto sourceForTensor =
+      [&](DictionaryAttr tensor) -> std::optional<std::string> {
+    auto id = tensor.getAs<IntegerAttr>("id");
+    if (!id)
+      return std::nullopt;
+    auto found = checkpoint->tensorPaths.find(id.getInt());
+    if (found == checkpoint->tensorPaths.end())
+      return std::nullopt;
+    return found->second;
+  };
+  if (finalizeArtifact) {
+    if (failed(finalizeUnityHost(checkpoint->host, manifest,
+                                 checkpoint->captureSites, usesCopy,
+                                 hasBuffers)))
+      return failure();
+    return publishArtifactCheckpoint(
+        true, checkpoint->host, checkpoint->device, std::move(manifest),
+        checkpoint->captureSites, checkpoint->staticTensors, texelFormat,
+        sourceForTensor);
+  }
+  auto selected = selectExternalStaticTensors(checkpoint->package);
+  if (failed(selected))
+    return failure();
+  FileMap files, externalFiles, deliveryFiles, shardFiles;
+  SmallString<256> temporary;
+  auto cleanup = llvm::make_scope_exit([&] {
+    if (!temporary.empty())
+      (void)sys::fs::remove_directories(temporary);
+  });
+  if (selected->empty()) {
+    if (staticDataShardBytes.getNumOccurrences() ||
+        !externalStaticDataOutput.empty()) {
+      errs() << "external static data output requires a model or tensor "
+                "selection\n";
+      return failure();
+    }
+  } else {
+    if (!staticDataShardBytes || externalStaticDataOutput.empty()) {
+      errs() << "external static tensors require --static-data-shard-bytes "
+                "and --external-static-data-output\n";
+      return failure();
+    }
+    if (!hasPhysicalSlot(checkpoint->host, "__udoncl_static_tensors") ||
+        !program->getString("binding_source")) {
+      errs() << "external static tensors require a Host texture table and "
+                "binding\n";
+      return failure();
+    }
+    if (failed(checkCheckpointOutputDirectories(/*externalData=*/true)))
+      return failure();
+    for (mlir::Attribute entry : checkpoint->staticTensors)
+      if (failed(
+              describeStaticTensor(cast<DictionaryAttr>(entry), texelFormat)))
+        return failure();
+    SmallVector<int64_t> ordered(selected->begin(), selected->end());
+    if (failed(::vrc::artifact::planStaticDataPlacement(
+            checkpoint->package, ordered, staticDataShardBytes)))
+      return failure();
+    if (auto error =
+            sys::fs::createUniqueDirectory("udoncl-static-data", temporary)) {
+      errs() << "cannot stage static data shards: " << error.message() << '\n';
+      return failure();
+    }
+    auto catalog = materializeStaticDataShards(
+        checkpoint->package, checkpoint->staticTensors, sourceForTensor,
+        temporary, shardFiles);
+    if (failed(catalog))
+      return failure();
+    manifest["schema_version"] = 2;
+    manifest["static_data_catalog"] = "static-data-catalog.json";
+    deliveryFiles["static-data-catalog.json"] = *catalog;
+    files["static-data-catalog.json"] = std::move(*catalog);
+  }
+  auto publishExternal = [&]() -> LogicalResult {
+    return success(shardFiles.empty() || publishAt(externalStaticDataOutput,
+                                                   deliveryFiles, shardFiles));
+  };
+  return exportUnityLibrary(checkpoint->host, checkpoint->device,
+                            std::move(manifest), checkpoint->staticTensors,
+                            texelFormat, usesCopy, hasBuffers,
+                            !omitIntermediateIR, files, externalFiles,
+                            sourceForTensor, *selected, publishExternal);
+}
 } // namespace
 int main(int argc, char **argv) {
   InitLLVM init(argc, argv);
   cl::ParseCommandLineOptions(argc, argv,
                               "udoncl C/OpenCL C artifact compiler\n");
-  auto phase = [](StringRef name) {
-    if (debugCompilerPhases) {
-      errs() << "udonclc-phase=" << name << "\n";
-      errs().flush();
-    }
-  };
   if (int(emitBundle) + int(emitLLVMBundle) + int(checkRequest) +
           int(emitNativeDevice) + int(emitUnityLibrary) +
-          int(planHostBufferCapacity) + int(emitOpenCLUserKernels) +
-          int(emitHostLinkLibrary) !=
+          int(emitLinkedArtifact) + int(finalizeArtifact) +
+          int(exportUnityArtifact) + int(planHostBufferCapacity) +
+          int(emitOpenCLUserKernels) + int(emitHostLinkLibrary) !=
       1) {
     errs() << "select exactly one boundary mode\n";
     return 1;
@@ -2738,12 +3561,37 @@ int main(int argc, char **argv) {
   }
   DialectRegistry registry;
   func::registerInlinerExtension(registry);
-  registry.insert<::vrc::udonasm::UdonAsmDialect, ::vrc::udonhl::UdonHLDialect,
-                  ::vrc::vrc::VRCDialect, ::vrc::vrcgpu::VRCGPUDialect,
-                  arith::ArithDialect, async::AsyncDialect,
-                  cf::ControlFlowDialect, func::FuncDialect, gpu::GPUDialect,
-                  math::MathDialect, memref::MemRefDialect, scf::SCFDialect>();
+  registry.insert<
+      ::vrc::artifact::ArtifactDialect, ::vrc::udonasm::UdonAsmDialect,
+      ::vrc::udonhl::UdonHLDialect, ::vrc::vrc::VRCDialect,
+      ::vrc::vrcgpu::VRCGPUDialect, arith::ArithDialect, async::AsyncDialect,
+      cf::ControlFlowDialect, DLTIDialect, func::FuncDialect, gpu::GPUDialect,
+      math::MathDialect, memref::MemRefDialect, scf::SCFDialect>();
   MLIRContext context(registry);
+  if ((!externalStaticModels.empty() || !externalStaticTensors.empty() ||
+       staticDataShardBytes.getNumOccurrences() ||
+       !externalStaticDataOutput.empty()) &&
+      !exportUnityArtifact) {
+    errs() << "external static data options require --export-unity-artifact\n";
+    return 1;
+  }
+  if (finalizeArtifact || exportUnityArtifact) {
+    if (inputFilename.empty() || !hostLLVM.empty() || !hostMLIR.empty() ||
+        !hostLibraryLLVM.empty() || !hostLinkLibraries.empty() ||
+        !deviceLLVM.empty() || !hostBufferPlan.empty() ||
+        !staticTensorDirectory.empty() || !bindingNamespace.empty() ||
+        !bindingClass.empty() || !deviceTexelFormat.empty() ||
+        !deviceWorkBudget.empty() || !captureDispatchSites.empty() ||
+        !capacityHeader.empty() ||
+        baseMutableHandleCapacity.getNumOccurrences() ||
+        noHostPrintfExpansion || reportStaticResources || runtimeValidation ||
+        noRuntimeValidation) {
+      errs() << "artifact resume requires a checkpoint file and inherits its "
+                "Host, Device, target and ABI settings\n";
+      return 1;
+    }
+    return failed(resumeArtifact(context)) ? 1 : 0;
+  }
   if (emitHostLinkLibrary) {
     if (hostLLVM.empty()) {
       errs() << "--emit-host-link-library requires --host-llvm\n";
@@ -2823,7 +3671,9 @@ int main(int argc, char **argv) {
   // The texel format of every Device buffer and immutable tensor texture of
   // a Unity library (`device_texel_format`).
   std::string unityTexelFormat = "rgba8_unorm";
-  if (!emitUnityLibrary &&
+  const bool prepareUnityLibrary = emitUnityLibrary || emitLinkedArtifact;
+  const bool includeUnityDiagnosticIR = emitUnityLibrary && !omitIntermediateIR;
+  if (!prepareUnityLibrary &&
       (!bindingNamespace.empty() || !bindingClass.empty() ||
        !deviceTexelFormat.empty() || !deviceWorkBudget.empty() ||
        !captureDispatchSites.empty())) {
@@ -2832,11 +3682,11 @@ int main(int argc, char **argv) {
               "--emit-unity-library-bundle\n";
     return 1;
   }
-  if (inputFilename.empty() && !emitUnityLibrary) {
+  if (inputFilename.empty() && !prepareUnityLibrary) {
     errs() << "this mode requires an input file\n";
     return 1;
   }
-  if (emitUnityLibrary) {
+  if (prepareUnityLibrary) {
     phase("unity-prepare");
     // The Device libraries are imported only once the Host is recovered, so
     // the dialects their import used to load come first: the Host recovery
@@ -3284,7 +4134,7 @@ int main(int argc, char **argv) {
         }
       setModuleTexelFormat(*module, unityTexelFormat);
     }
-    if (!omitIntermediateIR) {
+    if (includeUnityDiagnosticIR) {
       raw_string_ostream recovered(files["frontend.recovered.mlir"]);
       module->print(recovered);
       recovered << "\n";
@@ -3389,7 +4239,7 @@ int main(int argc, char **argv) {
   if (debugCompilerPhases)
     (*module)->setAttr("vrc.debug_compiler_phases", UnitAttr::get(&context));
   PassManager manager(&context);
-  if (emitUnityLibrary) {
+  if (prepareUnityLibrary) {
     // Immutable tensor payloads can be hundreds of megabytes. StaticBufferOps
     // already carry the IDs and sizes required by Host lowering, so retaining
     // DenseElementsAttr payloads through module cloning, async passes and
@@ -3453,7 +4303,7 @@ int main(int argc, char **argv) {
                   "was not evaluated\n";
         return 1;
       }
-      if (!omitIntermediateIR) {
+      if (includeUnityDiagnosticIR) {
         raw_string_ostream evaluated(files["host.static-initialized.mlir"]);
         module->print(evaluated);
         evaluated << "\n";
@@ -3506,7 +4356,7 @@ int main(int argc, char **argv) {
         failed(runAsyncStage("analyze-host-storage",
                              ::vrc::createAnalyzeHostStoragePass())))
       return 1;
-    if (!omitIntermediateIR) {
+    if (includeUnityDiagnosticIR) {
       raw_string_ostream asyncIR(files["host.async-runtime.mlir"]);
       asyncPreview->print(asyncIR);
       asyncIR << "\n";
@@ -3526,7 +4376,7 @@ int main(int argc, char **argv) {
     (*asyncPreview)
         ->setAttr("vrc.external_raw_heap_initialization",
                   UnitAttr::get(&context));
-    if (!omitIntermediateIR) {
+    if (includeUnityDiagnosticIR) {
       raw_string_ostream udonAsyncIR(files["host.udon-async.mlir"]);
       asyncPreview->print(udonAsyncIR);
       udonAsyncIR << "\n";
@@ -3567,7 +4417,7 @@ int main(int argc, char **argv) {
     json::Object programManifest{{"name", *program},
                                  {"assembly", "host.uasm"},
                                  {"display_shader", "display.shader"}};
-    if (!omitIntermediateIR) {
+    if (includeUnityDiagnosticIR) {
       programManifest["async_ir"] = "host.async-runtime.mlir";
       programManifest["udon_async_ir"] = "host.udon-async.mlir";
       programManifest["ir"] = "host.udonasm.mlir";
@@ -3664,13 +4514,6 @@ int main(int argc, char **argv) {
       (*programManifest)["binding_namespace"] = bindingNamespace;
       (*programManifest)["binding_class"] = bindingClass;
       ::vrc::refreshPublicABIFingerprint(manifest);
-      auto binding = ::vrc::buildUdonSharpBindingSource(
-          manifest, bindingNamespace, bindingClass);
-      if (!binding) {
-        errs() << toString(binding.takeError()) << "\n";
-        return 1;
-      }
-      files["binding.cs"] = std::move(*binding);
       (*programManifest)["binding_source"] = "binding.cs";
     }
     if (unityUsesBufferCopy || !unityBuffers.empty())
@@ -3689,336 +4532,35 @@ int main(int argc, char **argv) {
       if (failed(deviceLowering.run(*unityDeviceModule)) ||
           failed(verify(*unityDeviceModule)))
         return 1;
-      for (auto kernel : unityDeviceModule->getOps<::vrc::vrcgpu::KernelOp>()) {
-        std::string shader, hlsl;
-        raw_string_ostream shaderOut(shader), hlslOut(hlsl);
-        if (failed(::vrc::emitShaderLab(kernel, shaderOut)) ||
-            failed(::vrc::emitFragmentHLSL(kernel, hlslOut)))
-          return 1;
-        shaderOut.flush();
-        hlslOut.flush();
-        std::string prefix =
-            "kernels/kernel_" + std::to_string(kernel.getKernelId());
-        files[prefix + ".shader"] = std::move(shader);
-        files[prefix + ".hlsl"] = std::move(hlsl);
-      }
-      auto deviceManifest = ::vrc::buildBoundaryManifest(*unityDeviceModule);
-      auto *compiledDevice = deviceManifest["device"].getAsObject();
-      auto *kernels =
-          compiledDevice ? compiledDevice->getArray("kernels") : nullptr;
-      if (!kernels || kernels->empty()) {
-        errs() << "Unity Device module did not produce a kernel manifest\n";
-        return 1;
-      }
-      (*device)["kernels"] = std::move(*kernels);
     }
     ModuleOp physicalModule = usesAsyncCommands ? *asyncPreview : *module;
-    physicalModule->setAttr("vrc.external_raw_heap_initialization",
-                            UnitAttr::get(&context));
-    PassManager udon(&context);
     if (usesAsyncCommands) {
-      udon.addPass(::vrc::createLowerHostToUdonHLPass());
-      udon.addPass(::vrc::createSubstituteRuntimeIntrinsicsPass());
-    }
-    phase("udon-hl-to-asm");
-    // Again for the globals the async transform introduced.
-    udon.addPass(::vrc::createPromoteHostGlobalsToUdonVariablesPass());
-    // A function kept out of line and called on several objects is cloned
-    // per combination of the objects its pointer arguments reach, where that
-    // places an object (docs/architecture/host-typed-heaps.md, stage 7):
-    // right before the placement, whose decisions it predicts on the same IR.
-    // After the whole-program inliner, the only functions left with call
-    // sites are the ones kept out of line, and every call site is final; after
-    // the once-allocation replacement, whose static objects are then ordinary
-    // objects and whose at-most-once rule counted the calls before any clone;
-    // and after the async transform, so a may-suspend function, whose frame
-    // and resume points are per function, is never cloned.
-    udon.addPass(::vrc::createSpecializeHostObjectArgumentsPass());
-    // The objects left in the raw heap whose every access is typed move to
-    // the typed heaps (docs/architecture/host-typed-heaps.md). After the
-    // promotion, which holds scalar globals in Udon variables instead, and
-    // after the async transform, so no function is cloned any more and every
-    // alloca is one static range. An address spilled across a suspension is a
-    // use the points-to analysis does not model, which keeps its object raw.
-    udon.addPass(::vrc::createPlaceHostObjectsPass());
-    // One material per dispatch site, so the scalar lowering binds each
-    // site's fixed arguments once.
-    ::vrc::AssignUnityDispatchMaterialsPassOptions dispatchMaterialOptions;
-    dispatchMaterialOptions.captureSites.assign(captureDispatchSites.begin(),
-                                                captureDispatchSites.end());
-    udon.addPass(
-        ::vrc::createAssignUnityDispatchMaterialsPass(dispatchMaterialOptions));
-    ::vrc::buildUdonHostStorageFinalizationPipeline(udon);
-    if (failed(udon.run(physicalModule)) || failed(verify(physicalModule)))
-      return 1;
-    if (auto initializer = physicalModule->getAttrOfType<DenseI8ArrayAttr>(
-            "udonasm.raw_heap_initializer")) {
-      ArrayRef<int8_t> bytes = initializer.asArrayRef();
-      files["raw-heap.bytes"] = std::string(
-          reinterpret_cast<const char *>(bytes.data()), bytes.size());
-      auto *programManifest = manifest["program"].getAsObject();
-      (*programManifest)["raw_heap_initializer"] = "raw-heap.bytes";
-      (*programManifest)["raw_heap_slot"] = "__vrc_raw_heap";
-      (*programManifest)["raw_heap_words"] =
-          static_cast<int64_t>(llvm::divideCeil(bytes.size(), size_t{4}));
-      json::Array *resources = manifest.getArray("resources");
-      if (!resources) {
-        manifest["resources"] = json::Array();
-        resources = manifest.getArray("resources");
-      }
-      resources->push_back(json::Object{
-          {"name", "raw_heap_initializer"},
-          {"kind", "bytes"},
-          {"path", "raw-heap.bytes"},
-          {"bytes", static_cast<int64_t>(bytes.size())},
-      });
-    }
-    // The image of each typed heap, which the binding sets as the heap's
-    // public slot (docs/architecture/host-typed-heaps.md, stage 8).
-    if (auto initializers = physicalModule->getAttrOfType<ArrayAttr>(
-            "udonasm.typed_heap_initializers")) {
-      json::Array entries;
-      json::Array *resources = manifest.getArray("resources");
-      if (!resources) {
-        manifest["resources"] = json::Array();
-        resources = manifest.getArray("resources");
-      }
-      for (mlir::Attribute attribute : initializers) {
-        auto entry = dyn_cast<DictionaryAttr>(attribute);
-        auto heap = entry ? entry.getAs<StringAttr>("heap") : StringAttr();
-        auto slot = entry ? entry.getAs<StringAttr>("slot") : StringAttr();
-        auto elementType =
-            entry ? entry.getAs<StringAttr>("element_type") : StringAttr();
-        auto length =
-            entry ? entry.getAs<IntegerAttr>("length") : IntegerAttr();
-        auto path =
-            entry ? entry.getAs<StringAttr>("initializer") : StringAttr();
-        auto image =
-            entry ? entry.getAs<DenseI8ArrayAttr>("image") : DenseI8ArrayAttr();
-        if (!heap || !slot || !elementType || !length || !path || !image ||
-            length.getInt() <= 0 || image.empty()) {
-          errs() << "typed heap initializer metadata is malformed\n";
-          return 1;
-        }
-        ArrayRef<int8_t> bytes = image.asArrayRef();
-        files[path.str()] = std::string(
-            reinterpret_cast<const char *>(bytes.data()), bytes.size());
-        entries.push_back(json::Object{
-            {"heap", heap.str()},
-            {"slot", slot.str()},
-            {"element_type", elementType.str()},
-            {"length", length.getInt()},
-            {"initializer", path.str()},
-        });
-        resources->push_back(json::Object{
-            {"name", "typed_heap_initializer_" + heap.getValue().lower()},
-            {"kind", "bytes"},
-            {"path", path.str()},
-            {"bytes", static_cast<int64_t>(bytes.size())},
-        });
-      }
-      (*manifest["program"].getAsObject())["typed_heap_initializers"] =
-          std::move(entries);
-    }
-    if (ArrayAttr tensors = unityStaticTensors) {
-      phase("static-tensor-packaging");
-      if (auto data =
-              physicalModule->getAttrOfType<ArrayAttr>("udonasm.data")) {
-        bool hasStaticTensorTable =
-            llvm::any_of(data, [](mlir::Attribute attribute) {
-              auto entry = dyn_cast<DictionaryAttr>(attribute);
-              auto name =
-                  entry ? entry.getAs<StringAttr>("name") : StringAttr();
-              return name && name.getValue() == "__udoncl_static_tensors";
-            });
-        if (hasStaticTensorTable) {
-          auto *programManifest = manifest["program"].getAsObject();
-          (*programManifest)["static_tensor_table_slot"] =
-              "__udoncl_static_tensors";
-        }
-      }
-      json::Array tensorManifest;
-      json::Array *resources = manifest.getArray("resources");
-      if (!resources) {
-        manifest["resources"] = json::Array();
-        resources = manifest.getArray("resources");
-      }
-      for (mlir::Attribute attribute : tensors) {
-        auto tensor = dyn_cast<DictionaryAttr>(attribute);
-        auto id = tensor ? tensor.getAs<IntegerAttr>("id") : IntegerAttr();
-        auto name = tensor ? tensor.getAs<StringAttr>("name") : StringAttr();
-        auto dataType =
-            tensor ? tensor.getAs<StringAttr>("data_type") : StringAttr();
-        auto shape = tensor ? tensor.getAs<DenseI64ArrayAttr>("shape")
-                            : DenseI64ArrayAttr();
-        auto layout =
-            tensor ? tensor.getAs<StringAttr>("layout") : StringAttr();
-        auto alignment =
-            tensor ? tensor.getAs<IntegerAttr>("alignment") : IntegerAttr();
-        auto byteStrides = tensor
-                               ? tensor.getAs<DenseI64ArrayAttr>("byte_strides")
-                               : DenseI64ArrayAttr();
-        auto byteLength =
-            tensor ? tensor.getAs<IntegerAttr>("byte_length") : IntegerAttr();
-        auto sha256 =
-            tensor ? tensor.getAs<StringAttr>("sha256") : StringAttr();
-        auto data = tensor ? tensor.getAs<DenseElementsAttr>("data")
-                           : DenseElementsAttr();
-        FailureOr<std::string> inlineBytes = failure();
-        std::unique_ptr<MemoryBuffer> externalBuffer;
-        std::string externalPath;
-        StringRef bytes;
-        if (data) {
-          inlineBytes = denseTensorBytes(data);
-          if (succeeded(inlineBytes))
-            bytes = *inlineBytes;
-        } else if (auto origin = staticTensorSource(tensor)) {
-          SmallString<256> sourcePath(origin->first);
-          sys::path::append(sourcePath, "tensor_" +
-                                            std::to_string(origin->second) +
-                                            ".bytes");
-          auto source = MemoryBuffer::getFile(sourcePath, false, false);
-          if (source) {
-            externalBuffer = std::move(*source);
-            externalPath = sourcePath.str().str();
-            bytes = externalBuffer->getBuffer();
-          }
-        }
-        if (!id || !name || !dataType || !shape || !layout || !alignment ||
-            !byteStrides || !byteLength || !sha256 || bytes.empty() ||
-            layout.getValue() != "row_major_contiguous" ||
-            alignment.getInt() < 1 || byteStrides.size() != shape.size() ||
-            byteLength.getInt() < 1 ||
-            static_cast<uint64_t>(byteLength.getInt()) != bytes.size() ||
-            llvm::toHex(llvm::SHA256::hash(ArrayRef<uint8_t>(
-                            reinterpret_cast<const uint8_t *>(bytes.data()),
-                            bytes.size())),
-                        true) != sha256.getValue()) {
-          errs() << "immutable static tensor metadata is malformed\n";
-          return 1;
-        }
-        int64_t tensorId = id.getInt();
-        std::string resourceName = "static_tensor_" + std::to_string(tensorId);
-        std::string path =
-            "static-tensors/tensor_" + std::to_string(tensorId) + ".bytes";
-        if (externalBuffer)
-          externalFiles[path] = std::move(externalPath);
-        else
-          files[path] = std::move(*inlineBytes);
-        // Words fill rows of 8192 (a shorter tensor is one row); a texel
-        // holds `texelWords` consecutive words of its row.
-        int64_t pixels = llvm::divideCeil(byteLength.getInt(), int64_t{4});
-        int64_t rowWords = std::min<int64_t>(pixels, 8192);
-        int64_t height = llvm::divideCeil(pixels, rowWords);
-        int64_t texelWords = ::vrc::vrcgpu::gatherTexelWords(unityTexelFormat);
-        int64_t width = llvm::divideCeil(rowWords, texelWords);
-        if (height > 8192) {
-          errs() << "immutable static tensor " << tensorId
-                 << " exceeds one 8192x8192 RGBA32 texture\n";
-          return 1;
-        }
-        json::Array dimensions;
-        for (int64_t dimension : shape.asArrayRef())
-          dimensions.push_back(dimension);
-        json::Array strides;
-        for (int64_t stride : byteStrides.asArrayRef())
-          strides.push_back(stride);
-        tensorManifest.push_back(json::Object{
-            {"id", tensorId},
-            {"name", name.getValue().str()},
-            {"resource", resourceName},
-            {"data_type", dataType.getValue().str()},
-            {"shape", std::move(dimensions)},
-            {"layout", layout.getValue().str()},
-            {"alignment", alignment.getInt()},
-            {"byte_strides", std::move(strides)},
-            {"byte_length", byteLength.getInt()},
-            {"sha256", sha256.getValue().str()},
-            {"texture",
-             json::Object{{"abi", texelWords == 1 ? "udoncl-static-rgba32-v1"
-                                                  : "udoncl-static-words-v1"},
-                          {"width", width},
-                          {"height", height},
-                          {"format", texelWords == 1 ? std::string("rgba32")
-                                                     : unityTexelFormat},
-                          {"srgb", false},
-                          {"mipmaps", false},
-                          {"filter", "point"}}},
-        });
-        resources->push_back(json::Object{
-            {"name", resourceName},
-            {"kind", "bytes"},
-            {"path", path},
-            {"bytes", byteLength.getInt()},
-        });
-      }
-      manifest["static_tensors"] = std::move(tensorManifest);
-    }
-    if (auto report = physicalModule->getAttrOfType<DictionaryAttr>(
-            "udonasm.storage_report")) {
-      auto serialized = mlirAttributeToJson(report);
-      if (!serialized) {
-        errs()
-            << "Udon Host storage report contains an unsupported attribute\n";
+      PassManager lowerAsyncHost(&context);
+      lowerAsyncHost.addPass(::vrc::createLowerHostToUdonHLPass());
+      lowerAsyncHost.addPass(::vrc::createSubstituteRuntimeIntrinsicsPass());
+      if (failed(lowerAsyncHost.run(physicalModule)) ||
+          failed(verify(physicalModule)))
         return 1;
-      }
-      std::string reportText = formatv("{0:2}\n", *serialized).str();
-      files["storage-report.json"] = reportText;
-      auto *programManifest = manifest["program"].getAsObject();
-      (*programManifest)["storage_report"] = "storage-report.json";
-      json::Array *resources = manifest.getArray("resources");
-      if (!resources) {
-        manifest["resources"] = json::Array();
-        resources = manifest.getArray("resources");
-      }
-      resources->push_back(json::Object{
-          {"name", "host_storage_report"},
-          {"kind", "json"},
-          {"path", "storage-report.json"},
-          {"bytes", static_cast<int64_t>(reportText.size())},
-      });
     }
-    appendUnityBufferPoolSlot(physicalModule, unityBuffers);
-    if (unityUsesBufferCopy)
-      appendUnityCopyMaterialSlot(physicalModule);
-    if (failed(appendUnityDispatchMaterialManifest(physicalModule, manifest)))
+    SmallVector<int64_t> captureSites(captureDispatchSites.begin(),
+                                      captureDispatchSites.end());
+    if (emitLinkedArtifact)
+      return failed(publishArtifactCheckpoint(
+                 false, physicalModule, *unityDeviceModule, std::move(manifest),
+                 captureSites, unityStaticTensors, unityTexelFormat,
+                 frontendStaticTensorPath))
+                 ? 1
+                 : 0;
+    if (failed(finalizeUnityHost(physicalModule, manifest, captureSites,
+                                 unityUsesBufferCopy, !unityBuffers.empty())))
       return 1;
-    // The Host program declares the transfer scratch slot only when it
-    // lowered a partial transfer; the finalizer binds it then.
-    if (auto *scratch = (*manifest["program"].getAsObject())
-                            .getObject("transfer_scratch")) {
-      bool declared = false;
-      if (auto data = physicalModule->getAttrOfType<ArrayAttr>("udonasm.data"))
-        for (mlir::Attribute attribute : data)
-          if (auto entry = dyn_cast<DictionaryAttr>(attribute))
-            if (auto name = entry.getAs<StringAttr>("name"))
-              declared |= name.getValue() == "__udoncl_transfer_scratch";
-      (*scratch)["program_slot"] = declared;
-    }
-    phase("emit-udon-assembly");
-    std::string assembly;
-    raw_string_ostream assemblyOut(assembly);
-    if (failed(::vrc::emitUdonAssembly(physicalModule, assemblyOut)))
-      return 1;
-    files["host.uasm"] = std::move(assembly);
-    files["display.shader"] = unityLibraryDisplayShader(*program);
-    if (unityUsesBufferCopy || !unityBuffers.empty())
-      files["buffer-copy.shader"] =
-          unityTexelFormat == "rgba8_unorm"
-              ? unityLibraryBufferCopyShader(*program)
-              : unityLibraryWordTexelCopyShader(*program);
-    if (!omitIntermediateIR) {
-      raw_string_ostream lowered(files["host.udonasm.mlir"]);
-      physicalModule.print(lowered);
-      lowered << "\n";
-    }
-    files["manifest.json"] =
-        formatv("{0:2}\n", json::Value(std::move(manifest))).str();
-    phase("publish");
-    if (!publish(files, externalFiles))
-      return 1;
-    outs() << "Unity Host library emitted to " << outputDirectory << "\n";
-    return 0;
+    return failed(exportUnityLibrary(
+               physicalModule, *unityDeviceModule, std::move(manifest),
+               unityStaticTensors, unityTexelFormat, unityUsesBufferCopy,
+               !unityBuffers.empty(), includeUnityDiagnosticIR, files,
+               externalFiles, frontendStaticTensorPath))
+               ? 1
+               : 0;
   }
   if (!emitNativeDevice) {
     manager.addPass(::vrc::createLowerHostObjectIntrinsicsPass());
