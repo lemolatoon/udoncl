@@ -433,6 +433,92 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         }
 
         [Test]
+        public void ValidateReservesExternalTensorIdsWithoutShardFiles()
+        {
+            WriteExternalStaticTensorManifest(false, 4);
+
+            ValidatedArtifact artifact = ArtifactManifestValidator.Validate(_directory);
+
+            Assert.AreEqual("__udoncl_static_tensors", artifact.StaticTensorTableSlot);
+            Assert.AreEqual(2, artifact.StaticTensors.Count);
+            Assert.AreEqual(0, artifact.StaticTensors[0].Id);
+            Assert.AreEqual("weight", artifact.StaticTensors[0].Name);
+            Assert.IsNotNull(artifact.StaticTensors[0].AbsolutePath);
+            Assert.AreEqual(1, artifact.StaticTensors[1].Id);
+            Assert.AreEqual("weight", artifact.StaticTensors[1].Name);
+            Assert.IsNull(artifact.StaticTensors[1].AbsolutePath);
+            Assert.AreEqual(1, artifact.StaticTensors[1].ByteLength);
+            Assert.AreEqual(1, artifact.Resources.Count);
+        }
+
+        [TestCase(true, 4, "metadata is invalid")]
+        [TestCase(false, 1, "cover the physical texture")]
+        public void ValidateRejectsInvalidExternalTensorStorage(
+            bool referenceLocalResource,
+            int physicalBytes,
+            string expectedMessage
+        )
+        {
+            WriteExternalStaticTensorManifest(referenceLocalResource, physicalBytes);
+
+            InvalidDataException exception = Assert.Throws<InvalidDataException>(() =>
+                ArtifactManifestValidator.Validate(_directory)
+            );
+            StringAssert.Contains(expectedMessage, exception.Message);
+        }
+
+        private void WriteExternalStaticTensorManifest(
+            bool referenceLocalResource,
+            int physicalBytes
+        )
+        {
+            const string hash = "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450";
+            const string texture =
+                "\"texture\":{\"abi\":\"udoncl-static-rgba32-v1\",\"width\":1,\"height\":1,"
+                + "\"format\":\"rgba32\",\"srgb\":false,\"mipmaps\":false,\"filter\":\"point\"}";
+            WriteCompilerBindingManifest(
+                "89dd22ba50e6713d0758a5c6aae2dfeeeeb64f6bc0c3754a92302c092a20c751",
+                "udonsharp-worlds-sdk-3.10.5"
+            );
+            string manifestPath = Path.Combine(_directory, "manifest.json");
+            File.WriteAllText(
+                manifestPath,
+                File.ReadAllText(manifestPath)
+                    .Replace("\"schema_version\":1", "\"schema_version\":2")
+            );
+            File.WriteAllBytes(Path.Combine(_directory, "weight.bytes"), new byte[] { 1, 0, 0, 0 });
+            AddResources(
+                "[{\"name\":\"weight\",\"kind\":\"bytes\",\"path\":\"weight.bytes\",\"bytes\":4}]"
+            );
+            AddProgramProperty("\"static_tensor_table_slot\":\"__udoncl_static_tensors\"");
+            AddManifestProperty("\"static_data_catalog\":\"catalog.json\"");
+            AddManifestProperty(
+                "\"static_tensors\":[{\"id\":1,\"name\":\"weight\",\"storage\":\"external\","
+                    + (referenceLocalResource ? "\"resource\":\"weight\"," : "")
+                    + "\"data_type\":\"int8\",\"shape\":[1],\"layout\":\"row_major_contiguous\","
+                    + "\"alignment\":1,\"byte_strides\":[1],\"byte_length\":1,\"sha256\":\""
+                    + hash
+                    + "\","
+                    + texture
+                    + "},{\"id\":0,\"name\":\"weight\",\"storage\":\"bundled\",\"resource\":\"weight\","
+                    + "\"data_type\":\"int32\",\"shape\":[1],\"layout\":\"row_major_contiguous\","
+                    + "\"alignment\":4,\"byte_strides\":[4],\"byte_length\":4,\"sha256\":\""
+                    + hash
+                    + "\","
+                    + texture
+                    + "}]"
+            );
+            File.WriteAllText(
+                Path.Combine(_directory, "catalog.json"),
+                "{\"schema_version\":1,\"shards\":[{\"file\":\"static-shards/shard_0.bytes\",\"bytes\":"
+                    + physicalBytes
+                    + ",\"segments\":[{\"tensor_id\":1,\"tensor_offset\":0,\"shard_offset\":0,\"bytes\":"
+                    + physicalBytes
+                    + "}]}]}"
+            );
+        }
+
+        [Test]
         public void ValidateAcceptsManifestWithoutTypedHeapInitializers()
         {
             ValidatedArtifact artifact = ArtifactManifestValidator.Validate(_directory);

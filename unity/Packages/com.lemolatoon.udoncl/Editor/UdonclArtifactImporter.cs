@@ -68,6 +68,14 @@ namespace Lemolatoon.Udoncl.Editor
                         artifacts.ManifestAssetPath,
                         programRoot + "/manifest.json"
                     );
+                    if (artifacts.StaticDataCatalogRelativePath != null)
+                        transaction.CopyFile(
+                            Path.Combine(
+                                artifacts.RootDirectory,
+                                artifacts.StaticDataCatalogRelativePath
+                            ),
+                            programRoot + "/" + artifacts.StaticDataCatalogRelativePath
+                        );
                     InstallTypedBinding(transaction, artifacts, programRoot);
                     string sourceDirectory = programRoot + "/Sources";
                     EnsureFolders(sourceDirectory);
@@ -139,6 +147,20 @@ namespace Lemolatoon.Udoncl.Editor
                         shaderAssetPaths.Add(kernel, shaderAssetPath);
                     }
 
+                    HashSet<Texture2D> externalTextures = new HashSet<Texture2D>();
+                    foreach (ValidatedStaticTensor tensor in artifacts.StaticTensors)
+                    {
+                        if (!tensor.IsExternal)
+                            continue;
+                        string texturePath =
+                            programRoot
+                            + "/Textures/"
+                            + StaticTensorFileName(tensor.Id, tensor.Name);
+                        Texture2D existing = AssetDatabase.LoadAssetAtPath<Texture2D>(texturePath);
+                        if (existing != null)
+                            externalTextures.Add(existing);
+                    }
+
                     Dictionary<int, Material> kernelMaterials = new Dictionary<int, Material>();
                     foreach (KeyValuePair<ValidatedKernel, string> shaderEntry in shaderAssetPaths)
                     {
@@ -153,7 +175,8 @@ namespace Lemolatoon.Udoncl.Editor
                                 transaction,
                                 programRoot,
                                 shaderEntry.Key,
-                                shader
+                                shader,
+                                externalTextures
                             )
                         );
                     }
@@ -162,7 +185,8 @@ namespace Lemolatoon.Udoncl.Editor
                         transaction,
                         programRoot,
                         artifacts.DispatchMaterials,
-                        kernelMaterials
+                        kernelMaterials,
+                        externalTextures
                     );
 
                     Shader displayShader = AssetDatabase.LoadAssetAtPath<Shader>(displayShaderPath);
@@ -197,6 +221,9 @@ namespace Lemolatoon.Udoncl.Editor
                         );
                     foreach (ValidatedStaticTensor tensor in artifacts.StaticTensors)
                     {
+                        if (tensor.IsExternal)
+                            continue;
+                        string fileName = StaticTensorFileName(tensor.Id, tensor.Name);
                         byte[] bytes = File.ReadAllBytes(tensor.AbsolutePath);
                         // Rows of texels hold consecutive words, so a word
                         // texture's bytes are the tensor's bytes padded.
@@ -205,7 +232,7 @@ namespace Lemolatoon.Udoncl.Editor
                             CreateOrUpdateWordTexture(
                                 transaction,
                                 programRoot,
-                                StaticTensorFileName(tensor.Id, tensor.Name),
+                                fileName,
                                 tensor.Width,
                                 tensor.Height,
                                 bytes
@@ -214,7 +241,7 @@ namespace Lemolatoon.Udoncl.Editor
                             CreateOrUpdateByteTexture(
                                 transaction,
                                 programRoot,
-                                StaticTensorFileName(tensor.Id, tensor.Name),
+                                fileName,
                                 tensor.Width,
                                 tensor.Height,
                                 bytes
@@ -1464,7 +1491,8 @@ namespace Lemolatoon.Udoncl.Editor
             AssetImportTransaction transaction,
             string programRoot,
             ValidatedKernel kernel,
-            Shader shader
+            Shader shader,
+            HashSet<Texture2D> externalTextures
         )
         {
             string materialDirectory = programRoot + "/Materials";
@@ -1488,6 +1516,7 @@ namespace Lemolatoon.Udoncl.Editor
             {
                 material.shader = shader;
                 material.name = Path.GetFileNameWithoutExtension(materialPath);
+                ClearExternalTextureReferences(material, externalTextures);
                 EditorUtility.SetDirty(material);
             }
             return material;
@@ -1504,7 +1533,8 @@ namespace Lemolatoon.Udoncl.Editor
             AssetImportTransaction transaction,
             string programRoot,
             IList<ValidatedDispatchMaterial> dispatchMaterials,
-            IDictionary<int, Material> kernelMaterials
+            IDictionary<int, Material> kernelMaterials,
+            HashSet<Texture2D> externalTextures
         )
         {
             string materialDirectory = programRoot + "/Materials/Dispatch";
@@ -1539,6 +1569,7 @@ namespace Lemolatoon.Udoncl.Editor
                     {
                         material.shader = kernel.shader;
                         material.name = dispatch.AssetName;
+                        ClearExternalTextureReferences(material, externalTextures);
                         EditorUtility.SetDirty(material);
                     }
                 }
@@ -1555,6 +1586,31 @@ namespace Lemolatoon.Udoncl.Editor
                 transaction.Track(stalePath);
                 AssetDatabase.DeleteAsset(stalePath);
             }
+        }
+
+        private static void ClearExternalTextureReferences(
+            Material material,
+            HashSet<Texture2D> externalTextures
+        )
+        {
+            if (externalTextures.Count == 0)
+                return;
+            // Reusing a Material preserves its saved texture properties, including
+            // properties that its current shader no longer declares.
+            SerializedObject serialized = new SerializedObject(material);
+            SerializedProperty textures = serialized.FindProperty("m_SavedProperties.m_TexEnvs");
+            for (int index = 0; index < textures.arraySize; ++index)
+            {
+                SerializedProperty property = textures
+                    .GetArrayElementAtIndex(index)
+                    .FindPropertyRelative("second.m_Texture");
+                if (
+                    property.objectReferenceValue is Texture2D texture
+                    && externalTextures.Contains(texture)
+                )
+                    property.objectReferenceValue = null;
+            }
+            serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 
         /// <summary>The asset path of the dispatch material named <paramref name="assetName"/>.</summary>

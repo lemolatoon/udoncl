@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
 using UnityEditor;
@@ -9,6 +10,109 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 {
     public sealed class GeneratedBindingFinalizerTests
     {
+        [Test]
+        public void ReimportedDispatchMaterialDropsOnlyExternalTensorDependencies()
+        {
+            string folder = "udoncl-static-tensor-reimport-" + Guid.NewGuid().ToString("N");
+            string root = "Assets/" + folder;
+            AssetDatabase.CreateFolder("Assets", folder);
+            Material kernelMaterial = new Material(Shader.Find("Standard"));
+            try
+            {
+                Texture2D external = new Texture2D(1, 1);
+                Texture2D bundled = new Texture2D(1, 1);
+                string externalPath = root + "/external.asset";
+                string bundledPath = root + "/bundled.asset";
+                AssetDatabase.CreateAsset(external, externalPath);
+                AssetDatabase.CreateAsset(bundled, bundledPath);
+                var externalIdentity = PersistentAssetIdentity(external);
+
+                ValidatedKernel kernel = new ValidatedKernel(
+                    1,
+                    "test",
+                    "test.shader",
+                    "test.shader"
+                );
+                ValidatedDispatchMaterial dispatch = new ValidatedDispatchMaterial(
+                    "__udoncl_test",
+                    kernel
+                );
+                ValidatedDispatchMaterial[] sites = { dispatch };
+                Dictionary<int, Material> kernels = new Dictionary<int, Material>
+                {
+                    { kernel.Id, kernelMaterial },
+                };
+                using (AssetImportTransaction import = new AssetImportTransaction())
+                {
+                    UdonclArtifactImporter.CreateOrUpdateDispatchMaterials(
+                        import,
+                        root,
+                        sites,
+                        kernels,
+                        new HashSet<Texture2D>()
+                    );
+                    import.Commit();
+                }
+
+                string materialPath = UdonclArtifactImporter.DispatchMaterialAssetPath(
+                    root,
+                    dispatch.AssetName
+                );
+                Material previous = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
+                var materialIdentity = PersistentAssetIdentity(previous);
+                previous.SetTexture("_BumpMap", external);
+                previous.SetTexture("_MainTex", bundled);
+                EditorUtility.SetDirty(previous);
+                AssetDatabase.SaveAssets();
+                CollectionAssert.Contains(
+                    AssetDatabase.GetDependencies(materialPath, false),
+                    externalPath
+                );
+
+                kernelMaterial.shader = Shader.Find("Unlit/Texture");
+                using (AssetImportTransaction import = new AssetImportTransaction())
+                {
+                    UdonclArtifactImporter.CreateOrUpdateDispatchMaterials(
+                        import,
+                        root,
+                        sites,
+                        kernels,
+                        new HashSet<Texture2D> { external }
+                    );
+                    import.Commit();
+                }
+
+                string[] dependencies = AssetDatabase.GetDependencies(materialPath, false);
+                CollectionAssert.DoesNotContain(dependencies, externalPath);
+                CollectionAssert.Contains(dependencies, bundledPath);
+                Assert.AreEqual(
+                    materialIdentity,
+                    PersistentAssetIdentity(AssetDatabase.LoadAssetAtPath<Material>(materialPath))
+                );
+                Assert.AreEqual(
+                    externalIdentity,
+                    PersistentAssetIdentity(AssetDatabase.LoadAssetAtPath<Texture2D>(externalPath))
+                );
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(kernelMaterial);
+                AssetDatabase.DeleteAsset(root);
+            }
+        }
+
+        private static (string Guid, long LocalId) PersistentAssetIdentity(UnityEngine.Object asset)
+        {
+            Assert.IsTrue(
+                AssetDatabase.TryGetGUIDAndLocalFileIdentifier(
+                    asset,
+                    out string guid,
+                    out long localId
+                )
+            );
+            return (guid, localId);
+        }
+
         [Test]
         public void FinalizerWaitsUntilGeneratedWrapperTypeIsCompiled()
         {

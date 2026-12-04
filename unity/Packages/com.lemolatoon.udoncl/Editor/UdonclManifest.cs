@@ -22,6 +22,7 @@ namespace Lemolatoon.Udoncl.Editor
         public ValidationInfo validation;
         public ArtifactResourceInfo[] resources;
         public StaticTensorInfo[] static_tensors;
+        public string static_data_catalog;
         public UdonOnnxBindingInfo onnx_binding;
     }
 
@@ -224,6 +225,7 @@ namespace Lemolatoon.Udoncl.Editor
     {
         public int id;
         public string name;
+        public string storage;
         public string resource;
         public string data_type;
         public long[] shape;
@@ -233,6 +235,30 @@ namespace Lemolatoon.Udoncl.Editor
         public int byte_length;
         public string sha256;
         public StaticTensorTextureInfo texture;
+    }
+
+    [Serializable]
+    internal sealed class StaticDataCatalog
+    {
+        public int schema_version;
+        public StaticDataShard[] shards;
+    }
+
+    [Serializable]
+    internal sealed class StaticDataShard
+    {
+        public string file;
+        public long bytes;
+        public StaticDataSegment[] segments;
+    }
+
+    [Serializable]
+    internal sealed class StaticDataSegment
+    {
+        public int tensor_id;
+        public long tensor_offset;
+        public long shard_offset;
+        public long bytes;
     }
 
     [Serializable]

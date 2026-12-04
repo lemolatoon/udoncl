@@ -493,6 +493,12 @@ namespace Lemolatoon.Udoncl.Editor
                     for (int index = 0; index < manifest.static_tensors.Length; ++index)
                     {
                         StaticTensorInfo tensor = manifest.static_tensors[index];
+                        if (tensor.storage == "external")
+                        {
+                            staticTensors.GetArrayElementAtIndex(tensor.id).objectReferenceValue =
+                                null;
+                            continue;
+                        }
                         string texturePath =
                             programRoot
                             + "/Textures/"

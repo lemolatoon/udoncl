@@ -457,6 +457,46 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
       !exports || exports->empty())
     return invalid("binding source requires the supported physical export ABI");
 
+  const json::Object *program = manifest.getObject("program");
+  auto texelFormat =
+      program ? program->getString("texel_format") : std::nullopt;
+  const json::Array *tensors = manifest.getArray("static_tensors");
+  auto isExternalTensor = [](const json::Value &value) {
+    const auto *entry = value.getAsObject();
+    return entry && entry->getString("storage") == "external";
+  };
+  bool hasExternalTensors = tensors && llvm::any_of(*tensors, isExternalTensor);
+  auto staticTensorSlot =
+      program ? program->getString("static_tensor_table_slot") : std::nullopt;
+  SmallVector<int64_t> staticTensorWidths, staticTensorHeights,
+      externalTensorIds;
+  if (hasExternalTensors) {
+    if (!staticTensorSlot || staticTensorSlot->empty())
+      return invalid("external static tensors require the Host table slot");
+    staticTensorWidths.resize(tensors->size());
+    staticTensorHeights.resize(tensors->size());
+    StringRef expectedFormat =
+        texelFormat == "rgba32_float" ? "rgba32_float" : "rgba32";
+    for (const json::Value &value : *tensors) {
+      const auto *entry = value.getAsObject();
+      auto id = entry ? entry->getInteger("id") : std::nullopt;
+      const auto *texture = entry ? entry->getObject("texture") : nullptr;
+      auto width = texture ? texture->getInteger("width") : std::nullopt;
+      auto height = texture ? texture->getInteger("height") : std::nullopt;
+      if (!id || *id < 0 || static_cast<uint64_t>(*id) >= tensors->size() ||
+          staticTensorWidths[*id] != 0 || !width || *width <= 0 ||
+          *width > 8192 || !height || *height <= 0 || *height > 8192 ||
+          texture->getString("format") != expectedFormat)
+        return invalid(
+            "external static tensor binding has invalid table metadata");
+      staticTensorWidths[*id] = *width;
+      staticTensorHeights[*id] = *height;
+      if (isExternalTensor(value))
+        externalTensorIds.push_back(*id);
+    }
+    llvm::sort(externalTensorIds);
+  }
+
   bool hasAsync = llvm::any_of(*exports, [](const json::Value &value) {
     const auto *entry = value.getAsObject();
     auto async = entry ? entry->getBoolean("async") : std::nullopt;
@@ -592,6 +632,8 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
          "        public const int AsyncDiagnosticUnknownExport = 7;\n\n"
          "        [SerializeField] private UdonBehaviour program;\n"
          "        [SerializeField] private Texture2D[] staticTensors;\n";
+  if (hasExternalTensors)
+    output << "        private bool staticTensorsInstalled;\n";
   if (hasBuffers)
     output
         << "        [SerializeField] private int[] deviceBufferLogicalBytes;\n"
@@ -674,11 +716,16 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             "generation + 1;\n"
             "            program = value;\n"
             "            disposed = false;\n"
-            "            return StatusSuccess;\n"
+         << (hasExternalTensors
+                 ? "            staticTensorsInstalled = false;\n"
+                 : "")
+         << "            return StatusSuccess;\n"
             "        }\n\n"
             "        public bool IsInitialized()\n"
             "        {\n"
-            "            return program != null && !disposed;\n"
+            "            return program != null && !disposed"
+         << (hasExternalTensors ? " && staticTensorsInstalled" : "")
+         << ";\n"
             "        }\n\n"
             "        public int TryUnbindProgram()\n"
             "        {\n"
@@ -691,11 +738,115 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             "generation + 1;\n"
             "            disposed = true;\n"
             "            program = null;\n"
-            "            return StatusSuccess;\n"
+         << (hasExternalTensors
+                 ? "            staticTensorsInstalled = false;\n"
+                 : "")
+         << "            return StatusSuccess;\n"
             "        }\n";
 
   std::set<std::string> methods{"IsInitialized", "TryBindProgram",
                                 "TryUnbindProgram"};
+  if (hasExternalTensors) {
+    methods.insert("TryInstallStaticTensors");
+    auto emitIntegerArray = [&](StringRef name, ArrayRef<int64_t> values) {
+      output << "            int[] " << name << " = new int[] { ";
+      for (auto [index, value] : llvm::enumerate(values))
+        output << (index == 0 ? "" : ", ") << value;
+      output << " };\n";
+    };
+    output
+        << "\n        /// <summary>Installs the external textures in ascending "
+           "static tensor ID order before the first Host call. "
+           "Repeat calls must use the same texture objects.</summary>\n"
+           "        public int TryInstallStaticTensors(Texture2D[] textures)\n"
+           "        {\n"
+           "            if (disposed)\n"
+           "                return StatusDisposed;\n"
+           "            if (program == null || staticTensors == null)\n"
+           "                return StatusNotInitialized;\n"
+        << (hasPublicBuffers ? "            if (busy || readbackBusy)\n"
+                             : "            if (busy)\n")
+        << "                return StatusBusy;\n"
+           "            if (textures == null || textures.Length != "
+        << externalTensorIds.size()
+        << ")\n"
+           "                return StatusInvalidArgument;\n"
+           "            if (staticTensors.Length != "
+        << staticTensorWidths.size()
+        << ")\n"
+           "                return StatusAbiMismatch;\n";
+    emitIntegerArray("externalIds", externalTensorIds);
+    emitIntegerArray("widths", staticTensorWidths);
+    emitIntegerArray("heights", staticTensorHeights);
+    output
+        << R"(            Texture2D[] table = new Texture2D[staticTensors.Length];
+            int externalIndex = 0;
+            for (int id = 0; id < table.Length; ++id)
+            {
+                bool external = externalIndex < externalIds.Length && externalIds[externalIndex] == id;
+                Texture2D texture = external ? textures[externalIndex++] : staticTensors[id];
+                if (texture == null || texture.width != widths[id] || texture.height != heights[id]
+                    || texture.format != TextureFormat.)"
+        << (texelFormat == "rgba32_float" ? "RGBAFloat" : "RGBA32")
+        << R"( || texture.isDataSRGB || texture.mipmapCount != 1 || texture.filterMode != FilterMode.Point)
+                    return external ? StatusInvalidArgument : StatusAbiMismatch;
+                table[id] = texture;
+            }
+)";
+    std::string slot = csharpStringLiteral(*staticTensorSlot);
+    output
+        << "            Texture2D[] previous = ReadStaticTensorTable();\n"
+        << R"(            if (previous == null || previous.Length != table.Length)
+            {
+                staticTensorsInstalled = false;
+                return StatusAbiMismatch;
+            }
+            // Dispatch materials cache the immutable texture references.
+            bool alreadyInstalled = staticTensorsInstalled;
+            for (int index = 0; index < externalIds.Length; ++index)
+                alreadyInstalled |= previous[externalIds[index]] != null;
+            if (alreadyInstalled)
+            {
+                if (!StaticTensorTablesMatch(previous, table))
+                    return StatusInvalidArgument;
+                staticTensorsInstalled = true;
+                return StatusSuccess;
+            }
+            program.SetProgramVariable()"
+        << slot
+        << ", table);\n"
+           "            if (!StaticTensorTablesMatch(ReadStaticTensorTable(), "
+           "table))\n"
+           "            {\n"
+           "                program.SetProgramVariable("
+        << slot << ", previous);\n"
+        << R"(                return StatusAbiMismatch;
+            }
+            staticTensorsInstalled = true;
+            return StatusSuccess;
+        }
+
+        private Texture2D[] ReadStaticTensorTable()
+        {
+            object table = program.GetProgramVariable()"
+        << slot << R"();
+            if (table == null || program.GetProgramVariableType()"
+        << slot << R"() != typeof(Texture2D[]))
+                return null;
+            return (Texture2D[])table;
+        }
+
+        private bool StaticTensorTablesMatch(Texture2D[] actual, Texture2D[] expected)
+        {
+            if (actual == null || actual.Length != expected.Length)
+                return false;
+            for (int id = 0; id < expected.Length; ++id)
+                if (actual[id] != expected[id])
+                    return false;
+            return true;
+        }
+)";
+  }
   if (hasAsync)
     methods.insert({"GetLastAsyncDiagnostic", "TrySetAsyncFrameBudget",
                     "GetAsyncFrameBudgetMicroseconds",
@@ -1172,8 +1323,10 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 "        {\n"
                 "            if (disposed)\n"
                 "                return StatusDisposed;\n"
-                "            if (program == null)\n"
-                "                return StatusNotInitialized;\n"
+             << (hasExternalTensors ? "            if (program == null || "
+                                      "!staticTensorsInstalled)\n"
+                                    : "            if (program == null)\n")
+             << "                return StatusNotInitialized;\n"
              << (hasPublicBuffers ? "            if (busy || readbackBusy)\n"
                                   : "            if (busy)\n")
              << "                return StatusBusy;\n"
@@ -1263,8 +1416,10 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
       output << "            result = default;\n";
     output << "            if (disposed)\n"
               "                return StatusDisposed;\n"
-              "            if (program == null)\n"
-              "                return StatusNotInitialized;\n";
+           << (hasExternalTensors ? "            if (program == null || "
+                                    "!staticTensorsInstalled)\n"
+                                  : "            if (program == null)\n")
+           << "                return StatusNotInitialized;\n";
     StringRef restoreBusy =
         allowedWhileBusy ? "busy = wasBusy;\n" : "busy = false;\n";
     if (!allowedWhileBusy)
@@ -1848,9 +2003,6 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                        publicBuffers);
   output << "}\n";
   output.flush();
-  const json::Object *program = manifest.getObject("program");
-  auto texelFormat =
-      program ? program->getString("texel_format") : std::nullopt;
   if (!texelFormat || *texelFormat == "rgba8_unorm")
     return source;
   if (*texelFormat != "rgba32_float")

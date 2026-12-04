@@ -82,6 +82,7 @@ namespace Lemolatoon.Udoncl.Editor
         public ValidatedTransferScratch TransferScratch { get; internal set; }
         public IList<ValidatedResource> Resources { get; private set; }
         public IList<ValidatedStaticTensor> StaticTensors { get; private set; }
+        internal string StaticDataCatalogRelativePath { get; set; }
 
         /// <summary>
         /// The initial image of each typed heap the program uses; empty when
@@ -168,6 +169,10 @@ namespace Lemolatoon.Udoncl.Editor
         public int Id { get; private set; }
         public string Name { get; private set; }
         public string AbsolutePath { get; private set; }
+        public bool IsExternal
+        {
+            get { return AbsolutePath == null; }
+        }
         public string DataType { get; private set; }
         public long[] Shape { get; private set; }
         public int Alignment { get; private set; }
@@ -342,9 +347,9 @@ namespace Lemolatoon.Udoncl.Editor
                 );
             }
 
-            if (manifest == null || manifest.schema_version != 1)
+            if (manifest == null || (manifest.schema_version != 1 && manifest.schema_version != 2))
                 throw new InvalidDataException(
-                    "Unsupported or missing manifest schema_version; expected 1."
+                    "Unsupported or missing manifest schema_version; expected 1 or 2."
                 );
             bool requiresValidationAudit = manifest.artifact_stage == "unity-udoncl-library";
             if (
@@ -572,8 +577,10 @@ namespace Lemolatoon.Udoncl.Editor
                 );
             List<ValidatedStaticTensor> staticTensors = ValidateStaticTensors(
                 manifest.static_tensors,
-                resources
+                resources,
+                manifest.schema_version
             );
+            bool hasExternalTensors = staticTensors.Exists(tensor => tensor.IsExternal);
             if (
                 !string.IsNullOrEmpty(manifest.program.static_tensor_table_slot)
                 && (
@@ -584,6 +591,42 @@ namespace Lemolatoon.Udoncl.Editor
                 throw new InvalidDataException(
                     "Static tensor table slot requires static tensors and a safe Udon symbol."
                 );
+            if (
+                hasExternalTensors
+                && (
+                    string.IsNullOrEmpty(manifest.program.static_tensor_table_slot)
+                    || string.IsNullOrEmpty(bindingSourcePath)
+                )
+            )
+                throw new InvalidDataException(
+                    "External static tensors require a table slot and generated binding."
+                );
+            string staticDataCatalogPath = null;
+            if (!string.IsNullOrEmpty(manifest.static_data_catalog))
+            {
+                if (!hasExternalTensors)
+                    throw new InvalidDataException(
+                        "Static data catalog requires external tensors."
+                    );
+                staticDataCatalogPath = ValidateRelativeFilePath(
+                    manifest.static_data_catalog,
+                    ".json"
+                );
+                if (
+                    string.Equals(
+                        staticDataCatalogPath,
+                        "manifest.json",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                    throw new InvalidDataException(
+                        "Static data catalog must be a separate JSON file."
+                    );
+                ValidateStaticDataCatalog(
+                    ResolveExistingFile(root, staticDataCatalogPath),
+                    staticTensors
+                );
+            }
             string texelFormat = string.IsNullOrEmpty(manifest.program.texel_format)
                 ? "rgba8_unorm"
                 : manifest.program.texel_format;
@@ -654,6 +697,7 @@ namespace Lemolatoon.Udoncl.Editor
             artifact.TexelFormat = texelFormat;
             artifact.TransferScratch = transferScratch;
             artifact.TypedHeapInitializers = typedHeapInitializers;
+            artifact.StaticDataCatalogRelativePath = staticDataCatalogPath;
             return artifact;
         }
 
@@ -884,19 +928,24 @@ namespace Lemolatoon.Udoncl.Editor
 
         private static List<ValidatedStaticTensor> ValidateStaticTensors(
             StaticTensorInfo[] tensors,
-            IList<ValidatedResource> resources
+            IList<ValidatedResource> resources,
+            int schemaVersion
         )
         {
             List<ValidatedStaticTensor> validated = new List<ValidatedStaticTensor>();
             HashSet<int> ids = new HashSet<int>();
-            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (StaticTensorInfo tensor in tensors ?? Array.Empty<StaticTensorInfo>())
             {
                 StaticTensorTextureInfo texture = tensor?.texture;
+                bool isExternal = schemaVersion == 2 && tensor?.storage == "external";
+                bool isBundled =
+                    schemaVersion == 1
+                        ? string.IsNullOrEmpty(tensor?.storage)
+                        : tensor?.storage == "bundled";
                 ValidatedResource resource = null;
-                if (tensor != null)
+                if (isBundled)
                     foreach (ValidatedResource candidate in resources)
-                        if (candidate.Name == tensor.resource)
+                        if (candidate.Name == tensor?.resource)
                         {
                             resource = candidate;
                             break;
@@ -907,9 +956,11 @@ namespace Lemolatoon.Udoncl.Editor
                     || tensor.id < 0
                     || !ids.Add(tensor.id)
                     || string.IsNullOrWhiteSpace(tensor.name)
-                    || !names.Add(tensor.name)
-                    || resource == null
-                    || resource.Kind != "bytes"
+                    || !(
+                        isExternal
+                            ? string.IsNullOrEmpty(tensor.resource)
+                            : resource?.Kind == "bytes"
+                    )
                     || elementBytes == 0
                     || tensor.shape == null
                     || tensor.layout != "row_major_contiguous"
@@ -969,11 +1020,16 @@ namespace Lemolatoon.Udoncl.Editor
                         >= (long)texture.width * texelBytes
                     || elements > long.MaxValue / elementBytes
                     || elements * elementBytes != tensor.byte_length
-                    || new FileInfo(resource.AbsolutePath).Length != tensor.byte_length
-                    || !string.Equals(
-                        FileSha256(resource.AbsolutePath),
-                        tensor.sha256,
-                        StringComparison.Ordinal
+                    || (
+                        !isExternal
+                        && (
+                            new FileInfo(resource.AbsolutePath).Length != tensor.byte_length
+                            || !string.Equals(
+                                FileSha256(resource.AbsolutePath),
+                                tensor.sha256,
+                                StringComparison.Ordinal
+                            )
+                        )
                     )
                 )
                     throw new InvalidDataException(
@@ -983,7 +1039,7 @@ namespace Lemolatoon.Udoncl.Editor
                     new ValidatedStaticTensor(
                         tensor.id,
                         tensor.name,
-                        resource.AbsolutePath,
+                        resource?.AbsolutePath,
                         tensor.data_type,
                         (long[])tensor.shape.Clone(),
                         tensor.alignment,
@@ -1003,6 +1059,105 @@ namespace Lemolatoon.Udoncl.Editor
                         "Immutable static tensor ids must be contiguous from zero."
                     );
             return validated;
+        }
+
+        private static void ValidateStaticDataCatalog(
+            string catalogPath,
+            IList<ValidatedStaticTensor> tensors
+        )
+        {
+            StaticDataCatalog catalog;
+            try
+            {
+                catalog = JsonUtility.FromJson<StaticDataCatalog>(ReadUtf8(catalogPath));
+            }
+            catch (ArgumentException ex)
+            {
+                throw new InvalidDataException("Static data catalog is not valid JSON.", ex);
+            }
+            if (
+                catalog?.schema_version != 1
+                || catalog.shards == null
+                || catalog.shards.Length == 0
+            )
+                throw new InvalidDataException("Static data catalog requires schema 1 and shards.");
+
+            List<StaticDataSegment>[] tensorSegments = new List<StaticDataSegment>[tensors.Count];
+            foreach (ValidatedStaticTensor tensor in tensors)
+                if (tensor.IsExternal)
+                    tensorSegments[tensor.Id] = new List<StaticDataSegment>();
+
+            HashSet<string> shardFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (StaticDataShard shard in catalog.shards)
+            {
+                if (shard == null || shard.bytes <= 0 || shard.segments == null)
+                    throw new InvalidDataException("Static data shard metadata is invalid.");
+                if (!shardFiles.Add(ValidateRelativeFilePath(shard.file, ".bytes")))
+                    throw new InvalidDataException(
+                        "Duplicate static data shard file: " + shard.file
+                    );
+
+                foreach (StaticDataSegment segment in shard.segments)
+                {
+                    if (
+                        segment == null
+                        || segment.tensor_id < 0
+                        || segment.tensor_id >= tensors.Count
+                        || tensorSegments[segment.tensor_id] == null
+                        || segment.bytes <= 0
+                    )
+                        throw new InvalidDataException(
+                            "Static data segment must reference an external tensor."
+                        );
+                    tensorSegments[segment.tensor_id].Add(segment);
+                }
+
+                Array.Sort(
+                    shard.segments,
+                    (left, right) => left.shard_offset.CompareTo(right.shard_offset)
+                );
+                long shardOffset = 0;
+                foreach (StaticDataSegment segment in shard.segments)
+                {
+                    if (
+                        segment.shard_offset != shardOffset
+                        || segment.bytes > shard.bytes - shardOffset
+                    )
+                        throw new InvalidDataException(
+                            "Static data shard segments overlap, skip bytes, or exceed the shard."
+                        );
+                    shardOffset += segment.bytes;
+                }
+                if (shardOffset != shard.bytes)
+                    throw new InvalidDataException(
+                        "Static data shard segments do not cover the shard."
+                    );
+            }
+
+            foreach (ValidatedStaticTensor tensor in tensors)
+            {
+                if (!tensor.IsExternal)
+                    continue;
+                List<StaticDataSegment> segments = tensorSegments[tensor.Id];
+                segments.Sort((left, right) => left.tensor_offset.CompareTo(right.tensor_offset));
+                long paddedBytes = (long)tensor.Width * tensor.Height * tensor.TexelBytes;
+                long tensorOffset = 0;
+                foreach (StaticDataSegment segment in segments)
+                {
+                    if (
+                        segment.tensor_offset != tensorOffset
+                        || segment.bytes > paddedBytes - tensorOffset
+                    )
+                        throw new InvalidDataException(
+                            "Static data tensor segments overlap, skip bytes, or exceed the physical texture."
+                        );
+                    tensorOffset += segment.bytes;
+                }
+                if (tensorOffset != paddedBytes)
+                    throw new InvalidDataException(
+                        "Static data tensor segments do not cover the physical texture."
+                    );
+            }
         }
 
         private static int StaticTensorElementBytes(string dataType)
