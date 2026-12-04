@@ -1,4 +1,4 @@
-include "VRC/Dialect/Artifact/ArtifactDialect.td"
+include "VRC/Dialect/Artifact/ArtifactAttrs.td"
 include "mlir/IR/SymbolInterfaces.td"
 
 class Artifact_Op<string mnemonic, list<Trait> traits = []>
@@ -23,7 +23,8 @@ def Artifact_PackageOp : Artifact_Op<"package",
     [ParentOneOf<["LinkedOp", "FinalizedOp"]>, SingleBlock, NoTerminator]> {
   let summary = "Program ABI, resources and static data packaging records";
   let arguments = (ins OptionalAttr<StrAttr>:$public_abi_fingerprint,
-                       OptionalAttr<DictionaryAttr>:$options);
+                       OptionalAttr<DictionaryAttr>:$options,
+                       OptionalAttr<Artifact_AsyncBudgetModeAttr>:$async_budget_mode);
   let regions = (region SizedRegion<1>:$body);
   let hasRegionVerifier = 1;
 }

@@ -9,6 +9,7 @@
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
 #include "VRC/Dialect/Artifact/ArtifactDialect.h"
+#include "VRC/Dialect/Artifact/ArtifactPasses.h"
 #include "VRC/Dialect/UdonAsm/UdonAsmDialect.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
@@ -293,9 +294,20 @@ cl::opt<bool> finalizeArtifact(
     "finalize-artifact",
     cl::desc(
         "Lower a linked artifact's Host into UdonAsm and save the package"));
+cl::opt<bool> configureArtifact(
+    "configure-artifact",
+    cl::desc("Set the async budget mode of a linked or finalized checkpoint"));
 cl::opt<bool> exportUnityArtifact(
     "export-unity-artifact",
     cl::desc("Project a finalized artifact into an importable Unity bundle"));
+using ::vrc::artifact::AsyncBudgetMode;
+cl::opt<AsyncBudgetMode> asyncBudgetMode(
+    "async-budget-mode", cl::init(AsyncBudgetMode::Local),
+    cl::desc("Choose ownership of the generated binding's async frame budget"),
+    cl::values(clEnumValN(AsyncBudgetMode::Local, "local",
+                          "The binding owns its budget (default)"),
+               clEnumValN(AsyncBudgetMode::Extern, "extern",
+                          "An application-provided budget provider owns it")));
 cl::list<std::string> externalStaticModels(
     "external-static-model",
     cl::desc(
@@ -313,6 +325,8 @@ cl::extrahelp artifactHelp(R"(
 Unity artifact checkpoints
   udonclc --emit-linked-artifact <Unity frontend flags> -o linked
   udonclc --finalize-artifact linked/artifact.mlir -o finalized
+  udonclc --configure-artifact finalized/artifact.mlir
+      --async-budget-mode=extern -o finalized-extern
   udonclc --export-unity-artifact finalized/artifact.mlir -o unity-bundled
   udonclc --export-unity-artifact finalized/artifact.mlir -o unity-external
       --external-static-model=encoder --static-data-shard-bytes=67108864
@@ -2914,11 +2928,13 @@ LogicalResult finalizeUnityHost(ModuleOp physicalModule, json::Object &manifest,
   return success();
 }
 
-LogicalResult publishArtifactCheckpoint(
-    bool finalized, ModuleOp host, ModuleOp device, json::Object manifest,
-    ArrayRef<int64_t> captureSites, ArrayAttr staticTensors,
-    StringRef texelFormat, StaticTensorSource sourceForTensor,
-    bool includeIntermediateIR, FileMap files, FileMap externalFiles) {
+LogicalResult
+publishArtifactCheckpoint(bool finalized, ModuleOp host, ModuleOp device,
+                          json::Object manifest, ArrayRef<int64_t> captureSites,
+                          ArrayAttr staticTensors, StringRef texelFormat,
+                          StaticTensorSource sourceForTensor,
+                          bool includeIntermediateIR, FileMap files,
+                          FileMap externalFiles, AsyncBudgetMode budgetMode) {
   Builder builder(host.getContext());
   SmallVector<mlir::Attribute> tensorMetadata;
   SmallVector<udoncl::ArtifactDiagnosticIR> diagnostics;
@@ -2964,7 +2980,7 @@ LogicalResult publishArtifactCheckpoint(
   auto text = udoncl::createArtifactCheckpoint(
       finalized, host, device, std::move(manifest), captureSites,
       staticTensors ? builder.getArrayAttr(tensorMetadata) : ArrayAttr(),
-      includeIntermediateIR, diagnostics);
+      includeIntermediateIR, diagnostics, budgetMode);
   if (failed(text))
     return failure();
   files["artifact.mlir"] = std::move(*text);
@@ -3399,8 +3415,11 @@ LogicalResult resumeArtifact(MLIRContext &context) {
     return failure();
   context.loadAllAvailableDialects();
   context.getOrLoadDialect<LLVM::LLVMDialect>();
-  auto checkpoint = udoncl::readArtifactCheckpoint(
-      inputFilename, exportUnityArtifact, context);
+  auto requiredPhase = configureArtifact
+                           ? std::nullopt
+                           : std::optional<bool>(bool(exportUnityArtifact));
+  auto checkpoint =
+      udoncl::readArtifactCheckpoint(inputFilename, requiredPhase, context);
   if (failed(checkpoint))
     return failure();
   auto &manifest = checkpoint->manifest;
@@ -3423,8 +3442,34 @@ LogicalResult resumeArtifact(MLIRContext &context) {
     auto found = checkpoint->tensorPaths.find(id.getInt());
     if (found == checkpoint->tensorPaths.end())
       return std::nullopt;
-    return found->second;
+    return found->second.absolutePath;
   };
+  if (configureArtifact) {
+    PassManager manager(&context);
+    manager.addPass(
+        ::vrc::artifact::createConfigureAsyncBudgetPass(asyncBudgetMode));
+    if (failed(manager.run(*checkpoint->root)))
+      return failure();
+    if (checkpoint->staticTensors)
+      for (mlir::Attribute entry : checkpoint->staticTensors)
+        if (failed(readStaticTensorPayload(cast<DictionaryAttr>(entry),
+                                           sourceForTensor)))
+          return failure();
+    for (const auto &entry : checkpoint->tensorPaths) {
+      const auto &sidecar = entry.second;
+      externalFiles.try_emplace(sidecar.relativePath, sidecar.absolutePath);
+    }
+    FileMap files;
+    raw_string_ostream checkpointText(files["artifact.mlir"]);
+    checkpoint->root->print(checkpointText);
+    checkpointText << '\n';
+    if (!publish(files, externalFiles))
+      return failure();
+    outs() << "Configured artifact emitted to " << outputDirectory << '\n';
+    return success();
+  }
+  AsyncBudgetMode budgetMode =
+      checkpoint->package.getAsyncBudgetMode().value_or(AsyncBudgetMode::Local);
   if (finalizeArtifact) {
     if (failed(finalizeUnityHost(checkpoint->host, manifest,
                                  checkpoint->captureSites, usesCopy,
@@ -3433,8 +3478,11 @@ LogicalResult resumeArtifact(MLIRContext &context) {
     return publishArtifactCheckpoint(
         true, checkpoint->host, checkpoint->device, std::move(manifest),
         checkpoint->captureSites, checkpoint->staticTensors, texelFormat,
-        sourceForTensor, includeIR, {}, std::move(externalFiles));
+        sourceForTensor, includeIR, {}, std::move(externalFiles), budgetMode);
   }
+  if (budgetMode == AsyncBudgetMode::Extern)
+    (*manifest.getObject("program")->getObject(
+        "async_commands"))["frame_budget_mode"] = "extern";
   auto selected = selectExternalStaticTensors(checkpoint->package);
   if (failed(selected))
     return failure();
@@ -3504,11 +3552,25 @@ int main(int argc, char **argv) {
                               "udoncl C/OpenCL C artifact compiler\n");
   if (int(emitBundle) + int(emitLLVMBundle) + int(checkRequest) +
           int(emitNativeDevice) + int(emitLinkedArtifact) +
-          int(finalizeArtifact) + int(exportUnityArtifact) +
-          int(planHostBufferCapacity) + int(emitOpenCLUserKernels) +
-          int(emitHostLinkLibrary) !=
+          int(finalizeArtifact) + int(configureArtifact) +
+          int(exportUnityArtifact) + int(planHostBufferCapacity) +
+          int(emitOpenCLUserKernels) + int(emitHostLinkLibrary) !=
       1) {
     errs() << "select exactly one boundary mode\n";
+    return 1;
+  }
+  if (asyncBudgetMode.getNumOccurrences() && !emitLinkedArtifact &&
+      !configureArtifact) {
+    errs() << "--async-budget-mode requires --emit-linked-artifact or "
+              "--configure-artifact\n";
+    return 1;
+  }
+  if (configureArtifact && !asyncBudgetMode.getNumOccurrences()) {
+    errs() << "--async-budget-mode is required with --configure-artifact\n";
+    return 1;
+  }
+  if (configureArtifact && omitIntermediateIR) {
+    errs() << "--configure-artifact preserves the checkpoint's diagnostics\n";
     return 1;
   }
   if (!deviceMLIR.empty() && (!emitNativeDevice || !deviceLLVM.empty())) {
@@ -3593,7 +3655,7 @@ int main(int argc, char **argv) {
     errs() << "external static data options require --export-unity-artifact\n";
     return 1;
   }
-  if (finalizeArtifact || exportUnityArtifact) {
+  if (finalizeArtifact || configureArtifact || exportUnityArtifact) {
     if (inputFilename.empty() || !hostLLVM.empty() || !hostMLIR.empty() ||
         !hostLibraryLLVM.empty() || !hostLinkLibraries.empty() ||
         !deviceLLVM.empty() || !hostBufferPlan.empty() ||
@@ -4560,7 +4622,7 @@ int main(int argc, char **argv) {
                false, physicalModule, *unityDeviceModule, std::move(manifest),
                captureSites, unityStaticTensors, unityTexelFormat,
                frontendStaticTensorPath, includeUnityDiagnosticIR,
-               std::move(files), {}))
+               std::move(files), {}, asyncBudgetMode))
                ? 1
                : 0;
   }

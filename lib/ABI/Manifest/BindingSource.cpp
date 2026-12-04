@@ -69,6 +69,17 @@ struct AsyncCommands {
   /// the same Udon event. Zero resumes one continuation per frame.
   int64_t frameBudgetMicroseconds = 0;
   int64_t frameContinuationLimit = 0;
+  bool usesExternalFrameBudget = false;
+};
+
+struct AsyncEntryArgument {
+  std::string type;
+  std::string slot;
+  std::string field;
+
+  bool holdsReference() const {
+    return type == "string" || StringRef(type).ends_with("[]");
+  }
 };
 
 struct AsyncExportBinding {
@@ -77,6 +88,8 @@ struct AsyncExportBinding {
   std::string statusSlot;
   std::optional<std::string> resultType;
   std::optional<std::string> resultSlot;
+  std::string entryEvent;
+  SmallVector<AsyncEntryArgument, 1> entryArguments;
 };
 
 struct PublicBufferBinding {
@@ -141,7 +154,8 @@ std::string csharpStringLiteral(StringRef value) {
 void emitBindingInspector(raw_ostream &output, StringRef className,
                           size_t synchronousExports, size_t asyncExports,
                           size_t deviceBuffers,
-                          ArrayRef<PublicBufferBinding> publicBuffers) {
+                          ArrayRef<PublicBufferBinding> publicBuffers,
+                          bool usesExternalFrameBudget) {
   auto table = [&](StringRef type, StringRef name, auto element) {
     output << "        private static readonly " << type << "[] " << name
            << " = {";
@@ -199,7 +213,17 @@ void emitBindingInspector(raw_ostream &output, StringRef className,
                 return;
             serializedObject.Update();
             DrawHost();
-            UnityEditor.EditorGUILayout.Space();
+)cs";
+  if (usesExternalFrameBudget)
+    output
+        << R"cs(            UnityEditor.SerializedProperty provider = serializedObject.FindProperty("asyncBudgetProvider");
+            UnityEditor.EditorGUILayout.PropertyField(provider);
+            if (provider.objectReferenceValue == null)
+                UnityEditor.EditorGUILayout.HelpBox("Assign an async budget provider to run asynchronous exports.", UnityEditor.MessageType.Warning);
+            if (serializedObject.ApplyModifiedProperties())
+                UdonSharpEditor.UdonSharpEditorUtility.CopyProxyToUdon((UdonSharpBehaviour)target);
+)cs";
+  output << R"cs(            UnityEditor.EditorGUILayout.Space();
             DrawPublicBuffers();
         }
 
@@ -333,6 +357,10 @@ Expected<AsyncCommands> parseAsyncCommands(const json::Object &manifest) {
   if (frameBudget < 0 || frameBudget > 1000000 || frameContinuations < 0 ||
       frameContinuations > 1000000)
     return invalid("async binding frame budget is out of range");
+  auto budgetMode = commands->getString("frame_budget_mode");
+  if (commands->get("frame_budget_mode") && budgetMode != "local" &&
+      budgetMode != "extern")
+    return invalid("async binding frame budget mode must be local or extern");
   return AsyncCommands{pendingObject->str(),    pendingYield->str(),
                        completionObject->str(), completionStatus->str(),
                        completionEvent->str(),  commandKind->str(),
@@ -340,7 +368,7 @@ Expected<AsyncCommands> parseAsyncCommands(const json::Object &manifest) {
                        commandSize->str(),      commandPointer->str(),
                        rawHeap->str(),          *uploadKind,
                        *readbackKind,           frameBudget,
-                       frameContinuations};
+                       frameContinuations,      budgetMode == "extern"};
 }
 
 /// Adapts the generated transfers to Device buffers of four words per RGBA32
@@ -509,6 +537,8 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
       return parsed.takeError();
     asyncCommands = std::move(*parsed);
   }
+  const bool usesExternalFrameBudget =
+      hasAsync && asyncCommands->usesExternalFrameBudget;
   const json::Object *device = manifest.getObject("device");
   const json::Array *buffers = device ? device->getArray("buffers") : nullptr;
   bool hasBuffers = buffers && !buffers->empty();
@@ -661,36 +691,54 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
               "        private UdonSharpBehaviour wordReadbackObserver;\n"
               "        private string wordReadbackEvent;\n"
               "        private int observedWordBufferIndex;\n";
-  if (hasAsync)
+  if (hasAsync && !usesExternalFrameBudget)
     output << "        public const int AsyncFrameBudgetMicroseconds = "
            << asyncCommands->frameBudgetMicroseconds
            << ";\n"
               "        public const int AsyncFrameContinuationLimit = "
            << asyncCommands->frameContinuationLimit
            << ";\n"
-              "        public const int AsyncFrameSettingMaximum = 1000000;\n"
-              "        private bool asyncDriving;\n"
-              "        private bool asyncPumpRequested;\n"
-              "        private bool asyncContinuationReady;\n"
-              // Run-time frame budget, initialized from the manifest
-              // defaults above and changed through TrySetAsyncFrameBudget.
-              "        private int asyncFrameBudgetMicroseconds = "
-              "AsyncFrameBudgetMicroseconds;\n"
-              "        private int asyncFrameContinuationLimit = "
-              "AsyncFrameContinuationLimit;\n"
-              "        private bool asyncFrameAdaptive;\n"
-              "        private double asyncSliceEstimate;\n"
-              "        private int asyncFrame = -1;\n"
-              "        private int asyncFrameContinuations;\n"
-              "        private double asyncFrameStart;\n"
-              "        private double asyncFrameDeadline;\n"
-              // Opt-in pump trace. Inert while the arrays are null: a
-              // frame-pacing fixture assigns them through
-              // UdonBehaviour.SetProgramVariable and reads them back.
-              "        private int[] asyncTraceContinuations;\n"
-              "        private int asyncTraceContinuationWords;\n"
-              "        private int[] asyncTraceWindows;\n"
-              "        private int asyncTraceWindowWords;\n";
+              "        public const int AsyncFrameSettingMaximum = 1000000;\n";
+  if (hasAsync) {
+    output << "        private bool asyncDriving;\n";
+    if (!usesExternalFrameBudget)
+      output << "        private bool asyncPumpRequested;\n";
+    output << "        private bool asyncContinuationReady;\n";
+  }
+  if (usesExternalFrameBudget)
+    output
+        << "        public const int AsyncDiagnosticMissingBudgetProvider = "
+           "8;\n"
+           "        [SerializeField] private "
+           "global::Udoncl.Runtime.UdonclAsyncBudgetProvider "
+           "asyncBudgetProvider;\n"
+           "        private global::Udoncl.Runtime.UdonclAsyncBudgetProvider "
+           "pendingAsyncBudgetProvider;\n"
+           "        private bool asyncEntryReady;\n"
+           "        private bool asyncRetryScheduled;\n"
+           "        private bool asyncExportCompletionReady;\n"
+           "        private int asyncExportCompletionStatus;\n";
+  if (hasAsync && !usesExternalFrameBudget)
+    output <<
+        // Run-time frame budget, initialized from the manifest
+        // defaults above and changed through TrySetAsyncFrameBudget.
+        "        private int asyncFrameBudgetMicroseconds = "
+        "AsyncFrameBudgetMicroseconds;\n"
+        "        private int asyncFrameContinuationLimit = "
+        "AsyncFrameContinuationLimit;\n"
+        "        private bool asyncFrameAdaptive;\n"
+        "        private double asyncSliceEstimate;\n"
+        "        private int asyncFrame = -1;\n"
+        "        private int asyncFrameContinuations;\n"
+        "        private double asyncFrameStart;\n"
+        "        private double asyncFrameDeadline;\n"
+        // Opt-in pump trace. Inert while the arrays are null: a
+        // frame-pacing fixture assigns them through
+        // UdonBehaviour.SetProgramVariable and reads them back.
+        "        private int[] asyncTraceContinuations;\n"
+        "        private int asyncTraceContinuationWords;\n"
+        "        private int[] asyncTraceWindows;\n"
+        "        private int asyncTraceWindowWords;\n";
   if (hasPublicOutput)
     output
         << "        private float[] pendingFloatReadback;\n"
@@ -701,6 +749,10 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
            "        private int pendingReadbackIndex;\n"
            "        private int pendingReadbackGeneration;\n"
            "        private int lastReadbackStatus = StatusNotInitialized;\n";
+  if (hasPublicOutput && usesExternalFrameBudget)
+    output
+        << "        private global::Udoncl.Runtime.UdonclAsyncBudgetProvider "
+           "pendingReadbackBudgetProvider;\n";
   output << "        private int generation = 1;\n"
             "        private bool busy;\n"
          << (hasPublicBuffers ? "        private bool readbackBusy;\n" : "")
@@ -848,8 +900,9 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
 )";
   }
   if (hasAsync)
-    methods.insert({"GetLastAsyncDiagnostic", "TrySetAsyncFrameBudget",
-                    "GetAsyncFrameBudgetMicroseconds",
+    methods.insert("GetLastAsyncDiagnostic");
+  if (hasAsync && !usesExternalFrameBudget)
+    methods.insert({"TrySetAsyncFrameBudget", "GetAsyncFrameBudgetMicroseconds",
                     "GetAsyncFrameContinuationLimit", "SetAsyncFrameAdaptive",
                     "IsAsyncFrameAdaptive"});
   // A public buffer's texture is created by the first transfer or export;
@@ -1035,7 +1088,16 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             int status = ValidateTransfer(index, words);
             if (status != StatusSuccess)
                 return status;
-            readbackBusy = true;
+)";
+    if (usesExternalFrameBudget)
+      output << R"(            if (asyncBudgetProvider == null)
+            {
+                lastAsyncDiagnostic = AsyncDiagnosticMissingBudgetProvider;
+                return StatusNotInitialized;
+            }
+            pendingReadbackBudgetProvider = asyncBudgetProvider;
+)";
+    output << R"(            readbackBusy = true;
             pendingReadbackIndex = index;
             pendingReadbackReceiver = receiver;
             pendingReadbackEvent = completionEvent;
@@ -1057,7 +1119,10 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             pendingReadbackReceiver = null;
             pendingReadbackEvent = null;
             pendingReadbackGeneration = 0;
-            if (receiver != null)
+)";
+    if (usesExternalFrameBudget)
+      output << "            pendingReadbackBudgetProvider = null;\n";
+    output << R"(            if (receiver != null)
                 receiver.SendCustomEvent(completionEvent);
         }
 )";
@@ -1231,7 +1296,18 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
         << "];\n"
            "        }\n";
   }
-  SmallVector<AsyncExportBinding> asyncExports;
+  SmallVector<AsyncExportBinding, 1> asyncExports;
+  std::string qualifiedBindingName =
+      (Twine("global::") + namespaceName + "." + className).str();
+  auto emitAsyncEntrySetup = [&] {
+    for (StringRef slot :
+         {asyncCommands->pendingObject, asyncCommands->completionObject,
+          asyncCommands->pendingYield, asyncCommands->commandKind})
+      output << "            program.SetProgramVariable(\""
+             << escapeString(slot) << "\", 0);\n";
+    output << "            asyncCommandAwaited = false;\n"
+              "            asyncCommandUnreportedStatus = StatusSuccess;\n";
+  };
   for (const json::Value &value : *exports) {
     const auto *entry = value.getAsObject();
     auto publicName = entry ? entry->getString("public_name") : std::nullopt;
@@ -1296,6 +1372,21 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
     }
 
     if (*isAsync) {
+      AsyncExportBinding binding{
+          *exportId,  publicName->str(), statusSlot->str(),
+          resultType, resultSlot,        eventName->str(),
+          {}};
+      if (usesExternalFrameBudget)
+        for (const auto [index, parameter] :
+             llvm::enumerate(parsedParameters)) {
+          std::string field = "pendingAsyncArgument" +
+                              std::to_string(*exportId) + "_" +
+                              std::to_string(index);
+          output << "        private " << parameter.type << ' ' << field
+                 << ";\n";
+          binding.entryArguments.push_back(
+              {parameter.type, parameter.slot, std::move(field)});
+        }
       std::string deviceBufferStatusLocal = "__udonclDeviceBufferStatus";
       while (parameterNames.count(deviceBufferStatusLocal))
         deviceBufferStatusLocal += '_';
@@ -1311,7 +1402,11 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
         output << "\n        private " << *resultType << " last" << *publicName
                << "Result;\n";
       }
-      output << "\n        public int " << methodName << '(';
+      output << '\n';
+      if (usesExternalFrameBudget)
+        output << "        /// <summary>Accepts the export and waits for a "
+                  "slice from the assigned async budget provider.</summary>\n";
+      output << "        public int " << methodName << '(';
       for (auto indexed : llvm::enumerate(parsedParameters)) {
         if (indexed.index() != 0)
           output << ", ";
@@ -1333,6 +1428,15 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 "            if (receiver == null || "
                 "string.IsNullOrEmpty(completionEvent))\n"
                 "                return StatusInvalidArgument;\n";
+      if (usesExternalFrameBudget)
+        output << R"(            if (this.asyncBudgetProvider == null)
+            {
+                this.lastAsyncDiagnostic = )"
+               << qualifiedBindingName
+               << R"(.AsyncDiagnosticMissingBudgetProvider;
+                return StatusNotInitialized;
+            }
+)";
       if (hasBuffers)
         output << "            int " << deviceBufferStatusLocal
                << " = EnsureDeviceBuffersCreated();\n"
@@ -1346,31 +1450,33 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 "            pendingAsyncCompletionEvent = completionEvent;\n"
              << "            pendingAsyncExportId = " << *exportId
              << ";\n"
-                "            pendingAsyncGeneration = generation;\n"
-             << "            program.SetProgramVariable(\""
-             << escapeString(asyncCommands->pendingObject) << "\", 0);\n"
-             << "            program.SetProgramVariable(\""
-             << escapeString(asyncCommands->completionObject) << "\", 0);\n"
-             << "            program.SetProgramVariable(\""
-             << escapeString(asyncCommands->pendingYield) << "\", 0);\n"
-             << "            program.SetProgramVariable(\""
-             << escapeString(asyncCommands->commandKind) << "\", 0);\n"
-             << "            asyncCommandAwaited = false;\n"
-                "            asyncCommandUnreportedStatus = StatusSuccess;\n";
-      for (const Parameter &parameter : parsedParameters)
-        output << "            program.SetProgramVariable(\""
-               << escapeString(parameter.slot) << "\", " << parameter.name
-               << ");\n";
-      // The export entry is the first Host slice of the export: it is
-      // charged to the frame's window like a continuation.
-      output << "            OpenAsyncFrameWindow();\n"
-                "            asyncFrameContinuations = "
-                "asyncFrameContinuations + 1;\n"
-                "            program.SendCustomEvent(\""
-             << escapeString(*eventName)
-             << "\");\n"
-                "            asyncPumpRequested = true;\n"
-                "            DriveAsyncCommands();\n"
+                "            pendingAsyncGeneration = generation;\n";
+      if (usesExternalFrameBudget) {
+        output << "            this.lastAsyncDiagnostic = "
+               << qualifiedBindingName
+               << ".AsyncDiagnosticNone;\n"
+                  "            this.pendingAsyncBudgetProvider = "
+                  "this.asyncBudgetProvider;\n";
+        for (const auto [index, parameter] : llvm::enumerate(parsedParameters))
+          output << "            this." << binding.entryArguments[index].field
+                 << " = " << parameter.name << ";\n";
+        output << "            this.asyncEntryReady = true;\n";
+      } else {
+        emitAsyncEntrySetup();
+        for (const Parameter &parameter : parsedParameters)
+          output << "            program.SetProgramVariable(\""
+                 << escapeString(parameter.slot) << "\", " << parameter.name
+                 << ");\n";
+        // The export entry is the first Host slice of the local frame window.
+        output << "            OpenAsyncFrameWindow();\n"
+                  "            asyncFrameContinuations = "
+                  "asyncFrameContinuations + 1;\n"
+                  "            program.SendCustomEvent(\""
+               << escapeString(*eventName)
+               << "\");\n"
+                  "            asyncPumpRequested = true;\n";
+      }
+      output << "            DriveAsyncCommands();\n"
                 "            return StatusSuccess;\n"
                 "        }\n\n"
              << "        public int " << statusMethod
@@ -1395,8 +1501,7 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                << "            return lastAsyncExportId == " << *exportId
                << " ? lastAsyncStatus : StatusNotInitialized;\n"
                   "        }\n";
-      asyncExports.push_back({*exportId, publicName->str(), statusSlot->str(),
-                              resultType, resultSlot});
+      asyncExports.push_back(std::move(binding));
       continue;
     }
 
@@ -1638,7 +1743,8 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
            "AsyncDiagnosticUnknownCommandKind;\n"
            "            FinishAsyncCommand(StatusAbiMismatch);\n"
            "        }\n";
-    output << R"(
+    output
+        << R"(
 
         private void CopyHeapToPixels(Color32[] pixels)
         {
@@ -1651,7 +1757,9 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             }
         }
 
-        private void CompleteAsyncCommandReadback(VRCAsyncGPUReadbackRequest request)
+        private )"
+        << (usesExternalFrameBudget ? "bool" : "void")
+        << R"( CompleteAsyncCommandReadback(VRCAsyncGPUReadbackRequest request)
         {
             int mode = asyncCommandReadbackMode;
             asyncCommandReadbackMode = 0;
@@ -1660,12 +1768,14 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             if (!request.TryGetData(pixels, 0))
             {
                 FinishAsyncCommand(StatusExecutionFailure);
-                return;
+                return)"
+        << (usesExternalFrameBudget ? " false" : "") << R"(;
             }
             if (mode != 1)
             {
                 FinishAsyncCommand(StatusAbiMismatch);
-                return;
+                return)"
+        << (usesExternalFrameBudget ? " false" : "") << R"(;
             }
             for (int word = 0; word < asyncCommandSizeWords; ++word)
             {
@@ -1673,12 +1783,24 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 Color32 pixel = pixels[asyncCommandOffsetWords + word];
                 asyncCommandHeap[heapWord] = pixel.r | (pixel.g << 8) | (pixel.b << 16) | (pixel.a << 24);
             }
-            if (wordReadbackObserver != null && asyncCommandAwaited
+)";
+    if (usesExternalFrameBudget)
+      output
+          << R"(            bool notifyObserver = wordReadbackObserver != null && asyncCommandAwaited
+                && asyncCommandBufferIndex == observedWordBufferIndex
+                && asyncCommandOffsetWords == 0 && asyncCommandSizeWords == 1;
+            FinishAsyncCommand(StatusSuccess);
+            return notifyObserver;
+)";
+    else
+      output
+          << R"(            if (wordReadbackObserver != null && asyncCommandAwaited
                 && asyncCommandBufferIndex == observedWordBufferIndex
                 && asyncCommandOffsetWords == 0 && asyncCommandSizeWords == 1)
                 wordReadbackObserver.SendCustomEvent(wordReadbackEvent);
             FinishAsyncCommand(StatusSuccess);
-        }
+)";
+    output << R"(        }
 
         private void FinishAsyncCommand(int status)
         {
@@ -1708,28 +1830,118 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
            << "\", pendingAsyncObject);\n"
            << "                program.SetProgramVariable(\""
            << escapeString(commands.completionStatus)
-           << "\", pendingAsyncCompletionStatus);\n"
-              "                double traceStart = asyncTraceContinuations "
-              "!= null ? Time.realtimeSinceStartupAsDouble : 0.0;\n"
-           << "                program.SendCustomEvent(\""
-           << escapeString(commands.completionEvent) << "\");\n"
-           << "                if (asyncTraceContinuations != null)\n"
-              "                    TraceAsyncContinuation(traceStart);\n"
-           << "                program.SetProgramVariable(\""
+           << "\", pendingAsyncCompletionStatus);\n";
+    if (!usesExternalFrameBudget)
+      output << "                double traceStart = asyncTraceContinuations "
+                "!= null ? Time.realtimeSinceStartupAsDouble : 0.0;\n";
+    output << "                program.SendCustomEvent(\""
+           << escapeString(commands.completionEvent) << "\");\n";
+    if (!usesExternalFrameBudget)
+      output << "                if (asyncTraceContinuations != null)\n"
+                "                    TraceAsyncContinuation(traceStart);\n";
+    output << "                program.SetProgramVariable(\""
            << escapeString(commands.completionObject)
            << "\", 0);\n"
               "            }\n"
               "            pendingAsyncObject = 0;\n"
               "            pendingAsyncCompletionStatus = 0;\n"
               "        }\n\n";
-    // Trace records: per delivered continuation (frame, 0 when it was the
-    // first Host slice charged to the frame's window or 1 when it followed
-    // another one, microseconds of the Udon event), and per exit of the
-    // driving loop (frame, Host slices charged to the window, microseconds
-    // since the window opened, reason: 1 continuation limit, 2 time budget,
-    // 3 nothing ready, 4 adaptive estimate of the next slice exceeds the
-    // budget).
-    output << R"(        private void TraceAsyncContinuation(double start)
+    if (usesExternalFrameBudget) {
+      output << "        private void RunAsyncEntry()\n"
+                "        {\n";
+      emitAsyncEntrySetup();
+      for (const AsyncExportBinding &binding : asyncExports) {
+        output << "            if (pendingAsyncExportId == " << binding.id
+               << ")\n"
+                  "            {\n";
+        for (const AsyncEntryArgument &argument : binding.entryArguments) {
+          output << "                program.SetProgramVariable(\""
+                 << escapeString(argument.slot) << "\", " << argument.field
+                 << ");\n";
+          if (argument.holdsReference())
+            output << "                " << argument.field << " = null;\n";
+        }
+        output << "                program.SendCustomEvent(\""
+               << escapeString(binding.entryEvent)
+               << "\");\n"
+                  "                return;\n"
+                  "            }\n";
+      }
+      output
+          << R"(            lastAsyncDiagnostic = AsyncDiagnosticUnknownExport;
+            CompleteAsyncExport(StatusAbiMismatch);
+        }
+
+        private int ElapsedAsyncMicroseconds(double start)
+        {
+            double elapsed = (Time.realtimeSinceStartupAsDouble - start) * 1000000.0;
+            return elapsed >= int.MaxValue ? int.MaxValue : (int)elapsed;
+        }
+
+        // Keep admitted Host work and its command with the same provider.
+        // User completion events may accept further work once the slice ends.
+        private void DriveAsyncCommands()
+        {
+            if (asyncDriving || asyncRetryScheduled)
+                return;
+            asyncDriving = true;
+            while (busy && program != null && pendingAsyncGeneration == generation
+                && (asyncEntryReady || asyncContinuationReady))
+            {
+                global::Udoncl.Runtime.UdonclAsyncBudgetProvider provider = pendingAsyncBudgetProvider;
+                if (provider == null)
+                {
+                    // An issued readback must finish before the Host can be reused.
+                    if (asyncCommandReadbackMode != 0)
+                        break;
+                    lastAsyncDiagnostic = AsyncDiagnosticMissingBudgetProvider;
+                    NotifyAsyncExportCompleted(StatusNotInitialized);
+                    continue;
+                }
+                if (!provider.TryBeginSlice())
+                {
+                    asyncRetryScheduled = true;
+                    SendCustomEventDelayedFrames("_ContinueAsyncCommand", 1);
+                    break;
+                }
+                double start = Time.realtimeSinceStartupAsDouble;
+                if (asyncEntryReady)
+                {
+                    asyncEntryReady = false;
+                    RunAsyncEntry();
+                }
+                else
+                {
+                    asyncContinuationReady = false;
+                    DeliverAsyncCompletion();
+                }
+                if (!asyncExportCompletionReady)
+                    PumpAsyncCommand();
+                provider.EndSlice(ElapsedAsyncMicroseconds(start));
+                if (asyncExportCompletionReady)
+                    NotifyAsyncExportCompleted(asyncExportCompletionStatus);
+            }
+            asyncDriving = false;
+        }
+
+        public void _ContinueAsyncCommand()
+        {
+            if (!asyncRetryScheduled)
+                return;
+            asyncRetryScheduled = false;
+            DriveAsyncCommands();
+        }
+
+)";
+    } else {
+      // Trace records: per delivered continuation (frame, 0 when it was the
+      // first Host slice charged to the frame's window or 1 when it followed
+      // another one, microseconds of the Udon event), and per exit of the
+      // driving loop (frame, Host slices charged to the window, microseconds
+      // since the window opened, reason: 1 continuation limit, 2 time budget,
+      // 3 nothing ready, 4 adaptive estimate of the next slice exceeds the
+      // budget).
+      output << R"(        private void TraceAsyncContinuation(double start)
         {
             int word = asyncTraceContinuationWords;
             if (word + 3 > asyncTraceContinuations.Length)
@@ -1876,6 +2088,7 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
         }
 
 )";
+    }
     output << "        private void CompleteAsyncExportFromProgram()\n"
               "        {\n";
     for (const AsyncExportBinding &binding : asyncExports) {
@@ -1928,7 +2141,26 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
 
         private void CompleteAsyncExport(int status)
         {
-            lastAsyncExportId = pendingAsyncExportId;
+)";
+    if (usesExternalFrameBudget) {
+      output << R"(            asyncExportCompletionReady = true;
+            asyncExportCompletionStatus = status;
+        }
+
+        private void NotifyAsyncExportCompleted(int status)
+        {
+            asyncExportCompletionReady = false;
+            pendingAsyncBudgetProvider = null;
+            asyncContinuationReady = false;
+            asyncRetryScheduled = false;
+)";
+      for (const AsyncExportBinding &binding : asyncExports)
+        for (const AsyncEntryArgument &argument : binding.entryArguments)
+          if (argument.holdsReference())
+            output << "            " << argument.field << " = null;\n";
+      output << "            asyncEntryReady = false;\n";
+    }
+    output << R"(            lastAsyncExportId = pendingAsyncExportId;
             lastAsyncStatus = status;
             busy = false;
             UdonSharpBehaviour receiver = pendingAsyncReceiver;
@@ -1947,7 +2179,20 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
         public override void OnAsyncGpuReadbackComplete(VRCAsyncGPUReadbackRequest request)
         {
 )";
-    if (hasAsync)
+    if (usesExternalFrameBudget)
+      output << R"(            if (asyncCommandReadbackMode != 0)
+            {
+                double start = Time.realtimeSinceStartupAsDouble;
+                bool notifyObserver = CompleteAsyncCommandReadback(request);
+                if (pendingAsyncBudgetProvider != null)
+                    pendingAsyncBudgetProvider.ChargeReadback(ElapsedAsyncMicroseconds(start));
+                if (notifyObserver && wordReadbackObserver != null)
+                    wordReadbackObserver.SendCustomEvent(wordReadbackEvent);
+                DriveAsyncCommands();
+                return;
+            }
+)";
+    else if (hasAsync)
       output << R"(            if (asyncCommandReadbackMode != 0)
             {
                 CompleteAsyncCommandReadback(request);
@@ -1955,7 +2200,7 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 return;
             }
 )";
-    if (hasPublicOutput)
+    if (hasPublicOutput) {
       output << R"(            if (!readbackBusy)
                 return;
             if (pendingReadbackGeneration != generation)
@@ -1967,9 +2212,17 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                 pendingReadbackReceiver = null;
                 pendingReadbackEvent = null;
                 pendingReadbackGeneration = 0;
-                return;
+)";
+      if (usesExternalFrameBudget)
+        output << "                pendingReadbackBudgetProvider = null;\n";
+      output << R"(                return;
             }
-            RenderTexture source = deviceBuffers[pendingReadbackIndex];
+)";
+      if (usesExternalFrameBudget)
+        output << "            double readbackStart = "
+                  "Time.realtimeSinceStartupAsDouble;\n";
+      output
+          << R"(            RenderTexture source = deviceBuffers[pendingReadbackIndex];
             Color32[] pixels = new Color32[source.width * source.height];
             bool success = request.TryGetData(pixels, 0);
             if (success)
@@ -1991,16 +2244,22 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                         pendingLongReadback[element] = low | high;
                     }
             }
-            CompletePublicReadback(success ? StatusSuccess : StatusExecutionFailure);
 )";
-    else
+      if (usesExternalFrameBudget)
+        output << R"(            if (pendingReadbackBudgetProvider != null)
+                pendingReadbackBudgetProvider.ChargeReadback(ElapsedAsyncMicroseconds(readbackStart));
+)";
+      output
+          << R"(            CompletePublicReadback(success ? StatusSuccess : StatusExecutionFailure);
+)";
+    } else
       output << "            return;\n";
     output << "        }\n";
   }
   output << "    }\n";
   emitBindingInspector(output, className, exports->size() - asyncExports.size(),
                        asyncExports.size(), buffers ? buffers->size() : 0,
-                       publicBuffers);
+                       publicBuffers, usesExternalFrameBudget);
   output << "}\n";
   output.flush();
   if (!texelFormat || *texelFormat == "rgba8_unorm")

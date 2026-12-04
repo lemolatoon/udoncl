@@ -9,7 +9,10 @@
 #include <cstdint>
 
 #include "VRC/Dialect/Artifact/ArtifactDialect.h.inc"
+#include "VRC/Dialect/Artifact/ArtifactEnums.h.inc"
 
+#define GET_ATTRDEF_CLASSES
+#include "VRC/Dialect/Artifact/ArtifactAttrs.h.inc"
 #define GET_OP_CLASSES
 #include "VRC/Dialect/Artifact/ArtifactOps.h.inc"
 

@@ -140,6 +140,12 @@ def test_host_only(output):
     assert 'expected one finalized artifact' in run(
         compiler, '--export-unity-artifact', linked / 'artifact.mlir',
         '-o', output / 'unfinalized', expected=1).stderr
+    sync_extern = output / 'sync-extern'
+    invalid_mode = run(
+        compiler, '--configure-artifact', finalized / 'artifact.mlir',
+        '--async-budget-mode=extern', '-o', sync_extern, expected=1)
+    assert 'extern async frame budget requires async commands' in invalid_mode.stderr, invalid_mode.stderr
+    assert not sync_extern.exists()
     staged = output / 'resumed'
     run(compiler, '--export-unity-artifact', finalized / 'artifact.mlir',
         '-o', staged)
@@ -171,6 +177,91 @@ def test_host_only(output):
         assert manifest(lean_staged)[key] == manifest(staged)[key], key
 
 
+def check_async_budget_modes(output, linked, finalized, embedded, linked_extern):
+    def sidecars(checkpoint):
+        return {file.relative_to(checkpoint): file.read_bytes()
+                for file in checkpoint.rglob('*') if file.is_file()
+                and file.name != 'artifact.mlir'}
+
+    base_manifest = manifest(embedded)
+    assert 'frame_budget_mode' not in base_manifest['program']['async_commands']
+    local_binding = (embedded / 'binding.cs').read_bytes()
+    assert b'TrySetAsyncFrameBudget(' in local_binding
+    assert b'UdonclAsyncBudgetProvider' not in local_binding
+
+    for stage, original in (('linked', linked), ('finalized', finalized)):
+        configured = output / f'{stage}-extern'
+        run(compiler, '--configure-artifact', original / 'artifact.mlir',
+            '--async-budget-mode=extern', '-o', configured)
+        text = (configured / 'artifact.mlir').read_text(encoding='utf-8')
+        assert f'"artifact.{stage}"' in text
+        assert '#artifact<async_budget_mode extern>' in text
+        assert sidecars(configured) == sidecars(original)
+
+    malformed = output / 'finalized-extern/invalid-mode.mlir'
+    malformed.write_text(text.replace('#artifact<async_budget_mode extern>',
+                                      '#artifact<async_budget_mode invalid>'), encoding='utf-8')
+    bad_mode = run(compiler, '--export-unity-artifact', malformed,
+                   '-o', output / 'invalid-mode', expected=1)
+    assert 'to be one of: local, extern' in bad_mode.stderr, bad_mode.stderr
+
+    def check_extern_export(name, checkpoint):
+        exported = output / name
+        run(compiler, '--export-unity-artifact', checkpoint / 'artifact.mlir',
+            '-o', exported)
+        projected = manifest(exported)
+        assert projected['program']['async_commands'] == {
+            **base_manifest['program']['async_commands'],
+            'frame_budget_mode': 'extern',
+        }
+        for field in ('exports', 'public_abi_fingerprint', 'static_tensors', 'device'):
+            assert projected[field] == base_manifest[field], field
+        assert (exported / 'host.uasm').read_bytes() == (embedded / 'host.uasm').read_bytes()
+        binding = (exported / 'binding.cs').read_text(encoding='utf-8')
+        assert 'global::Udoncl.Runtime.UdonclAsyncBudgetProvider' in binding
+        assert 'serializedObject.FindProperty("asyncBudgetProvider")' in binding
+        assert 'TrySetAsyncFrameBudget(' not in binding
+
+    check_extern_export('bundle-extern', output / 'finalized-extern')
+    for name, original in (('linked-extern', output / 'linked-extern'),
+                           ('frontend-extern', linked_extern)):
+        staged = output / f'finalized-from-{name}'
+        run(compiler, '--finalize-artifact', original / 'artifact.mlir', '-o', staged)
+        check_extern_export(f'bundle-from-{name}', staged)
+
+    restored = output / 'restored-local'
+    run(compiler, '--configure-artifact', output / 'finalized-extern/artifact.mlir',
+        '--async-budget-mode=local', '-o', restored)
+    restored_bundle = output / 'bundle-local'
+    run(compiler, '--export-unity-artifact', restored / 'artifact.mlir', '-o', restored_bundle)
+    assert manifest(restored_bundle) == base_manifest
+    assert (restored_bundle / 'binding.cs').read_bytes() == local_binding
+    assert '--async-budget-mode is required with --configure-artifact' in run(
+        compiler, '--configure-artifact', finalized / 'artifact.mlir',
+        '-o', output / 'missing-mode', expected=1).stderr
+    assert '--async-budget-mode requires --emit-linked-artifact or --configure-artifact' in run(
+        compiler, '--export-unity-artifact', finalized / 'artifact.mlir',
+        '--async-budget-mode=extern', '-o', output / 'export-override', expected=1).stderr
+
+
+def retain_unity_fixture(source):
+    destination = test_root.resolve() / 'unity-extern'
+    assert not destination.is_symlink() and not destination.is_junction()
+    with tempfile.TemporaryDirectory(dir=destination.parent) as backup:
+        previous = Path(backup) / 'unity-extern'
+        if destination.exists():
+            recorded = manifest(destination)['program']
+            assert recorded['name'] == 'artifact_checkpoint_models'
+            assert recorded['async_commands']['frame_budget_mode'] == 'extern'
+            destination.replace(previous)
+        try:
+            source.replace(destination)
+        except OSError:
+            if previous.exists():
+                previous.replace(destination)
+            raise
+
+
 def test_two_models(output):
     values = [[1., 2., 3., 4.], [5., 6., 7., 8.]]
     with tempfile.TemporaryDirectory(dir=output) as sources:
@@ -181,6 +272,9 @@ def test_two_models(output):
         linked = output / 'models-linked'
         run(compiler, '--emit-linked-artifact', *host,
             *first, *second, '-o', linked)
+        linked_extern = output / 'models-linked-extern'
+        run(compiler, '--emit-linked-artifact', '--async-budget-mode=extern',
+            *host, *first, *second, '-o', linked_extern)
     linked = linked.rename(output / 'models-relocated')
     text = (linked / 'artifact.mlir').read_text(encoding='utf-8')
     assert len(re.findall(r'artifact\.model\b', text)) == 2, text[:2000]
@@ -211,6 +305,7 @@ def test_two_models(output):
     assert bundled['program']['typed_heap_initializers']
     assert bundled['public_abi_fingerprint'] == outsourced['public_abi_fingerprint']
     assert (embedded / 'host.uasm').read_bytes() == (external / 'host.uasm').read_bytes()
+    check_async_budget_modes(output, linked, finalized, embedded, linked_extern)
     install = 'public int TryInstallStaticTensors(Texture2D[] textures)'
     assert install not in (embedded / 'binding.cs').read_text(encoding='utf-8')
     binding = (external / 'binding.cs').read_text(encoding='utf-8')
@@ -319,3 +414,4 @@ if __name__ == '__main__':
         test_host_only(output)
         test_two_models(output)
         test_device(output)
+        retain_unity_fixture(output / 'bundle-extern')

@@ -1,0 +1,5 @@
+{
+  "name": "Udoncl.AsyncBudgetFixture",
+  "references": ["Udoncl.Runtime", "UdonSharp.Runtime"],
+  "autoReferenced": true
+}

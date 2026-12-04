@@ -1,6 +1,7 @@
 #include "VRC/Dialect/Artifact/ArtifactDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/Verifier.h"
 #include "llvm/ADT/DenseMap.h"
@@ -11,11 +12,19 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include <limits>
 
+#include "VRC/Dialect/Artifact/ArtifactEnums.cpp.inc"
+#define GET_ATTRDEF_CLASSES
+#include "VRC/Dialect/Artifact/ArtifactAttrs.cpp.inc"
 #include "VRC/Dialect/Artifact/ArtifactDialect.cpp.inc"
 
 void vrc::artifact::ArtifactDialect::initialize() {
+  addAttributes<
+#define GET_ATTRDEF_LIST
+#include "VRC/Dialect/Artifact/ArtifactAttrs.cpp.inc"
+      >();
   addOperations<
 #define GET_OP_LIST
 #include "VRC/Dialect/Artifact/ArtifactOps.cpp.inc"
@@ -251,6 +260,14 @@ LogicalResult PackageOp::verifyRegions() {
                       !llvm::all_of(fingerprint.getValue(), llvm::isHexDigit)))
     return emitOpError(
         "requires a 64-digit hexadecimal public ABI fingerprint");
+  auto options = getOptionsAttr();
+  auto program = options ? options.getAs<DictionaryAttr>("program") : nullptr;
+  auto commands =
+      program ? program.getAs<DictionaryAttr>("async_commands") : nullptr;
+  if (commands && commands.get("frame_budget_mode"))
+    return emitOpError("requires the typed async budget mode attribute");
+  if (getAsyncBudgetMode() == AsyncBudgetMode::Extern && !commands)
+    return emitOpError("extern async frame budget requires async commands");
 
   llvm::StringSet<> exportNames, modelNames, paths;
   llvm::DenseSet<int64_t> bufferIds, dispatchIds, captureIds;

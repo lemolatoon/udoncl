@@ -870,12 +870,14 @@ endfunction()
 # DEVICE_TEXEL_FORMAT selects rgba8_unorm (default) or rgba32_float Device
 # textures; DEVICE_WORK_BUDGET takes key=value budgets (device_cost,
 # host_cost, fragment_weight, frame_microseconds, frame_continuations).
+# ASYNC_BUDGET_MODE selects LOCAL (default) or EXTERN frame budget ownership.
 # The Unity library config file (CONFIG) and ONNX_PUBLIC_TENSOR_BUFFERS are
 # removed.
 function(udoncl_add_unity_library target)
   set(_options OMIT_INTERMEDIATE_IR ONNX_PUBLIC_TENSOR_BUFFERS)
   set(_one_value CONFIG OUTPUT_DIRECTORY FINALIZED_ARTIFACT_DIRECTORY
-      RUNTIME_VALIDATION BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT)
+      RUNTIME_VALIDATION BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT
+      ASYNC_BUDGET_MODE)
   set(_multi_value LIBRARIES HOST_LIBRARIES DEVICE_LIBRARIES DEVICE_WORK_BUDGET
       CAPTURE_DISPATCH_SITES)
   cmake_parse_arguments(PARSE_ARGV 1 ARG "${_options}" "${_one_value}" "${_multi_value}")
@@ -886,6 +888,16 @@ function(udoncl_add_unity_library target)
   endif()
   if("FINALIZED_ARTIFACT_DIRECTORY" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "FINALIZED_ARTIFACT_DIRECTORY requires an absolute directory")
+  endif()
+  set(_async_budget_mode "")
+  if("ASYNC_BUDGET_MODE" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "ASYNC_BUDGET_MODE must be LOCAL or EXTERN")
+  elseif(DEFINED ARG_ASYNC_BUDGET_MODE)
+    string(TOLOWER "${ARG_ASYNC_BUDGET_MODE}" _async_budget_mode)
+    if(NOT _async_budget_mode STREQUAL "local" AND
+       NOT _async_budget_mode STREQUAL "extern")
+      message(FATAL_ERROR "ASYNC_BUDGET_MODE must be LOCAL or EXTERN")
+    endif()
   endif()
   if(TARGET "${target}")
     message(FATAL_ERROR "UdonCL Unity library target '${target}' already exists")
@@ -907,7 +919,7 @@ function(udoncl_add_unity_library target)
       "(<udoncl/export.h>), run static initialization in an "
       "__attribute__((constructor)) function, and pass the other settings "
       "as arguments: BINDING_NAMESPACE, BINDING_CLASS, DEVICE_TEXEL_FORMAT, "
-      "DEVICE_WORK_BUDGET and OMIT_INTERMEDIATE_IR.")
+      "DEVICE_WORK_BUDGET, ASYNC_BUDGET_MODE and OMIT_INTERMEDIATE_IR.")
   endif()
   _udoncl_resolve_runtime_validation("${ARG_RUNTIME_VALIDATION}"
                                      _runtime_validation)
@@ -1175,6 +1187,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_BINDING_CLASS=${ARG_BINDING_CLASS}"
             "-DUDONCL_DEVICE_TEXEL_FORMAT=${ARG_DEVICE_TEXEL_FORMAT}"
             "-DUDONCL_DEVICE_WORK_BUDGET=${_device_work_budget}"
+            "-DUDONCL_ASYNC_BUDGET_MODE=${_async_budget_mode}"
             "-DUDONCL_CAPTURE_DISPATCH_SITES=${_capture_dispatch_sites}"
             -P "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"

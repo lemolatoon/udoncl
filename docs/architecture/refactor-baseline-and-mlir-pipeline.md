@@ -793,9 +793,9 @@ callback and receives its status. A readback that fails while nothing waits
 for it fails the next suspension that does. The single command slot is
 unchanged: one transfer is outstanding at a time.
 
-A slice bounds one Udon event, not one frame. The generated U# binding
-resumes a continuation in the same Udon event when it is ready at once: after
-a Device work slice (command kind 0) and after a command that completes
+A slice bounds one Udon event. With the default local frame budget, the
+generated U# binding resumes a ready continuation in the same Udon event
+after a Device work slice (command kind 0) and after a command that completes
 synchronously (an upload, or a rejected command). Its `DriveAsyncCommands`
 loop is the only caller of `PumpAsyncCommand` and the only place that
 schedules `_ContinueAsyncCommand` for the next frame:

@@ -799,6 +799,8 @@ def wait_for_test_job(client: McpClient, job_id: str, timeout=1260):
     raise TimeoutError(f"Unity test job did not finish: {last_error}")
 
 
+EXTERN_ASYNC_BUDGET_MENU = "Tools/udoncl/Internal/Prepare Extern Async Budget Validation"
+EXTERN_ASYNC_BUDGET_FIXTURE = Path("tests/unity/extern_async_budget")
 STANDARD_FIXTURE_MENUS = (
     "Tools/udoncl/Internal/Prepare Public Transformer Validation",
     "Tools/udoncl/Internal/Prepare Public Tokenizer Validation",
@@ -806,6 +808,7 @@ STANDARD_FIXTURE_MENUS = (
     "Tools/udoncl/Internal/Prepare Packaged Example Validation",
     # After the packaged examples: Package Samples use their bindings.
     "Tools/udoncl/Internal/Prepare Package Sample Validation",
+    EXTERN_ASYNC_BUDGET_MENU,
 )
 ENSURE_VALIDATION_SCENE_MENU = "Tools/udoncl/Internal/Ensure Validation Scene Saved"
 # The bindings Prepare Packaged Example Validation imports; the Package
@@ -814,6 +817,10 @@ PACKAGED_EXAMPLE_BINDINGS = (
     "Assets/udoncl-generated/saxpy_demo/Bindings/UdonclSaxpyDemoBinding.cs",
     "Assets/udoncl-generated/generic_onnx_mnist/Bindings/UdonclGenericOnnxMnistBinding.cs",
     "Assets/udoncl-generated/water_md/Bindings/UdonclWaterMdBinding.cs",
+)
+EXTERN_ASYNC_BUDGET_BINDING = (
+    "Assets/udoncl-generated/artifact_checkpoint_models/Bindings/"
+    "UdonclArtifactCheckpointModelsBinding.cs"
 )
 
 
@@ -879,6 +886,23 @@ def run_unity_mcp_gate(
     generated_before = tree_snapshot(generated)
     serialized_before = tree_snapshot(serialized)
     if prepare_standard_fixtures:
+        extern_budget_fixture = root / EXTERN_ASYNC_BUDGET_FIXTURE
+        if not extern_budget_fixture.is_dir():
+            raise RuntimeError(f"Extern budget fixture sources are missing: {extern_budget_fixture}")
+        extern_budget_bundle = build / "tests/artifact-checkpoint/unity-extern"
+        if not (extern_budget_bundle / "manifest.json").is_file():
+            run(
+                [
+                    "ctest",
+                    "--test-dir",
+                    build,
+                    "--output-on-failure",
+                    "-R",
+                    "^artifact-checkpoint$",
+                ]
+            )
+        if not (extern_budget_bundle / "manifest.json").is_file():
+            raise RuntimeError(f"Extern budget fixture is missing: {extern_budget_bundle}")
         unity_library = prepare_cmake_unity_library(build)
         assembly = prepare_fixtures(root, build, output)
         # The Water MD Package Sample imports the bundled examples/water-md
@@ -926,6 +950,8 @@ def run_unity_mcp_gate(
                 (output / "lowering/continuation.uasm").resolve()
             ),
             "UDONCL_UNITY_LIBRARY_ARTIFACT": str(unity_library),
+            "UDONCL_EXTERN_ASYNC_BUDGET_BUNDLE": str(extern_budget_bundle.resolve()),
+            "UDONCL_EXTERN_ASYNC_BUDGET_FIXTURE": str(extern_budget_fixture.resolve()),
             "UDONCL_UNITY_TOKENIZER_ARTIFACT": str(
                 (
                     build
@@ -1342,7 +1368,7 @@ def run_unity_mcp_gate(
             # instead of the compile errors of the samples that use it.
             missing = [
                 path
-                for path in PACKAGED_EXAMPLE_BINDINGS
+                for path in (*PACKAGED_EXAMPLE_BINDINGS, EXTERN_ASYNC_BUDGET_BINDING)
                 if not (Path(project) / path).is_file()
             ]
             if missing:

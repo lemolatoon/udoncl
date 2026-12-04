@@ -229,6 +229,28 @@ outputs and exposes the saved checkpoint directory as the target property
 sidecars together. Pass that file to `udonclc --export-unity-artifact` to
 generate another Unity bundle without re-running the frontend.
 
+### Async frame budgets
+
+Async bindings manage their frame budget locally by default. Select
+`ASYNC_BUDGET_MODE EXTERN` in `udoncl_add_unity_library` or
+`--async-budget-mode=extern` with `--emit-linked-artifact` to use an
+application-provided budget. To change an existing checkpoint, run
+`udonclc --configure-artifact <artifact.mlir> --async-budget-mode=extern
+-o <new-directory>`. This keeps the checkpoint's phase, executable code,
+sidecars and public ABI. Export the new finalized checkpoint with
+`udonclc --export-unity-artifact`.
+
+Implement a component derived from `Udoncl.Runtime.UdonclAsyncBudgetProvider`
+and assign it to **Async Budget Provider** in the binding Inspector. The
+binding requests admission through `TryBeginSlice` for the initial slice and
+for each continuation. A denial defers execution to a later frame. Every
+admitted slice reports its elapsed microseconds through `EndSlice` before
+completion events. `ChargeReadback` reports the CPU time spent processing
+required asynchronous readback before its callbacks. Measurements cover
+synchronous execution and readback processing. The provider must stay live
+until accepted work completes. Keep arrays passed to asynchronous exports
+stable until completion, because the first slice may run on a later frame.
+
 ### Host C library
 
 Host C sees only freestanding headers by default. `find_package(UdonLibC 0.1

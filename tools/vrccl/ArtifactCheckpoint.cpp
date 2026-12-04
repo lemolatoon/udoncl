@@ -188,7 +188,8 @@ FailureOr<std::string>
 createArtifactCheckpoint(bool finalized, ModuleOp host, ModuleOp device,
                          json::Object manifest, ArrayRef<int64_t> captureSites,
                          ArrayAttr staticTensors, bool includeIntermediateIR,
-                         ArrayRef<ArtifactDiagnosticIR> diagnostics) {
+                         ArrayRef<ArtifactDiagnosticIR> diagnostics,
+                         artifact::AsyncBudgetMode budgetMode) {
   Location loc = UnknownLoc::get(host.getContext());
   Builder builder(host.getContext());
   OwningOpRef<ModuleOp> root = ModuleOp::create(loc);
@@ -238,6 +239,9 @@ createArtifactCheckpoint(bool finalized, ModuleOp host, ModuleOp device,
       {builder.getNamedAttr("public_abi_fingerprint", fingerprint),
        builder.getNamedAttr("options", toDictionary(manifest, builder))},
       true);
+  if (budgetMode == artifact::AsyncBudgetMode::Extern)
+    package.setAsyncBudgetModeAttr(
+        artifact::AsyncBudgetModeAttr::get(host.getContext(), budgetMode));
   Block &body = package->getRegion(0).front();
   for (const ArtifactDiagnosticIR &entry : diagnostics)
     createResourceRecord(body, loc, builder, entry.path, "diagnostic_ir",
@@ -321,19 +325,25 @@ createArtifactCheckpoint(bool finalized, ModuleOp host, ModuleOp device,
   return text;
 }
 
-FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
-                                                     bool requireFinalized,
-                                                     MLIRContext &context) {
+FailureOr<ArtifactCheckpoint>
+readArtifactCheckpoint(StringRef path, std::optional<bool> requireFinalized,
+                       MLIRContext &context) {
   ArtifactCheckpoint result;
   result.root = parseSourceFile<ModuleOp>(path, &context);
   if (!result.root || failed(verify(*result.root)))
     return failure();
   auto &rootBody = *result.root->getBody();
-  if (!llvm::hasSingleElement(rootBody) ||
-      (requireFinalized ? !isa<artifact::FinalizedOp>(rootBody.front())
-                        : !isa<artifact::LinkedOp>(rootBody.front()))) {
-    result.root->emitError(requireFinalized ? "expected one finalized artifact"
-                                            : "expected one linked artifact");
+  bool isSingle = llvm::hasSingleElement(rootBody);
+  bool finalized = isSingle && isa<artifact::FinalizedOp>(rootBody.front());
+  bool linked = isSingle && isa<artifact::LinkedOp>(rootBody.front());
+  if ((!finalized && !linked) ||
+      (requireFinalized && *requireFinalized != finalized)) {
+    if (!requireFinalized)
+      result.root->emitError("expected one linked or finalized artifact");
+    else
+      result.root->emitError(*requireFinalized
+                                 ? "expected one finalized artifact"
+                                 : "expected one linked artifact");
     return failure();
   }
   Block &body = rootBody.front().getRegion(0).front();
@@ -414,7 +424,7 @@ FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
       models.push_back(std::move(*fields));
     } else {
       auto role = object->getString("role");
-      if (role != "site" && !(requireFinalized && role == "material")) {
+      if (role != "site" && !(finalized && role == "material")) {
         op.emitError("invalid compiler dispatch record role");
         return failure();
       }
@@ -425,7 +435,7 @@ FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
   }
   result.manifest["exports"] = std::move(exports);
   result.manifest["dispatch_sites"] = std::move(dispatches);
-  if (requireFinalized)
+  if (finalized)
     result.manifest["dispatch_materials"] = std::move(materials);
   (*result.manifest.getObject("device"))["buffers"] = std::move(buffers);
   if (linkedModels)
@@ -478,7 +488,9 @@ FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
           << relativePath;
       return failure();
     }
-    result.tensorPaths.try_emplace(tensor.getId(), std::move(*resolved));
+    result.tensorPaths.try_emplace(
+        tensor.getId(),
+        ArtifactTensorSidecar{relativePath.str(), std::move(*resolved)});
     NamedAttrList attrs(fields);
     for (StringRef key : {"id", "name", "byte_length"})
       attrs.set(key, tensor->getAttr(key));
