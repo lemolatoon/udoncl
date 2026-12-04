@@ -1557,6 +1557,18 @@ add_test(NAME cmake-package-consumer
     --onnx-frontend $<TARGET_FILE:udoncl-onnx-frontend>
 )
 set_tests_properties(cmake-package-consumer PROPERTIES TIMEOUT 300)
+add_test(NAME cmake-finalized-artifact
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_finalized_artifact.py"
+    --output "${PROJECT_BINARY_DIR}/tests/cmake-finalized-artifact"
+    --project-build "${PROJECT_BINARY_DIR}"
+    --cmake "${CMAKE_COMMAND}"
+    --generator "${CMAKE_GENERATOR}"
+    --make-program "${CMAKE_MAKE_PROGRAM}"
+    --clang "${VRC_TEST_CLANG}"
+    --llvm-link "${VRC_TEST_LLVM_LINK}"
+)
+set_tests_properties(cmake-finalized-artifact PROPERTIES TIMEOUT 300)
 # The real LFM2 chat example (examples/lfm2-chat, q4 model, 32768 tokens)
 # built against the installed SDK through Udon assembly.
 add_test(NAME lfm2-chat-unity-library

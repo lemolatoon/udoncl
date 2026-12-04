@@ -874,8 +874,8 @@ endfunction()
 # removed.
 function(udoncl_add_unity_library target)
   set(_options OMIT_INTERMEDIATE_IR ONNX_PUBLIC_TENSOR_BUFFERS)
-  set(_one_value CONFIG OUTPUT_DIRECTORY RUNTIME_VALIDATION BINDING_NAMESPACE
-      BINDING_CLASS DEVICE_TEXEL_FORMAT)
+  set(_one_value CONFIG OUTPUT_DIRECTORY FINALIZED_ARTIFACT_DIRECTORY
+      RUNTIME_VALIDATION BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT)
   set(_multi_value LIBRARIES HOST_LIBRARIES DEVICE_LIBRARIES DEVICE_WORK_BUDGET
       CAPTURE_DISPATCH_SITES)
   cmake_parse_arguments(PARSE_ARGV 1 ARG "${_options}" "${_one_value}" "${_multi_value}")
@@ -883,6 +883,9 @@ function(udoncl_add_unity_library target)
   list(APPEND ARG_DEVICE_LIBRARIES ${ARG_LIBRARIES})
   if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_HOST_LIBRARIES)
     message(FATAL_ERROR "udoncl_add_unity_library requires HOST_LIBRARIES")
+  endif()
+  if("FINALIZED_ARTIFACT_DIRECTORY" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "FINALIZED_ARTIFACT_DIRECTORY requires an absolute directory")
   endif()
   if(TARGET "${target}")
     message(FATAL_ERROR "UdonCL Unity library target '${target}' already exists")
@@ -1129,8 +1132,31 @@ function(udoncl_add_unity_library target)
       "CMake replaces that directory on rebuild: ${_artifact_directory}")
   endif()
   set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/udoncl/${target}/artifact.stamp")
+  set(_finalized_directory)
+  set(_finalized_output)
+  if(DEFINED ARG_FINALIZED_ARTIFACT_DIRECTORY)
+    if(NOT IS_ABSOLUTE "${ARG_FINALIZED_ARTIFACT_DIRECTORY}")
+      message(FATAL_ERROR "FINALIZED_ARTIFACT_DIRECTORY requires an absolute directory")
+    endif()
+    cmake_path(SET _finalized_directory NORMALIZE "${ARG_FINALIZED_ARTIFACT_DIRECTORY}")
+    cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${_finalized_directory}" NORMALIZE
+               _finalized_is_in_build_tree)
+    cmake_path(IS_PREFIX _artifact_directory "${_finalized_directory}" NORMALIZE
+               _bundle_contains_finalized)
+    cmake_path(IS_PREFIX _finalized_directory "${_artifact_directory}" NORMALIZE
+               _finalized_contains_bundle)
+    cmake_path(IS_PREFIX _finalized_directory "${_stamp}" NORMALIZE
+               _finalized_contains_stamp)
+    if(NOT _finalized_is_in_build_tree OR _finalized_directory STREQUAL CMAKE_BINARY_DIR OR
+       _bundle_contains_finalized OR _finalized_contains_bundle OR _finalized_contains_stamp)
+      message(FATAL_ERROR
+        "FINALIZED_ARTIFACT_DIRECTORY must be a separate child of CMAKE_BINARY_DIR: "
+        "${_finalized_directory}")
+    endif()
+    set(_finalized_output "${_finalized_directory}/artifact.mlir")
+  endif()
   add_custom_command(
-    OUTPUT "${_stamp}"
+    OUTPUT "${_stamp}" ${_finalized_output}
     COMMAND "${CMAKE_COMMAND}"
             "-DUDONCL_COMPILER=${UDONCLC_EXECUTABLE}"
             "-DUDONCL_HOST_MODULE=${_host_module}"
@@ -1141,6 +1167,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_STATIC_TENSOR_DIRECTORY=${_static_tensor_list}"
             "-DUDONCL_DEVICE_MODULE=${_device_module}"
             "-DUDONCL_OUTPUT_DIRECTORY=${_artifact_directory}"
+            "-DUDONCL_FINALIZED_ARTIFACT_DIRECTORY=${_finalized_directory}"
             "-DUDONCL_BUILD_ROOT=${CMAKE_BINARY_DIR}"
             "-DUDONCL_RUNTIME_VALIDATION=${_runtime_validation}"
             "-DUDONCL_OMIT_INTERMEDIATE_IR=${ARG_OMIT_INTERMEDIATE_IR}"
@@ -1161,7 +1188,11 @@ function(udoncl_add_unity_library target)
                "${_artifact_directory}/display.shader"
     COMMENT "Generating importable UdonCL Unity library ${target}"
     VERBATIM)
-  add_custom_target("${target}" DEPENDS "${_stamp}")
+  add_custom_target("${target}" DEPENDS "${_stamp}" ${_finalized_output})
   set_property(TARGET "${target}" PROPERTY
                UDONCL_ARTIFACT_DIRECTORY "${_artifact_directory}")
+  if(_finalized_directory)
+    set_property(TARGET "${target}" PROPERTY
+                 UDONCL_FINALIZED_ARTIFACT_DIRECTORY "${_finalized_directory}")
+  endif()
 endfunction()

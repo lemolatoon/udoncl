@@ -220,6 +220,15 @@ directory-picker UI are not provided yet. For the compiler-development
 boundary bundles of `udoncl_add_artifact`, which Unity cannot import, see
 [docs/development.md](docs/development.md#hostdevice-boundary-bundles).
 
+To export the same executable artifact again with a different static tensor
+delivery policy, pass `FINALIZED_ARTIFACT_DIRECTORY <absolute-directory>` to
+`udoncl_add_unity_library`. Use a dedicated directory inside `CMAKE_BINARY_DIR`
+that does not overlap the Unity bundle directory. The build publishes both
+outputs and exposes the saved checkpoint directory as the target property
+`UDONCL_FINALIZED_ARTIFACT_DIRECTORY`. Keep `artifact.mlir` and its relative
+sidecars together. Pass that file to `udonclc --export-unity-artifact` to
+generate another Unity bundle without re-running the frontend.
+
 ### Host C library
 
 Host C sees only freestanding headers by default. `find_package(UdonLibC 0.1
