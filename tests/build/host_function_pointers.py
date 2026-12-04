@@ -26,6 +26,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+
+from unity_artifact import compile_unity_artifact
 import sys
 
 from udon_uasm import HOST_FLAGS, Program, typed_heap_images
@@ -303,10 +305,10 @@ def compile_program(args, output, name, source):
     run([Path(args.clang).resolve(), *HOST_FLAGS, host,
          f'-I{Path(args.include).resolve()}', '-o', module])
     artifact = output / name
-    result = subprocess.run([
-        str(Path(args.compiler).resolve()), '--emit-unity-library-bundle',
-        '--host-llvm', str(module), '-o', str(artifact),
-    ], text=True, capture_output=True)
+    result = compile_unity_artifact(
+        Path(args.compiler).resolve(), artifact,
+        '--host-llvm', str(module),
+    )
     assert result.returncode == 0, (name, result.stdout, result.stderr)
     manifest = json.loads((artifact / 'manifest.json').read_text(
         encoding='utf-8'))

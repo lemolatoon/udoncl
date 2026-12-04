@@ -996,8 +996,8 @@ A Unity library compiles every Device kernel its Host dispatches from one
 Device kernel entry each: kernel name and id, the `gather-f32` profile,
 output `words`, `argument_kinds`, NDRange, and the access contract the gather
 proof and the Device work schedule rely on (`input_words`,
-`argument_bounds`, `fragment_cost`). `udonclc --emit-unity-library-bundle`
-derives every entry; the entries are an internal record, not user input.
+`argument_bounds`, `fragment_cost`). `udonclc --emit-linked-artifact`
+derives every entry from the Host dispatches.
 
 - **When.** After the Host is recovered and its exports are final (ONNX Host
   MLIR, C Host LLVM and the linked OpenCL AOT runtime alike), so only the
@@ -1027,7 +1027,7 @@ derives every entry; the entries are an internal record, not user input.
 
 A Unity library whose Host is an ONNX Host (`udoncl_add_onnx_host_library`,
 a Host module with `udoncl.onnx_binding`) does not list its Device buffers
-either: `udonclc --emit-unity-library-bundle` derives every buffer from the
+either. `udonclc --emit-linked-artifact` derives every buffer from the
 ONNX execution plan (`vrc-derive-onnx-unity-buffers`, which records them in
 `vrc.onnx_unity_buffers` for the artifact).
 
@@ -1209,7 +1209,7 @@ func.func private @__vrc_opencl_dispatch_fused(i32, i32, i32) -> i32
 - **Proof.** `vrc-prove-synthesized-gather-kernels` must mark the kernel
   `vrc.gather_proven` before `LowerGatherDevice` accepts it; a failed proof
   fails the build.
-- **Unity bundle.** `udonclc --emit-unity-library-bundle` runs id assignment
+- **Linked artifact.** `udonclc --emit-linked-artifact` runs id assignment
   and the proof right after it parses `--host-mlir`, with ids starting at
   4096 (derived library and user kernel ids are all below 4096). It moves each
   `@device_gpu_<id>` module out of the Host into the Device module next to

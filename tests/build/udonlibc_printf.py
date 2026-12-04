@@ -27,6 +27,7 @@ import struct
 import subprocess
 
 from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
+from unity_artifact import compile_unity_artifact
 
 # Each export formats into `out` with one call of the family. The engine
 # (__udonlibc_string_vfprintf) is UDONCL_NOINLINE, so the program holds one
@@ -441,13 +442,13 @@ def compile_program(args, output, name, text, definitions=(), flags=GENERIC):
         f'-I{args.include}', str(source), '-o', str(module),
     ], check=True)
     artifact = output / name
-    result = subprocess.run([
-        str(args.compiler), '--emit-unity-library-bundle', '--host-llvm',
-        str(module),
+    result = compile_unity_artifact(
+        args.compiler, artifact,
+        '--host-llvm', str(module),
         *(item for library in args.link_library
           for item in ('--host-link-library', str(library))),
-        *flags, '-o', str(artifact),
-    ], text=True, capture_output=True)
+        *flags,
+    )
     assert result.returncode == 0, (result.stdout, result.stderr)
     manifest = json.loads((artifact / 'manifest.json').read_text(
         encoding='utf-8'))

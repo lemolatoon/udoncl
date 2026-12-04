@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from unity_artifact import compile_unity_artifact
+
 LAYERS = 22
 SCRATCH_BUFFERS = 4
 
@@ -102,14 +104,13 @@ def main():
         'extra_buffer_bytes': [16, 256, 512, 16],
         'total_capacity': 4,
     }), encoding='utf-8')
-    rejected = subprocess.run([
-        str(compiler), '--emit-unity-library-bundle',
+    rejected = compile_unity_artifact(
+        compiler, output / 'undercount-artifact',
         '--host-llvm', str(target / 'host.bc'),
         '--host-library-llvm',
         str(target / 'modules/host/capacity_runtime.bc'),
         '--host-buffer-plan', str(undercount), '--no-runtime-validation',
-        '-o', str(output / 'undercount-artifact'),
-    ], text=True, capture_output=True)
+    )
     assert rejected.returncode != 0, rejected.stderr
     assert (f'the OpenCL runtime has 4 buffer handles but the Host has '
             f'{allocations} allocation contexts, each of which needs one '

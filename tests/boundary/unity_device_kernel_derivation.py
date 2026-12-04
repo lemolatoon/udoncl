@@ -13,6 +13,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+from unity_artifact import compile_unity_artifact
+
 compiler, clang, output = sys.argv[1:]
 output = Path(output).resolve()
 if output.exists():
@@ -112,18 +115,11 @@ def build(name, host_source=op_tensor_host, device=pointwise, expected=0):
     host_path = output / f"{name}.mlir"
     host_path.write_text(host_source, encoding="utf-8", newline="\n")
     bundle = output / name
-    result = run(
-        [
-            compiler,
-            "--emit-unity-library-bundle",
-            "--host-mlir",
-            host_path,
-            *(["--device-llvm", device] if device else []),
-            "-o",
-            bundle,
-        ],
-        expected,
+    result = compile_unity_artifact(
+        compiler, bundle, "--host-mlir", host_path,
+        *(["--device-llvm", device] if device else []),
     )
+    assert result.returncode == expected, (result.args, result.stdout, result.stderr)
     return bundle, result
 
 

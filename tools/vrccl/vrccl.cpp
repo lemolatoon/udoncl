@@ -286,9 +286,6 @@ cl::opt<bool> emitNativeDevice(
     "emit-native-device-bundle",
     cl::desc(
         "Compile a standalone Device bundle for the native OpenCL runtime"));
-cl::opt<bool> emitUnityLibrary(
-    "emit-unity-library-bundle",
-    cl::desc("Compile scalar Host C exports into an importable Unity bundle"));
 cl::opt<bool> emitLinkedArtifact(
     "emit-linked-artifact",
     cl::desc("Save the linked UdonHL Host, VRCGPU Device and package"));
@@ -341,7 +338,8 @@ cl::opt<bool> planHostBufferCapacity(
              "runtime-free C Host (vrc-plan-host-device-handle-pipeline)"));
 cl::opt<bool> omitIntermediateIR(
     "omit-intermediate-ir",
-    cl::desc("Omit diagnostic MLIR snapshots from a Unity library bundle"));
+    cl::desc(
+        "Omit diagnostic MLIR snapshots from Unity artifacts and bundles"));
 cl::opt<bool> debugCompilerPhases(
     "debug-compiler-phases",
     cl::desc("Print coarse compiler phase boundaries for diagnostics"));
@@ -2916,15 +2914,24 @@ LogicalResult finalizeUnityHost(ModuleOp physicalModule, json::Object &manifest,
   return success();
 }
 
-LogicalResult publishArtifactCheckpoint(bool finalized, ModuleOp host,
-                                        ModuleOp device, json::Object manifest,
-                                        ArrayRef<int64_t> captureSites,
-                                        ArrayAttr staticTensors,
-                                        StringRef texelFormat,
-                                        StaticTensorSource sourceForTensor) {
+LogicalResult publishArtifactCheckpoint(
+    bool finalized, ModuleOp host, ModuleOp device, json::Object manifest,
+    ArrayRef<int64_t> captureSites, ArrayAttr staticTensors,
+    StringRef texelFormat, StaticTensorSource sourceForTensor,
+    bool includeIntermediateIR, FileMap files, FileMap externalFiles) {
   Builder builder(host.getContext());
   SmallVector<mlir::Attribute> tensorMetadata;
-  FileMap files, externalFiles;
+  SmallVector<udoncl::ArtifactDiagnosticIR> diagnostics;
+  for (const auto &[name, content] : files)
+    diagnostics.push_back({name, static_cast<int64_t>(content.size())});
+  for (const auto &[name, path] : externalFiles) {
+    uint64_t size;
+    if (sys::fs::file_size(path, size) || size > INT64_MAX) {
+      errs() << "cannot read diagnostic IR sidecar '" << path << "'\n";
+      return failure();
+    }
+    diagnostics.push_back({name, static_cast<int64_t>(size)});
+  }
   if (staticTensors)
     for (mlir::Attribute attribute : staticTensors) {
       auto tensor = dyn_cast<DictionaryAttr>(attribute);
@@ -2956,7 +2963,8 @@ LogicalResult publishArtifactCheckpoint(bool finalized, ModuleOp host,
     }
   auto text = udoncl::createArtifactCheckpoint(
       finalized, host, device, std::move(manifest), captureSites,
-      builder.getArrayAttr(tensorMetadata));
+      staticTensors ? builder.getArrayAttr(tensorMetadata) : ArrayAttr(),
+      includeIntermediateIR, diagnostics);
   if (failed(text))
     return failure();
   files["artifact.mlir"] = std::move(*text);
@@ -2996,14 +3004,15 @@ bool hasPhysicalSlot(ModuleOp module, StringRef slot) {
          });
 }
 
-LogicalResult exportUnityLibrary(
-    ModuleOp physicalModule, ModuleOp deviceModule, json::Object manifest,
-    ArrayAttr unityStaticTensors, StringRef unityTexelFormat, bool usesCopy,
-    bool hasBuffers, bool includeIR, std::map<std::string, std::string> &files,
-    std::map<std::string, std::string> &externalFiles,
-    StaticTensorSource sourceForTensor,
-    const llvm::DenseSet<int64_t> &externalTensorIds = {},
-    llvm::function_ref<LogicalResult()> publishExternal = nullptr) {
+LogicalResult
+exportUnityLibrary(ModuleOp physicalModule, ModuleOp deviceModule,
+                   json::Object manifest, ArrayAttr unityStaticTensors,
+                   StringRef unityTexelFormat, bool usesCopy, bool hasBuffers,
+                   bool includeIR, std::map<std::string, std::string> &files,
+                   std::map<std::string, std::string> &externalFiles,
+                   StaticTensorSource sourceForTensor,
+                   const llvm::DenseSet<int64_t> &externalTensorIds,
+                   llvm::function_ref<LogicalResult()> publishExternal) {
   auto *programManifest = manifest.getObject("program");
   std::string program =
       programManifest ? programManifest->getString("name").value_or("").str()
@@ -3014,8 +3023,13 @@ LogicalResult exportUnityLibrary(
   }
   if (failed(describeFinalizedDevice(deviceModule, manifest)))
     return failure();
-  if (includeIR)
+  if (includeIR) {
     (*programManifest)["ir"] = "host.udonasm.mlir";
+    if (externalFiles.count("host.async-runtime.mlir"))
+      (*programManifest)["async_ir"] = "host.async-runtime.mlir";
+    if (externalFiles.count("host.udon-async.mlir"))
+      (*programManifest)["udon_async_ir"] = "host.udon-async.mlir";
+  }
   if (deviceModule) {
     for (auto kernel : deviceModule.getOps<::vrc::vrcgpu::KernelOp>()) {
       std::string shader, hlsl;
@@ -3204,7 +3218,7 @@ LogicalResult exportUnityLibrary(
   bool existing = sys::fs::exists(outputDirectory);
   if (existing && !publish(files, externalFiles))
     return failure();
-  if (publishExternal && failed(publishExternal()))
+  if (failed(publishExternal()))
     return failure();
   if (!existing && !publish(files, externalFiles))
     return failure();
@@ -3396,6 +3410,11 @@ LogicalResult resumeArtifact(MLIRContext &context) {
   bool usesCopy =
       program->getBoolean("buffer_copy_program_slot").value_or(false);
   bool hasBuffers = !manifest.getObject("device")->getArray("buffers")->empty();
+  const bool includeIR =
+      checkpoint->includeIntermediateIR && !omitIntermediateIR;
+  FileMap externalFiles;
+  if (includeIR)
+    externalFiles = std::move(checkpoint->diagnosticPaths);
   auto sourceForTensor =
       [&](DictionaryAttr tensor) -> std::optional<std::string> {
     auto id = tensor.getAs<IntegerAttr>("id");
@@ -3414,12 +3433,12 @@ LogicalResult resumeArtifact(MLIRContext &context) {
     return publishArtifactCheckpoint(
         true, checkpoint->host, checkpoint->device, std::move(manifest),
         checkpoint->captureSites, checkpoint->staticTensors, texelFormat,
-        sourceForTensor);
+        sourceForTensor, includeIR, {}, std::move(externalFiles));
   }
   auto selected = selectExternalStaticTensors(checkpoint->package);
   if (failed(selected))
     return failure();
-  FileMap files, externalFiles, deliveryFiles, shardFiles;
+  FileMap files, deliveryFiles, shardFiles;
   SmallString<256> temporary;
   auto cleanup = llvm::make_scope_exit([&] {
     if (!temporary.empty())
@@ -3473,11 +3492,10 @@ LogicalResult resumeArtifact(MLIRContext &context) {
     return success(shardFiles.empty() || publishAt(externalStaticDataOutput,
                                                    deliveryFiles, shardFiles));
   };
-  return exportUnityLibrary(checkpoint->host, checkpoint->device,
-                            std::move(manifest), checkpoint->staticTensors,
-                            texelFormat, usesCopy, hasBuffers,
-                            !omitIntermediateIR, files, externalFiles,
-                            sourceForTensor, *selected, publishExternal);
+  return exportUnityLibrary(
+      checkpoint->host, checkpoint->device, std::move(manifest),
+      checkpoint->staticTensors, texelFormat, usesCopy, hasBuffers, includeIR,
+      files, externalFiles, sourceForTensor, *selected, publishExternal);
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -3485,10 +3503,10 @@ int main(int argc, char **argv) {
   cl::ParseCommandLineOptions(argc, argv,
                               "udoncl C/OpenCL C artifact compiler\n");
   if (int(emitBundle) + int(emitLLVMBundle) + int(checkRequest) +
-          int(emitNativeDevice) + int(emitUnityLibrary) +
-          int(emitLinkedArtifact) + int(finalizeArtifact) +
-          int(exportUnityArtifact) + int(planHostBufferCapacity) +
-          int(emitOpenCLUserKernels) + int(emitHostLinkLibrary) !=
+          int(emitNativeDevice) + int(emitLinkedArtifact) +
+          int(finalizeArtifact) + int(exportUnityArtifact) +
+          int(planHostBufferCapacity) + int(emitOpenCLUserKernels) +
+          int(emitHostLinkLibrary) !=
       1) {
     errs() << "select exactly one boundary mode\n";
     return 1;
@@ -3654,7 +3672,6 @@ int main(int argc, char **argv) {
   }
   OwningOpRef<ModuleOp> module;
   std::map<std::string, std::string> files;
-  std::map<std::string, std::string> externalFiles;
   bool gatherProfile = false;
   bool unityGatherProfile = false;
   std::optional<json::Object> unityConfig;
@@ -3671,22 +3688,22 @@ int main(int argc, char **argv) {
   // The texel format of every Device buffer and immutable tensor texture of
   // a Unity library (`device_texel_format`).
   std::string unityTexelFormat = "rgba8_unorm";
-  const bool prepareUnityLibrary = emitUnityLibrary || emitLinkedArtifact;
-  const bool includeUnityDiagnosticIR = emitUnityLibrary && !omitIntermediateIR;
-  if (!prepareUnityLibrary &&
+  const bool includeUnityDiagnosticIR =
+      emitLinkedArtifact && !omitIntermediateIR;
+  if (!emitLinkedArtifact &&
       (!bindingNamespace.empty() || !bindingClass.empty() ||
        !deviceTexelFormat.empty() || !deviceWorkBudget.empty() ||
        !captureDispatchSites.empty())) {
     errs() << "--binding-namespace, --binding-class, --device-texel-format "
               "--device-work-budget and --capture-dispatch-sites require "
-              "--emit-unity-library-bundle\n";
+              "--emit-linked-artifact\n";
     return 1;
   }
-  if (inputFilename.empty() && !prepareUnityLibrary) {
+  if (inputFilename.empty() && !emitLinkedArtifact) {
     errs() << "this mode requires an input file\n";
     return 1;
   }
-  if (prepareUnityLibrary) {
+  if (emitLinkedArtifact) {
     phase("unity-prepare");
     // The Device libraries are imported only once the Host is recovered, so
     // the dialects their import used to load come first: the Host recovery
@@ -4239,7 +4256,7 @@ int main(int argc, char **argv) {
   if (debugCompilerPhases)
     (*module)->setAttr("vrc.debug_compiler_phases", UnitAttr::get(&context));
   PassManager manager(&context);
-  if (prepareUnityLibrary) {
+  if (emitLinkedArtifact) {
     // Immutable tensor payloads can be hundreds of megabytes. StaticBufferOps
     // already carry the IDs and sizes required by Host lowering, so retaining
     // DenseElementsAttr payloads through module cloning, async passes and
@@ -4417,11 +4434,6 @@ int main(int argc, char **argv) {
     json::Object programManifest{{"name", *program},
                                  {"assembly", "host.uasm"},
                                  {"display_shader", "display.shader"}};
-    if (includeUnityDiagnosticIR) {
-      programManifest["async_ir"] = "host.async-runtime.mlir";
-      programManifest["udon_async_ir"] = "host.udon-async.mlir";
-      programManifest["ir"] = "host.udonasm.mlir";
-    }
     manifest["program"] = std::move(programManifest);
     if (auto initialization = (*module)->getAttrOfType<DictionaryAttr>(
             "vrc.static_initialization")) {
@@ -4544,21 +4556,11 @@ int main(int argc, char **argv) {
     }
     SmallVector<int64_t> captureSites(captureDispatchSites.begin(),
                                       captureDispatchSites.end());
-    if (emitLinkedArtifact)
-      return failed(publishArtifactCheckpoint(
-                 false, physicalModule, *unityDeviceModule, std::move(manifest),
-                 captureSites, unityStaticTensors, unityTexelFormat,
-                 frontendStaticTensorPath))
-                 ? 1
-                 : 0;
-    if (failed(finalizeUnityHost(physicalModule, manifest, captureSites,
-                                 unityUsesBufferCopy, !unityBuffers.empty())))
-      return 1;
-    return failed(exportUnityLibrary(
-               physicalModule, *unityDeviceModule, std::move(manifest),
-               unityStaticTensors, unityTexelFormat, unityUsesBufferCopy,
-               !unityBuffers.empty(), includeUnityDiagnosticIR, files,
-               externalFiles, frontendStaticTensorPath))
+    return failed(publishArtifactCheckpoint(
+               false, physicalModule, *unityDeviceModule, std::move(manifest),
+               captureSites, unityStaticTensors, unityTexelFormat,
+               frontendStaticTensorPath, includeUnityDiagnosticIR,
+               std::move(files), {}))
                ? 1
                : 0;
   }

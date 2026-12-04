@@ -19,6 +19,7 @@ import shutil
 import subprocess
 
 from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
+from unity_artifact import compile_unity_artifact
 
 HOST = '''\
 #include <stdarg.h>
@@ -195,10 +196,11 @@ def compile_program(args, output, name, text, link_libraries=()):
     assembly text."""
     module = compile_c(args, output, name, text)
     artifact = output / name
-    run_compiler(args, '--emit-unity-library-bundle', '--host-llvm', module,
-                 *(item for library in link_libraries
-                   for item in ('--host-link-library', library)),
-                 '-o', artifact)
+    result = compile_unity_artifact(
+        Path(args.compiler).resolve(), artifact, '--host-llvm', module,
+        *(item for library in link_libraries for item in ('--host-link-library', library)),
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
     manifest = json.loads((artifact / 'manifest.json').read_text(
         encoding='utf-8'))
     assembly = (artifact / 'host.uasm').read_text(encoding='utf-8')

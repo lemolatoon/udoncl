@@ -28,13 +28,38 @@ foreach(_setting IN ITEMS BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT
     list(APPEND _library_arguments "--${_option}=${UDONCL_${_setting}}")
   endif()
 endforeach()
-cmake_path(IS_PREFIX UDONCL_BUILD_ROOT "${UDONCL_OUTPUT_DIRECTORY}" NORMALIZE
-           _output_is_in_build_tree)
+cmake_path(ABSOLUTE_PATH UDONCL_BUILD_ROOT NORMALIZE
+           OUTPUT_VARIABLE _build_root)
+cmake_path(ABSOLUTE_PATH UDONCL_OUTPUT_DIRECTORY NORMALIZE
+           OUTPUT_VARIABLE _output_directory)
+foreach(_path IN ITEMS _build_root _output_directory)
+  cmake_path(HAS_FILENAME ${_path} _has_filename)
+  if(NOT _has_filename)
+    cmake_path(GET ${_path} PARENT_PATH ${_path})
+  endif()
+endforeach()
+cmake_path(IS_PREFIX _build_root "${_output_directory}" _output_is_in_build_tree)
 if(NOT _output_is_in_build_tree OR
-   UDONCL_OUTPUT_DIRECTORY STREQUAL UDONCL_BUILD_ROOT)
+   _output_directory STREQUAL _build_root OR NOT IS_DIRECTORY "${_build_root}")
   message(FATAL_ERROR
     "Refusing to replace UdonCL output outside the CMake build tree: "
-    "${UDONCL_OUTPUT_DIRECTORY}")
+    "${_output_directory}")
+endif()
+
+# The output may not exist yet. Check the physical location of its closest
+# existing ancestor before creating or moving anything.
+set(_existing_path "${_output_directory}")
+while(NOT EXISTS "${_existing_path}" AND NOT IS_SYMLINK "${_existing_path}")
+  cmake_path(GET _existing_path PARENT_PATH _existing_path)
+endwhile()
+file(REAL_PATH "${_build_root}" _real_build_root)
+file(REAL_PATH "${_existing_path}" _real_existing_path)
+cmake_path(IS_PREFIX _real_build_root "${_real_existing_path}" NORMALIZE
+           _output_is_in_real_build_tree)
+if(NOT _output_is_in_real_build_tree)
+  message(FATAL_ERROR
+    "Refusing to replace UdonCL output outside the CMake build tree: "
+    "${_output_directory}")
 endif()
 
 set(_device_argument)
@@ -75,24 +100,67 @@ if(DEFINED UDONCL_HOST_RUNTIME_MODULE AND
   list(APPEND _host_arguments --host-library-llvm
        "${UDONCL_HOST_RUNTIME_MODULE}")
 endif()
-file(REMOVE_RECURSE "${UDONCL_OUTPUT_DIRECTORY}")
-execute_process(
-  COMMAND "${UDONCL_COMPILER}" --emit-unity-library-bundle
-          ${_library_arguments} ${_host_arguments} ${_device_argument} ${_static_tensor_argument}
-          ${_host_buffer_plan_argument}
-          ${_runtime_validation_argument} ${_intermediate_ir_argument}
-          -o "${UDONCL_OUTPUT_DIRECTORY}"
-  RESULT_VARIABLE _result
-  OUTPUT_VARIABLE _stdout
-  ERROR_VARIABLE _stderr)
-if(NOT _result EQUAL 0)
-  file(REMOVE_RECURSE "${UDONCL_OUTPUT_DIRECTORY}")
-  message(FATAL_ERROR
-    "udonclc failed with exit code ${_result}\n${_stdout}${_stderr}")
+string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef _suffix)
+set(_staging "${_output_directory}.tmp-${_suffix}")
+if(EXISTS "${_staging}" OR IS_SYMLINK "${_staging}")
+  message(FATAL_ERROR "Artifact staging directory already exists: ${_staging}")
 endif()
+file(MAKE_DIRECTORY "${_staging}")
+
+function(_udoncl_run_artifact_stage mode)
+  execute_process(
+    COMMAND "${UDONCL_COMPILER}" "${mode}" ${ARGN}
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _stdout
+    ERROR_VARIABLE _stderr)
+  if(NOT _result STREQUAL "0")
+    file(REMOVE_RECURSE "${_staging}")
+    message(FATAL_ERROR
+      "udonclc ${mode} failed with exit code ${_result}\n${_stdout}${_stderr}")
+  endif()
+endfunction()
+
+_udoncl_run_artifact_stage(--emit-linked-artifact
+  ${_library_arguments} ${_host_arguments} ${_device_argument}
+  ${_static_tensor_argument} ${_host_buffer_plan_argument}
+  ${_runtime_validation_argument} ${_intermediate_ir_argument}
+  -o "${_staging}/linked")
+_udoncl_run_artifact_stage(--finalize-artifact
+  "${_staging}/linked/artifact.mlir" -o "${_staging}/finalized")
+_udoncl_run_artifact_stage(--export-unity-artifact
+  "${_staging}/finalized/artifact.mlir" -o "${_staging}/exported")
+
 foreach(_output IN ITEMS manifest.json host.uasm display.shader)
-  if(NOT EXISTS "${UDONCL_OUTPUT_DIRECTORY}/${_output}")
-    file(REMOVE_RECURSE "${UDONCL_OUTPUT_DIRECTORY}")
-    message(FATAL_ERROR "udonclc succeeded without producing ${_output}")
+  if(NOT EXISTS "${_staging}/exported/${_output}")
+    file(REMOVE_RECURSE "${_staging}")
+    message(FATAL_ERROR "udonclc export succeeded without producing ${_output}")
   endif()
 endforeach()
+
+# Prepare a complete replacement before moving the last successful export.
+set(_previous "${_staging}/previous")
+if(EXISTS "${_output_directory}" OR IS_SYMLINK "${_output_directory}")
+  file(RENAME "${_output_directory}" "${_previous}" RESULT _saved)
+  if(NOT _saved STREQUAL "0")
+    file(REMOVE_RECURSE "${_staging}")
+    message(FATAL_ERROR "Cannot move the previous UdonCL artifact: ${_saved}")
+  endif()
+endif()
+file(RENAME "${_staging}/exported" "${_output_directory}" RESULT _published
+     NO_REPLACE)
+if(NOT _published STREQUAL "0")
+  if(EXISTS "${_previous}" OR IS_SYMLINK "${_previous}")
+    file(RENAME "${_previous}" "${_output_directory}" RESULT _restored
+         NO_REPLACE)
+    if(NOT _restored STREQUAL "0")
+      message(FATAL_ERROR "Cannot publish the UdonCL artifact: ${_published}\n"
+        "Cannot restore the previous artifact at ${_previous}: ${_restored}")
+    endif()
+  endif()
+  file(REMOVE_RECURSE "${_staging}")
+  message(FATAL_ERROR "Cannot publish the UdonCL artifact: ${_published}")
+endif()
+if(IS_SYMLINK "${_previous}")
+  file(REMOVE "${_previous}")
+endif()
+file(REMOVE_RECURSE "${_staging}")

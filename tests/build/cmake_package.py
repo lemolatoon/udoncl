@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from unity_artifact import compile_unity_artifact
+
 UDON_HEAP_MAXIMUM_CAPACITY = 1_048_576
 
 
@@ -20,9 +22,12 @@ def run(command):
 
 
 def run_failure(command, diagnostic):
-    result = subprocess.run(command, text=True, capture_output=True)
-    assert result.returncode != 0, (command, result.stdout, result.stderr)
-    assert diagnostic in result.stderr, (command, diagnostic, result.stderr)
+    assert_failure(subprocess.run(command, text=True, capture_output=True), diagnostic)
+
+
+def assert_failure(result, diagnostic):
+    assert result.returncode != 0, (result.args, result.stdout, result.stderr)
+    assert diagnostic in result.stderr, (result.args, diagnostic, result.stderr)
 
 
 def mlir_module_attribute(source, name):
@@ -1757,7 +1762,12 @@ def main():
         f'-DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY={tokenizer_directory}',
     ])
     run([args.cmake, '--build', str(consumer), '--target', 'hello-artifact'])
-    run([args.cmake, '--build', str(consumer), '--target', 'hello-unity-library'])
+    unity_target = [args.cmake, '--build', str(consumer), '--target', 'hello-unity-library']
+    run(unity_target)
+    unity_stamp = consumer / 'udoncl/hello-unity-library/artifact.stamp'
+    unity_stamp_time = unity_stamp.stat().st_mtime_ns
+    run(unity_target)
+    assert unity_stamp.stat().st_mtime_ns == unity_stamp_time
     run([
         args.cmake, '--build', str(consumer),
         '--target', 'hello-tokenizer-unity-library',
@@ -2176,22 +2186,20 @@ def main():
     assert udonblas_commands['frame_budget_microseconds'] == 8000
     assert udonblas_commands['frame_continuation_limit'] == 1000000
 
-    def udonblas_frame_budget_command(name, budget):
-        command = [
-            installed_compiler, '--emit-unity-library-bundle',
+    def compile_udonblas_frame_budget(name, budget):
+        return compile_unity_artifact(
+            installed_compiler, output / f'udonblas-frame-budget-{name}-artifact',
+            f'--device-work-budget={budget}',
             '--host-llvm', udonblas_root / 'host.bc',
             '--host-library-llvm', runtime_module,
             '--device-llvm', udonblas_root / 'device.bc',
             '--binding-class', 'UdonBlasSgemmBinding',
-            '-o', output / f'udonblas-frame-budget-{name}-artifact',
-        ]
-        if budget is not None:
-            command.insert(2, f'--device-work-budget={budget}')
-        return command
+        )
 
-    run(udonblas_frame_budget_command(
+    budget_result = compile_udonblas_frame_budget(
         'custom', 'frame_microseconds=2500,frame_continuations=3'
-    ))
+    )
+    assert budget_result.returncode == 0, budget_result.stderr
     custom_budget_artifact = output / 'udonblas-frame-budget-custom-artifact'
     custom_budget_commands = json.loads(
         (custom_budget_artifact / 'manifest.json').read_text(encoding='utf-8')
@@ -2211,9 +2219,10 @@ def main():
         'private int asyncFrameBudgetMicroseconds = '
         'AsyncFrameBudgetMicroseconds;' in custom_budget_binding
     )
-    run(udonblas_frame_budget_command(
+    budget_result = compile_udonblas_frame_budget(
         'disabled', 'frame_microseconds=0,frame_continuations=0'
-    ))
+    )
+    assert budget_result.returncode == 0, budget_result.stderr
     disabled_budget_binding = (
         output / 'udonblas-frame-budget-disabled-artifact/binding.cs'
     ).read_text(encoding='utf-8')
@@ -2224,20 +2233,20 @@ def main():
         disabled_budget_binding
     )
     assert 'if (asyncFrameContinuations > 0)' in disabled_budget_binding
-    run_failure(
-        udonblas_frame_budget_command('negative', 'frame_microseconds=-1'),
+    assert_failure(
+        compile_udonblas_frame_budget('negative', 'frame_microseconds=-1'),
         '--device-work-budget (DEVICE_WORK_BUDGET) frame_microseconds must be '
         'between 0 and 1000000',
     )
-    run_failure(
-        udonblas_frame_budget_command(
+    assert_failure(
+        compile_udonblas_frame_budget(
             'excessive', 'frame_continuations=1000001'
         ),
         '--device-work-budget (DEVICE_WORK_BUDGET) frame_continuations must be '
         'between 0 and 1000000',
     )
-    run_failure(
-        udonblas_frame_budget_command('fraction', 'frame_microseconds=0.5'),
+    assert_failure(
+        compile_udonblas_frame_budget('fraction', 'frame_microseconds=0.5'),
         '--device-work-budget entry must be key=integer: '
         'frame_microseconds=0.5',
     )
@@ -2476,7 +2485,7 @@ def main():
         'schema_version': 2, 'program': 'hello_kernel',
     }), encoding='utf-8')
     run_failure([
-        installed_compiler, '--emit-unity-library-bundle', removed_config,
+        installed_compiler, '--emit-linked-artifact', removed_config,
         '--host-llvm', consumer / 'udoncl/hello-unity-library/host.bc',
         '-o', output / 'removed-config-artifact',
     ], 'a Unity library takes no config file')
@@ -2564,15 +2573,14 @@ def main():
     assert saxpy_plan['extra_buffer_bytes'] == [128, 128, 128], saxpy_plan
     # Every Device buffer resolves at compile time to its Unity Texture.
     saxpy_root = saxpy_consumer / 'udoncl/saxpy-unity-library'
-    saxpy_report = subprocess.run([
-        str(installed_compiler), '--emit-unity-library-bundle',
+    saxpy_report = compile_unity_artifact(
+        installed_compiler, output / 'saxpy-static-resources-artifact',
         '--host-llvm', str(saxpy_root / 'host.bc'),
         '--host-library-llvm',
         str(saxpy_root / 'modules/host/capacity_runtime.bc'),
         '--device-llvm', str(saxpy_root / 'device.bc'),
         '--report-static-resources',
-        '-o', str(output / 'saxpy-static-resources-artifact'),
-    ], text=True, capture_output=True)
+    )
     assert saxpy_report.returncode == 0, saxpy_report.stderr
     assert ('udonclc-static-resources: static Unity resource lowering '
             'applied') in saxpy_report.stderr, saxpy_report.stderr
@@ -2581,14 +2589,14 @@ def main():
     # user kernel launch lowers to, and binds the site through its own
     # exported material.
     saxpy_validation_artifact = output / 'saxpy-runtime-validation-artifact'
-    run([
-        installed_compiler, '--emit-unity-library-bundle',
+    validation_result = compile_unity_artifact(
+        installed_compiler, saxpy_validation_artifact,
         '--host-llvm', saxpy_root / 'host.bc',
         '--host-library-llvm', saxpy_root / 'modules/host/capacity_runtime.bc',
         '--device-llvm', saxpy_root / 'device.bc',
         '--runtime-validation',
-        '-o', saxpy_validation_artifact,
-    ])
+    )
+    assert validation_result.returncode == 0, validation_result.stderr
     saxpy_validation_manifest = json.loads(
         (saxpy_validation_artifact / 'manifest.json').read_text(
             encoding='utf-8')
@@ -2600,7 +2608,7 @@ def main():
     assert '.export __udoncl_dispatch_material_0' in (
         saxpy_validation_artifact / 'host.uasm').read_text(encoding='utf-8')
     run_failure([
-        installed_compiler, '--emit-unity-library-bundle',
+        installed_compiler, '--emit-linked-artifact',
         '--host-llvm', saxpy_root / 'host.bc',
         '--host-library-llvm', saxpy_root / 'modules/host/capacity_runtime.bc',
         '--device-llvm', saxpy_root / 'device.bc',
@@ -2731,7 +2739,7 @@ def main():
         '-I' + str(install / 'include'), '-o', str(unlinked_module),
     ])
     run_failure([
-        installed_compiler, '--emit-unity-library-bundle',
+        installed_compiler, '--emit-linked-artifact',
         '--host-llvm', unlinked_module,
         '--device-llvm',
         saxpy_consumer / 'udoncl/saxpy-unity-library/device.bc',
@@ -2772,7 +2780,7 @@ def main():
         '-I' + str(install / 'include'), '-o', str(unity_buffer_module),
     ])
     run_failure([
-        installed_compiler, '--emit-unity-library-bundle',
+        installed_compiler, '--emit-linked-artifact',
         '--host-llvm', unity_buffer_module,
         '-o', output / 'removed-unity-buffer-artifact',
     ], 'the Unity Host calls __udoncl_buffer_alloc, __udoncl_buffer_copy of '

@@ -28,6 +28,7 @@ import struct
 import subprocess
 
 from udon_uasm import HOST_FLAGS, Program, signed, single, typed_heap_images
+from unity_artifact import compile_unity_artifact
 
 HOST = '''\
 #include <udoncl/export.h>
@@ -336,10 +337,10 @@ def main():
         f'-I{Path(args.include).resolve()}', '-o', str(module),
     ], check=True)
     artifact = output / 'artifact'
-    result = subprocess.run([
-        str(Path(args.compiler).resolve()), '--emit-unity-library-bundle',
-        '--host-llvm', str(module), '-o', str(artifact),
-    ], text=True, capture_output=True)
+    result = compile_unity_artifact(
+        Path(args.compiler).resolve(), artifact,
+        '--host-llvm', str(module),
+    )
     assert result.returncode == 0, (result.stdout, result.stderr)
 
     manifest = json.loads((artifact / 'manifest.json').read_text(

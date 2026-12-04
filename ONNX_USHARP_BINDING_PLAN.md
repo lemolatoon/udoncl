@@ -317,7 +317,15 @@ completion event, and continues the static coroutine trampoline.
 
 ## 7. Artifacts and ABI
 
-`udonclc --emit-unity-library-bundle` emits a self-contained directory with:
+The Unity export is generated from the finalized compiler artifact.
+
+```sh
+udonclc --emit-linked-artifact --host-llvm host.bc -o linked
+udonclc --finalize-artifact linked/artifact.mlir -o finalized
+udonclc --export-unity-artifact finalized/artifact.mlir -o unity-artifact
+```
+
+The exported directory contains the files Unity uses.
 
 - `host.uasm`;
 - device shaders and resources;
@@ -359,9 +367,9 @@ udoncl_add_unity_library(my_artifact
   HOST_LIBRARIES my_host)
 ```
 
-The generated artifact directory is sufficient for Unity import; the importer
-does not need the original source or build tree. Preset support remains
-deferred.
+`udoncl_add_unity_library` runs the link, finalize, and export stages. The
+generated artifact directory is sufficient for Unity import. Preset support
+remains deferred.
 
 ## 9. ONNX integration
 

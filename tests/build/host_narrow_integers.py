@@ -16,6 +16,7 @@ import subprocess
 
 from udon_uasm import (HOST_FLAGS, Program, quotient, signed,
                        typed_heap_images)
+from unity_artifact import compile_unity_artifact
 
 # The narrow helpers are not inlined by Clang (-fno-inline), so their
 # arithmetic stays i8/i16 and the exports zero- or sign-extend the result.
@@ -205,10 +206,10 @@ def main():
         str(module),
     ], check=True)
     artifact = output / 'artifact'
-    result = subprocess.run([
-        str(compiler), '--emit-unity-library-bundle', '--host-llvm',
-        str(module), '-o', str(artifact),
-    ], text=True, capture_output=True)
+    result = compile_unity_artifact(
+        compiler, artifact,
+        '--host-llvm', str(module),
+    )
     assert result.returncode == 0, (result.stdout, result.stderr)
 
     manifest = json.loads((artifact / 'manifest.json').read_text(

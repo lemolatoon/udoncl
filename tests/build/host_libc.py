@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 
+from unity_artifact import compile_unity_artifact
+
 # The Host flags of udoncl_add_host_library (UdonCLConfig.cmake).
 HOST_FLAGS = [
     '-target', 'spir-unknown-unknown', '-x', 'c', '-std=c11', '-nostdlibinc',
@@ -266,10 +268,7 @@ class Harness:
 
     def compile(self, name, *arguments):
         artifact = self.output / f'{name}-artifact'
-        result = subprocess.run([
-            str(self.compiler), '--emit-unity-library-bundle',
-            *map(str, arguments), '-o', str(artifact),
-        ], text=True, capture_output=True)
+        result = compile_unity_artifact(self.compiler, artifact, *arguments)
         return artifact, result
 
     def uasm(self, name, *arguments):

@@ -16,17 +16,24 @@ struct ArtifactCheckpoint {
   llvm::json::Object manifest;
   llvm::SmallVector<int64_t> captureSites;
   std::map<int64_t, std::string> tensorPaths;
+  std::map<std::string, std::string> diagnosticPaths;
+  bool includeIntermediateIR = true;
   mlir::ArrayAttr staticTensors;
+};
+
+struct ArtifactDiagnosticIR {
+  llvm::StringRef path;
+  int64_t byteLength;
 };
 
 /// The checkpoint retains typed package records and both executable modules.
 /// Static tensor arrays contain metadata only. Their payload paths are supplied
 /// relative to the checkpoint and the caller publishes the corresponding files.
-mlir::FailureOr<std::string>
-createArtifactCheckpoint(bool finalized, mlir::ModuleOp host,
-                         mlir::ModuleOp device, llvm::json::Object manifest,
-                         llvm::ArrayRef<int64_t> captureSites,
-                         mlir::ArrayAttr staticTensors);
+mlir::FailureOr<std::string> createArtifactCheckpoint(
+    bool finalized, mlir::ModuleOp host, mlir::ModuleOp device,
+    llvm::json::Object manifest, llvm::ArrayRef<int64_t> captureSites,
+    mlir::ArrayAttr staticTensors, bool includeIntermediateIR,
+    llvm::ArrayRef<ArtifactDiagnosticIR> diagnostics);
 
 mlir::FailureOr<ArtifactCheckpoint>
 readArtifactCheckpoint(llvm::StringRef path, bool requireFinalized,

@@ -32,6 +32,7 @@ import struct
 import subprocess
 
 from udon_uasm import HOST_FLAGS, Program, signed, typed_heap_images
+from unity_artifact import compile_unity_artifact
 
 # The data and its accessors, common to every Host.
 PRELUDE = '''\
@@ -272,13 +273,12 @@ def compile_program(args, output, name, text):
         f'-I{args.include}', str(source), '-o', str(module),
     ], check=True)
     artifact = output / name
-    result = subprocess.run([
-        str(args.compiler), '--emit-unity-library-bundle', '--host-llvm',
-        str(module),
+    result = compile_unity_artifact(
+        args.compiler, artifact,
+        '--host-llvm', str(module),
         *(item for library in args.link_library
           for item in ('--host-link-library', str(library))),
-        '-o', str(artifact),
-    ], text=True, capture_output=True)
+    )
     assert result.returncode == 0, (name, result.stdout, result.stderr)
     manifest = json.loads((artifact / 'manifest.json').read_text(
         encoding='utf-8'))

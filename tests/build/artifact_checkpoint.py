@@ -110,11 +110,16 @@ def manifest(bundle):
 def test_host_only(output):
     with tempfile.TemporaryDirectory(dir=output) as sources:
         host = compile_c(Path(sources))
-        direct = output / 'direct'
+        removed_mode = output / 'removed-mode'
+        result = run(compiler, '--emit-unity-library-bundle', '--host-llvm', host,
+                     '-o', removed_mode, expected=1)
+        assert 'Unknown command line argument' in result.stderr
+        assert not removed_mode.exists()
         linked = output / 'linked'
         run(compiler, '--emit-linked-artifact', '--host-llvm', host, '-o', linked)
-        run(compiler, '--emit-unity-library-bundle', '--host-llvm', host,
-            '--omit-intermediate-ir', '-o', direct)
+        stripped = output / 'linked-without-diagnostics'
+        run(compiler, '--emit-linked-artifact', '--host-llvm', host,
+            '--omit-intermediate-ir', '-o', stripped)
     linked = linked.rename(output / 'relocated')
     text = (linked / 'artifact.mlir').read_text(encoding='utf-8')
     assert 'artifact.linked' in text and 'artifact.export' in text
@@ -137,11 +142,33 @@ def test_host_only(output):
         '-o', output / 'unfinalized', expected=1).stderr
     staged = output / 'resumed'
     run(compiler, '--export-unity-artifact', finalized / 'artifact.mlir',
-        '--omit-intermediate-ir', '-o', staged)
+        '-o', staged)
+    exported = manifest(staged)
+    assert 'static_tensors' not in exported
+    entry, = exported['exports']
+    assert entry['public_name'] == 'PlusOne'
+    assert f'.export {entry["udon_event"]}' in (
+        staged / 'host.uasm').read_text(encoding='utf-8')
+    assert 'diagnostic_ir' in text
+    for name in ('frontend.recovered.mlir', 'host.async-runtime.mlir',
+                 'host.udon-async.mlir'):
+        assert (linked / name).read_bytes() == (finalized / name).read_bytes()
+        assert (finalized / name).read_bytes() == (staged / name).read_bytes()
+    program = exported['program']
+    assert program['async_ir'] == 'host.async-runtime.mlir'
+    assert program['udon_async_ir'] == 'host.udon-async.mlir'
+    assert program['ir'] == 'host.udonasm.mlir'
+
+    lean_finalized = output / 'finalized-without-diagnostics'
+    lean_staged = output / 'resumed-without-diagnostics'
+    run(compiler, '--finalize-artifact', stripped / 'artifact.mlir', '-o', lean_finalized)
+    run(compiler, '--export-unity-artifact', lean_finalized / 'artifact.mlir', '-o', lean_staged)
+    assert not list(lean_staged.glob('*.mlir'))
+    assert not {'async_ir', 'udon_async_ir', 'ir'} & manifest(lean_staged)['program'].keys()
     for name in ('host.uasm', 'binding.cs', 'display.shader'):
-        assert (direct / name).read_bytes() == (staged / name).read_bytes(), name
+        assert (lean_staged / name).read_bytes() == (staged / name).read_bytes(), name
     for key in ('exports', 'public_abi_fingerprint'):
-        assert manifest(direct)[key] == manifest(staged)[key], key
+        assert manifest(lean_staged)[key] == manifest(staged)[key], key
 
 
 def test_two_models(output):
@@ -269,11 +296,8 @@ def test_device(output):
         host_path.write_text('module attributes {udoncl.program = "checkpoint_device"} {\n'
                              + kernels + host + '}\n', encoding='utf-8')
         linked = output / 'device-linked'
-        direct = output / 'device-direct'
-        for mode, directory in (('--emit-linked-artifact', linked),
-                                ('--emit-unity-library-bundle', direct)):
-            run(compiler, mode, '--host-mlir', host_path,
-                '--capture-dispatch-sites=0', '-o', directory)
+        run(compiler, '--emit-linked-artifact', '--host-mlir', host_path,
+            '--capture-dispatch-sites=0', '-o', linked)
     text = (linked / 'artifact.mlir').read_text(encoding='utf-8')
     assert 'module @device' in text and 'vrcgpu.kernel' in text
     assert 'gpu.module' not in text and 'artifact.capture' in text
@@ -281,10 +305,12 @@ def test_device(output):
     run(compiler, '--finalize-artifact', linked / 'artifact.mlir', '-o', finalized)
     resumed = output / 'device-resumed'
     run(compiler, '--export-unity-artifact', finalized / 'artifact.mlir', '-o', resumed)
-    for key in ('device', 'dispatch_sites', 'dispatch_materials'):
-        assert manifest(direct)[key] == manifest(resumed)[key], key
+    library = manifest(resumed)
+    assert library['device']['kernels'][0]['id'] == 4096
+    assert library['dispatch_sites'][0]['kernel_id'] == 4096
+    assert library['dispatch_materials'][0]['kernel_id'] == 4096
     for name in ('host.uasm', 'kernels/kernel_4096.shader', 'kernels/kernel_4096.hlsl'):
-        assert (direct / name).read_bytes() == (resumed / name).read_bytes(), name
+        assert (resumed / name).stat().st_size > 0, name
 
 
 if __name__ == '__main__':

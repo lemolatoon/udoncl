@@ -11,6 +11,10 @@ import json
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'build'))
+from unity_artifact import unity_artifact_commands
 
 opt, compiler, output = sys.argv[1:]
 output = Path(output)
@@ -36,6 +40,15 @@ def run(args, text=None, error=None):
         assert result.returncode != 0 and error in result.stderr, (args, error, result.stdout, result.stderr)
         rejections.append(error)
     return result.stdout
+
+
+def export_unity_artifact(artifact, *frontend_arguments):
+    with TemporaryDirectory(prefix='unity-checkpoints-', dir=artifact.parent) as temporary:
+        for command in unity_artifact_commands(
+            compiler, artifact, Path(temporary), *frontend_arguments
+        ):
+            run(command)
+
 
 host_pass = 'vrc-lower-host-to-udonhl'
 intrinsic_pass = 'vrc-substitute-runtime-intrinsics'
@@ -320,10 +333,7 @@ run([
 copy_artifact = output / 'unity-buffer-copy'
 copy_host = root / 'tests/boundary/unity_buffer_copy.mlir'
 # The Host MLIR names its program, export and assigned buffers; no config.
-run([
-    compiler, '--emit-unity-library-bundle',
-    '--host-mlir', copy_host, '-o', copy_artifact,
-])
+export_unity_artifact(copy_artifact, '--host-mlir', copy_host)
 copy_manifest = json.loads((copy_artifact / 'manifest.json').read_text())
 assert copy_manifest['artifact_stage'] == 'unity-udoncl-library'
 assert copy_manifest['program']['buffer_copy_shader'] == 'buffer-copy.shader'
@@ -347,11 +357,10 @@ assert '_VRC_TransferDelta' not in copy_assembly
 # A copy of part of a buffer, or between differently shaped buffers, is a
 # word-range Blit through the same transfer material.
 range_copy_artifact = output / 'unity-buffer-range-copy'
-run([
-    compiler, '--emit-unity-library-bundle',
+export_unity_artifact(
+    range_copy_artifact,
     '--host-mlir', root / 'tests/boundary/unity_buffer_range_copy.mlir',
-    '-o', range_copy_artifact,
-])
+)
 range_copy_manifest = json.loads(
     (range_copy_artifact / 'manifest.json').read_text())
 assert range_copy_manifest['program']['buffer_copy_program_slot'] is True
@@ -369,11 +378,10 @@ for expected in [
     assert expected in range_copy_assembly, (expected, range_copy_assembly)
 
 static_artifact = output / 'unity-static-tensor'
-run([
-    compiler, '--emit-unity-library-bundle',
+export_unity_artifact(
+    static_artifact,
     '--host-mlir', root / 'tests/boundary/static_tensor_table.mlir',
-    '-o', static_artifact,
-])
+)
 static_manifest = json.loads((static_artifact / 'manifest.json').read_text())
 assert static_manifest['program']['static_tensor_table_slot'] == (
     '__udoncl_static_tensors')

@@ -1151,7 +1151,8 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_CAPTURE_DISPATCH_SITES=${_capture_dispatch_sites}"
             -P "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"
-    DEPENDS "${UDONCLC_EXECUTABLE}" ${_host_module}
+    DEPENDS "${UDONCLC_EXECUTABLE}"
+            "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake" ${_host_module}
             ${_runtime_module} ${_host_link_libraries}
             ${_host_mlir} ${_host_buffer_plan} ${_static_tensor_directory}
             ${_device_module}

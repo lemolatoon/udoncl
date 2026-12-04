@@ -19,6 +19,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+from unity_artifact import compile_unity_artifact
+
 compiler, clang, output = sys.argv[1:]
 output = Path(output).resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -90,18 +93,11 @@ def build(
     bundle = output / name
     if bundle.exists():
         shutil.rmtree(bundle)
-    result = run(
-        [
-            compiler,
-            "--emit-unity-library-bundle",
-            "--host-mlir",
-            host_path,
-            *(["--device-llvm", device_ir] if library else []),
-            "-o",
-            bundle,
-        ],
-        expected,
+    result = compile_unity_artifact(
+        compiler, bundle, "--host-mlir", host_path,
+        *(["--device-llvm", device_ir] if library else []),
     )
+    assert result.returncode == expected, (result.args, result.stdout, result.stderr)
     return bundle, result
 
 

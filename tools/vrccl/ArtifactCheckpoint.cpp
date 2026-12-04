@@ -184,11 +184,11 @@ std::string staticTensorPath(int64_t id) {
   return "static-tensors/tensor_" + std::to_string(id) + ".bytes";
 }
 
-FailureOr<std::string> createArtifactCheckpoint(bool finalized, ModuleOp host,
-                                                ModuleOp device,
-                                                json::Object manifest,
-                                                ArrayRef<int64_t> captureSites,
-                                                ArrayAttr staticTensors) {
+FailureOr<std::string>
+createArtifactCheckpoint(bool finalized, ModuleOp host, ModuleOp device,
+                         json::Object manifest, ArrayRef<int64_t> captureSites,
+                         ArrayAttr staticTensors, bool includeIntermediateIR,
+                         ArrayRef<ArtifactDiagnosticIR> diagnostics) {
   Location loc = UnknownLoc::get(host.getContext());
   Builder builder(host.getContext());
   OwningOpRef<ModuleOp> root = ModuleOp::create(loc);
@@ -221,6 +221,8 @@ FailureOr<std::string> createArtifactCheckpoint(bool finalized, ModuleOp host,
   else if (auto *model = manifest.getObject("onnx_binding"))
     models.push_back(std::move(*model));
   manifest["onnx_linked_models"] = linkedModels;
+  manifest["include_intermediate_ir"] = includeIntermediateIR;
+  manifest["has_static_tensor_metadata"] = static_cast<bool>(staticTensors);
 
   auto fingerprint =
       builder.getStringAttr(*manifest.getString("public_abi_fingerprint"));
@@ -237,6 +239,9 @@ FailureOr<std::string> createArtifactCheckpoint(bool finalized, ModuleOp host,
        builder.getNamedAttr("options", toDictionary(manifest, builder))},
       true);
   Block &body = package->getRegion(0).front();
+  for (const ArtifactDiagnosticIR &entry : diagnostics)
+    createResourceRecord(body, loc, builder, entry.path, "diagnostic_ir",
+                         entry.path, entry.byteLength);
   for (const json::Value &value : exports) {
     const auto &entry = *value.getAsObject();
     createRecord<artifact::ExportOp>(
@@ -358,6 +363,12 @@ FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
   bool linkedModels =
       result.manifest.getBoolean("onnx_linked_models").value_or(false);
   result.manifest.erase("onnx_linked_models");
+  result.includeIntermediateIR =
+      result.manifest.getBoolean("include_intermediate_ir").value_or(true);
+  result.manifest.erase("include_intermediate_ir");
+  auto hasStaticTensorMetadata =
+      result.manifest.getBoolean("has_static_tensor_metadata");
+  result.manifest.erase("has_static_tensor_metadata");
   result.manifest["public_abi_fingerprint"] = fingerprint.getValue();
   json::Array exports, buffers, dispatches, materials, models;
   StringMap<IntegerAttr> modelIndices;
@@ -427,8 +438,30 @@ FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
   }
 
   StringMap<StringRef> resourcePaths;
-  for (auto resource : packageBody.getOps<artifact::ResourceOp>())
+  for (auto resource : packageBody.getOps<artifact::ResourceOp>()) {
     resourcePaths.try_emplace(resource.getName(), resource.getPath());
+    if (resource.getKind() != "diagnostic_ir")
+      continue;
+    StringRef relativePath = resource.getPath();
+    if (!result.includeIntermediateIR || resource.getName() != relativePath ||
+        (relativePath != "frontend.recovered.mlir" &&
+         relativePath != "host.static-initialized.mlir" &&
+         relativePath != "host.async-runtime.mlir" &&
+         relativePath != "host.udon-async.mlir")) {
+      resource.emitError("invalid diagnostic IR record");
+      return failure();
+    }
+    auto resolved = containedResourcePath(path, relativePath);
+    auto expectedLength = resource.getByteLengthAttr();
+    uint64_t length;
+    if (!resolved || !expectedLength || sys::fs::file_size(*resolved, length) ||
+        length != static_cast<uint64_t>(expectedLength.getInt())) {
+      resource.emitError("missing or incomplete diagnostic IR sidecar");
+      return failure();
+    }
+    result.diagnosticPaths.try_emplace(relativePath.str(),
+                                       std::move(*resolved));
+  }
   SmallVector<Attribute> tensorMetadata;
   for (auto tensor : packageBody.getOps<artifact::StaticTensorOp>()) {
     auto resource = tensor->getAttrOfType<StringAttr>("resource");
@@ -455,7 +488,11 @@ FailureOr<ArtifactCheckpoint> readArtifactCheckpoint(StringRef path,
       attrs.set("source_id", id);
     tensorMetadata.push_back(attrs.getDictionary(&context));
   }
-  if (!tensorMetadata.empty())
+  // The ONNX frontend always declares its inventory, even for weightless
+  // models. Checkpoints written before the presence flag retain that fact in
+  // their model records.
+  if (!tensorMetadata.empty() ||
+      hasStaticTensorMetadata.value_or(!modelIndices.empty()))
     result.staticTensors = ArrayAttr::get(&context, tensorMetadata);
   return result;
 }

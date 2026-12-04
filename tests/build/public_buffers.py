@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from unity_artifact import compile_unity_artifact
+
 # The Host flags of udoncl_add_host_library (UdonCLConfig.cmake).
 HOST_FLAGS = [
     '-target', 'spir-unknown-unknown', '-x', 'c', '-std=c11', '-nostdlibinc',
@@ -181,15 +183,14 @@ def main():
         module = output / f'{name}.bc'
         run([args.clang, *HOST_FLAGS, host, f'-I{install / "include"}',
              '-DCL_TARGET_OPENCL_VERSION=120', '-o', module])
-        return subprocess.run([
-            str(compiler), '--emit-unity-library-bundle',
+        return compile_unity_artifact(
+            compiler, output / f'{name}-artifact',
             '--host-llvm', str(module),
             '--host-library-llvm',
             str(target / 'modules/host/capacity_runtime.bc'),
             '--device-llvm', str(target / 'device.bc'),
             '--no-runtime-validation', *extra,
-            '-o', str(output / f'{name}-artifact'),
-        ], text=True, capture_output=True)
+        )
 
     host = (source / 'host.c').read_text(encoding='utf-8')
     report = compile_variant('report', host, '--report-static-resources')
