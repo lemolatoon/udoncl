@@ -9,6 +9,7 @@
 
 module attributes {
   vrc.host_stage = "udonhl",
+  vrc.track_issued_device_work,
   vrc.unity_buffer_pool = [
     {id = 1 : i32, logical_bytes = 4 : i32, heap_slot = "__udoncl_buffer_1"},
     {id = 2 : i32, logical_bytes = 4 : i32, heap_slot = "__udoncl_buffer_2"}
@@ -16,6 +17,8 @@ module attributes {
 } {
   // CHECK-NOT: name = "{{[^"]*}}descriptor_
   // CHECK-DAG: {initial = "41", name = "[[LITERAL:__vrc_constant_[0-9]+]]", type = "SystemInt32"}
+  // CHECK-DAG: {initial = "null", name = "__udoncl_issued_device_work", public, type = "SystemInt64"}
+  // CHECK-DAG: {initial = "null", name = "__udoncl_issued_device_work_active", public, type = "SystemBoolean"}
 
   // CHECK: udonasm.push "__udoncl_bound_kernel_material_1"
   // CHECK-NEXT: udonasm.jump_if_false
@@ -42,6 +45,10 @@ module attributes {
   // CHECK-NEXT: udonasm.push "__0_arg0__param"
   // CHECK-NEXT: udonasm.extern "UnityEngineMaterial.__SetInteger__SystemString_SystemInt32__SystemVoid"
   // CHECK: udonasm.push "__udoncl_null_texture"
+  // CHECK: udonasm.extern "VRCSDKBaseVRCGraphics.__Blit__UnityEngineTexture_UnityEngineRenderTexture_UnityEngineMaterial__SystemVoid"
+  // CHECK-NEXT: udonasm.push "__udoncl_issued_device_work_active"
+  // CHECK-NEXT: udonasm.jump_if_false
+  // CHECK: udonasm.extern "SystemInt64.__op_Addition__SystemInt64_SystemInt64__SystemInt64"
   func.func @adjacent(%count: i32) attributes {vrc.export_id = 1 : i32} {
     %input_id = arith.constant 1 : i32
     %output_id = arith.constant 2 : i32
@@ -63,6 +70,7 @@ module attributes {
       global_size = array<i32: 1, 1, 1>,
       kernel_id = 1 : i32,
       local_size = array<i32: 1, 1, 1>,
+      vrc.issued_device_work = 4294967296 : i64,
       vrc.unity_dispatch_material_slot = "__udoncl_kernel_material_1",
       vrc.unity_output_resource_index = 1 : i32,
       vrc.unity_resource_heap_slots = ["", ""]

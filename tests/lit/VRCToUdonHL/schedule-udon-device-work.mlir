@@ -1,6 +1,7 @@
 // RUN: %vrc-opt --vrc-schedule-udon-device-work="device-cost-budget=150 host-cost-budget=1000 fragment-weight=1" %s | %FileCheck %s
 // RUN: %vrc-opt --vrc-schedule-udon-device-work="device-cost-budget=150 host-cost-budget=1000 fragment-weight=1" --vrc-lower-host-to-async --async-func-to-async-runtime --vrc-prepare-udon-async-runtime %s | %FileCheck %s --check-prefix=ASYNC
 // RUN: not %vrc-opt --vrc-schedule-udon-device-work="device-cost-budget=0" %s 2>&1 | %FileCheck %s --check-prefix=BUDGET
+// RUN: %vrc-opt --vrc-schedule-udon-device-work="device-cost-budget=150 host-cost-budget=1000 fragment-weight=1 track-issued-device-work=true" %s | %FileCheck %s --check-prefix=ISSUED
 
 // Device commands are complete at issue on the Udon queue: their awaits fold
 // to CL_SUCCESS, so issuing them never suspends by itself. A Host transfer
@@ -77,6 +78,15 @@
 // ASYNC-NOT: vrc.event_as_async{{.*}}vrc.cooperative_checkpoint
 
 // BUDGET: Device work slice budgets must be in [1, 2^30]
+// ISSUED: vrc.track_issued_device_work
+// ISSUED: vrc.buffer_upload {{.*}}vrc.issued_device_work = 1 : i64
+// ISSUED: vrc.dispatch {{.*}}vrc.issued_device_work = 128 : i64
+// ISSUED: vrc.dispatch {{.*}}vrc.issued_device_work = 103 : i64
+// ISSUED: vrc.buffer_copy {{.*}}vrc.issued_device_work = 2 : i64
+// ISSUED-LABEL: func.func @sync_issue
+// ISSUED: vrc.dispatch {{.*}}vrc.issued_device_work = 2 : i64
+// ISSUED-LABEL: func.func @large_fragment_cost
+// ISSUED: vrc.dispatch {{.*}}vrc.issued_device_work = 1125899906842625 : i64
 module {
   func.func @run(%a: !vrc.buffer, %b: !vrc.buffer, %pointer: i32) -> i32 attributes {
     vrc.async_effect = "may_suspend",
@@ -107,6 +117,13 @@ module {
     %zero = arith.constant 0 : i32
     %desc = vrc.dispatch_desc_create %zero {kernel_id = 1 : i32, scalar_kinds = ["i32"]} : (i32) -> !vrc.dispatch_desc
     %event = vrc.dispatch %desc(%a, %b) {argument_kinds = ["buffer", "buffer", "i32"], resource_accesses = ["read", "write"], global_offset = array<i32: 0, 0, 0>, global_size = array<i32: 1, 1, 1>, kernel_id = 1 : i32, local_size = array<i32: 1, 1, 1>} : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer) -> !vrc.event
+    return
+  }
+
+  func.func @large_fragment_cost(%a: !vrc.buffer, %b: !vrc.buffer) {
+    %one = arith.constant 1 : i32
+    %desc = vrc.dispatch_desc_create %one {kernel_id = 1 : i32, scalar_kinds = ["i32"]} : (i32) -> !vrc.dispatch_desc
+    %event = vrc.dispatch %desc(%a, %b) {argument_kinds = ["buffer", "buffer", "i32"], resource_accesses = ["read", "write"], global_offset = array<i32: 0, 0, 0>, global_size = array<i32: 1, 1, 1>, kernel_id = 1 : i32, local_size = array<i32: 1, 1, 1>, vrc.fragment_cost = {loads = 9223372036854775807 : i64, per_argument = [{index = 2 : i64, loads = 1 : i64, max = 1 : i64}]}} : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer) -> !vrc.event
     return
   }
 }

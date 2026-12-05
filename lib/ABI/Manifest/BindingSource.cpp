@@ -1,4 +1,5 @@
 #include "VRC/ABI/Manifest/BindingSource.h"
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "VRC/ABI/Manifest/UdonSharpABI.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -70,6 +71,7 @@ struct AsyncCommands {
   int64_t frameBudgetMicroseconds = 0;
   int64_t frameContinuationLimit = 0;
   bool usesExternalFrameBudget = false;
+  int64_t issuedCopyWordCost = 0;
 };
 
 struct AsyncEntryArgument {
@@ -361,6 +363,13 @@ Expected<AsyncCommands> parseAsyncCommands(const json::Object &manifest) {
   if (commands->get("frame_budget_mode") && budgetMode != "local" &&
       budgetMode != "extern")
     return invalid("async binding frame budget mode must be local or extern");
+  auto issuedSlot = commands->getString("issued_device_work_slot");
+  auto copyWordCost = commands->getInteger("issued_device_work_copy_word_cost");
+  if ((commands->get("issued_device_work_slot") ||
+       commands->get("issued_device_work_copy_word_cost")) &&
+      (budgetMode != "extern" || issuedSlot != kIssuedDeviceWorkSlot ||
+       !copyWordCost || *copyWordCost <= 0))
+    return invalid("async binding issued Device work ABI is invalid");
   return AsyncCommands{pendingObject->str(),    pendingYield->str(),
                        completionObject->str(), completionStatus->str(),
                        completionEvent->str(),  commandKind->str(),
@@ -368,7 +377,8 @@ Expected<AsyncCommands> parseAsyncCommands(const json::Object &manifest) {
                        commandSize->str(),      commandPointer->str(),
                        rawHeap->str(),          *uploadKind,
                        *readbackKind,           frameBudget,
-                       frameContinuations,      budgetMode == "extern"};
+                       frameContinuations,      budgetMode == "extern",
+                       copyWordCost.value_or(0)};
 }
 
 /// Adapts the generated transfers to Device buffers of four words per RGBA32
@@ -539,6 +549,9 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
   }
   const bool usesExternalFrameBudget =
       hasAsync && asyncCommands->usesExternalFrameBudget;
+  const bool accountsIssuedDeviceWork =
+      hasAsync && asyncCommands->issuedCopyWordCost != 0;
+  const bool wordTexels = texelFormat == "rgba32_float";
   const json::Object *device = manifest.getObject("device");
   const json::Array *buffers = device ? device->getArray("buffers") : nullptr;
   bool hasBuffers = buffers && !buffers->empty();
@@ -1104,7 +1117,11 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
             pendingReadbackGeneration = generation;
             lastReadbackStatus = StatusBusy;
             VRCAsyncGPUReadback.Request(deviceBuffers[index], 0, TextureFormat.RGBA32, this);
-            return StatusSuccess;
+)";
+    if (accountsIssuedDeviceWork && wordTexels)
+      output << "            pendingReadbackBudgetProvider.ChargeDeviceWork("
+                "EstimateTransferBlit(deviceBuffers[index]));\n";
+    output << R"(            return StatusSuccess;
         }
 
         private void CompletePublicReadback(int status)
@@ -1714,35 +1731,57 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
            "                Color32[] pixels = new "
            "Color32[deviceBuffers[index].width * "
            "deviceBuffers[index].height];\n"
-           "                CopyHeapToPixels(pixels);\n"
-           "                if (offset == 0 && size == "
-           "deviceBufferLogicalBytes[index])\n"
-           "                    FinishAsyncCommand(UploadWords(index, "
-           "pixels));\n"
-           "                else\n"
-           "                    FinishAsyncCommand(UploadWordRange(index, "
-           "pixels, asyncCommandOffsetWords, asyncCommandSizeWords));\n"
-           "                return;\n"
+           "                CopyHeapToPixels(pixels);\n";
+    if (accountsIssuedDeviceWork) {
+      output
+          << R"(                bool wholeBuffer = offset == 0 && size == deviceBufferLogicalBytes[index];
+                int status = wholeBuffer ? UploadWords(index, pixels)
+                    : UploadWordRange(index, pixels, asyncCommandOffsetWords, asyncCommandSizeWords);
+                if (status == StatusSuccess)
+                {
+                    issuedTransferDeviceWork = EstimateTransferBlit(deviceBuffers[index]);
+)";
+      if (wordTexels)
+        output << R"(                    if (!wholeBuffer)
+                        issuedTransferDeviceWork = AddIssuedDeviceWork(issuedTransferDeviceWork, EstimateTransferBlit(transferScratch));
+)";
+      output << R"(                }
+                FinishAsyncCommand(status);
+)";
+    } else {
+      output << "                if (offset == 0 && size == "
+                "deviceBufferLogicalBytes[index])\n"
+                "                    FinishAsyncCommand(UploadWords(index, "
+                "pixels));\n"
+                "                else\n"
+                "                    FinishAsyncCommand(UploadWordRange(index, "
+                "pixels, asyncCommandOffsetWords, asyncCommandSizeWords));\n";
+    }
+    output
+        << "                return;\n"
            "            }\n"
         << "            if (kind == " << commands.readbackKind
         << ")\n"
            "            {\n"
            "                asyncCommandReadbackMode = 1;\n"
            "                VRCAsyncGPUReadback.Request(deviceBuffers[index], "
-           "0, TextureFormat.RGBA32, this);\n"
-           "                asyncCommandAwaited = !yields;\n"
-           "                if (yields)\n"
-           "                {\n"
-           "                    pendingAsyncCompletionStatus = "
-           "StatusSuccess;\n"
-           "                    asyncContinuationReady = true;\n"
-           "                }\n"
-           "                return;\n"
-           "            }\n"
-           "            lastAsyncDiagnostic = "
-           "AsyncDiagnosticUnknownCommandKind;\n"
-           "            FinishAsyncCommand(StatusAbiMismatch);\n"
-           "        }\n";
+           "0, TextureFormat.RGBA32, this);\n";
+    if (accountsIssuedDeviceWork && wordTexels)
+      output << "                issuedTransferDeviceWork = "
+                "EstimateTransferBlit(deviceBuffers[index]);\n";
+    output << "                asyncCommandAwaited = !yields;\n"
+              "                if (yields)\n"
+              "                {\n"
+              "                    pendingAsyncCompletionStatus = "
+              "StatusSuccess;\n"
+              "                    asyncContinuationReady = true;\n"
+              "                }\n"
+              "                return;\n"
+              "            }\n"
+              "            lastAsyncDiagnostic = "
+              "AsyncDiagnosticUnknownCommandKind;\n"
+              "            FinishAsyncCommand(StatusAbiMismatch);\n"
+              "        }\n";
     output
         << R"(
 
@@ -1847,6 +1886,28 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
               "            pendingAsyncCompletionStatus = 0;\n"
               "        }\n\n";
     if (usesExternalFrameBudget) {
+      if (accountsIssuedDeviceWork) {
+        int64_t words = wordTexels ? 4 : 1;
+        int64_t wordCost = asyncCommands->issuedCopyWordCost;
+        int64_t texelCost =
+            wordCost > INT64_MAX / words ? INT64_MAX : wordCost * words;
+        output
+            << "        private long issuedTransferDeviceWork;\n\n"
+            << R"(        private long EstimateTransferBlit(RenderTexture target)
+        {
+            long texels = (long)target.width * target.height;
+            const long costPerTexel = )"
+            << texelCost << R"(L;
+            return texels > long.MaxValue / costPerTexel ? long.MaxValue : texels * costPerTexel;
+        }
+
+        private long AddIssuedDeviceWork(long first, long second)
+        {
+            return second > long.MaxValue - first ? long.MaxValue : first + second;
+        }
+
+)";
+      }
       output << "        private void RunAsyncEntry()\n"
                 "        {\n";
       emitAsyncEntrySetup();
@@ -1905,7 +1966,14 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                     break;
                 }
                 double start = Time.realtimeSinceStartupAsDouble;
-                if (asyncEntryReady)
+)";
+      if (accountsIssuedDeviceWork)
+        output << "                program.SetProgramVariable(\""
+               << kIssuedDeviceWorkSlot << "\", 0L);\n"
+               << "                program.SetProgramVariable(\""
+               << kIssuedDeviceWorkActiveSlot << "\", true);\n"
+               << "                issuedTransferDeviceWork = 0L;\n";
+      output << R"(                if (asyncEntryReady)
                 {
                     asyncEntryReady = false;
                     RunAsyncEntry();
@@ -1915,10 +1983,35 @@ Expected<std::string> buildUdonSharpBindingSource(const json::Object &manifest,
                     asyncContinuationReady = false;
                     DeliverAsyncCompletion();
                 }
-                if (!asyncExportCompletionReady)
+)";
+      if (accountsIssuedDeviceWork)
+        output << "                program.SetProgramVariable(\""
+               << kIssuedDeviceWorkActiveSlot << "\", false);\n"
+               << "                object rawIssuedWork = "
+                  "program.GetProgramVariable(\""
+               << kIssuedDeviceWorkSlot << R"(");
+                long issuedWork = rawIssuedWork == null ? 0L : (long)rawIssuedWork;
+                if (rawIssuedWork == null)
+                {
+                    lastAsyncDiagnostic = AsyncDiagnosticMissingCommandState;
+                    CompleteAsyncExport(StatusAbiMismatch);
+                }
+)";
+      output << R"(                if (!asyncExportCompletionReady)
                     PumpAsyncCommand();
-                provider.EndSlice(ElapsedAsyncMicroseconds(start));
-                if (asyncExportCompletionReady)
+)";
+      if (accountsIssuedDeviceWork)
+        output
+            << R"(                issuedWork = AddIssuedDeviceWork(issuedWork, issuedTransferDeviceWork);
+                int elapsed = ElapsedAsyncMicroseconds(start);
+                if (issuedWork > 0L)
+                    provider.ChargeDeviceWork(issuedWork);
+                provider.EndSlice(elapsed);
+)";
+      else
+        output << "                "
+                  "provider.EndSlice(ElapsedAsyncMicroseconds(start));\n";
+      output << R"(                if (asyncExportCompletionReady)
                     NotifyAsyncExportCompleted(asyncExportCompletionStatus);
             }
             asyncDriving = false;

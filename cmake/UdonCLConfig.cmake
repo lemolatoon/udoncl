@@ -871,10 +871,12 @@ endfunction()
 # textures; DEVICE_WORK_BUDGET takes key=value budgets (device_cost,
 # host_cost, fragment_weight, frame_microseconds, frame_continuations).
 # ASYNC_BUDGET_MODE selects LOCAL (default) or EXTERN frame budget ownership.
+# ASYNC_DEVICE_WORK_ACCOUNTING reports estimated issued work in EXTERN mode.
 # The Unity library config file (CONFIG) and ONNX_PUBLIC_TENSOR_BUFFERS are
 # removed.
 function(udoncl_add_unity_library target)
-  set(_options OMIT_INTERMEDIATE_IR ONNX_PUBLIC_TENSOR_BUFFERS)
+  set(_options OMIT_INTERMEDIATE_IR ONNX_PUBLIC_TENSOR_BUFFERS
+      ASYNC_DEVICE_WORK_ACCOUNTING)
   set(_one_value CONFIG OUTPUT_DIRECTORY FINALIZED_ARTIFACT_DIRECTORY
       RUNTIME_VALIDATION BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT
       ASYNC_BUDGET_MODE)
@@ -899,6 +901,9 @@ function(udoncl_add_unity_library target)
       message(FATAL_ERROR "ASYNC_BUDGET_MODE must be LOCAL or EXTERN")
     endif()
   endif()
+  if(ARG_ASYNC_DEVICE_WORK_ACCOUNTING AND NOT _async_budget_mode STREQUAL "extern")
+    message(FATAL_ERROR "ASYNC_DEVICE_WORK_ACCOUNTING requires ASYNC_BUDGET_MODE EXTERN")
+  endif()
   if(TARGET "${target}")
     message(FATAL_ERROR "UdonCL Unity library target '${target}' already exists")
   endif()
@@ -919,7 +924,8 @@ function(udoncl_add_unity_library target)
       "(<udoncl/export.h>), run static initialization in an "
       "__attribute__((constructor)) function, and pass the other settings "
       "as arguments: BINDING_NAMESPACE, BINDING_CLASS, DEVICE_TEXEL_FORMAT, "
-      "DEVICE_WORK_BUDGET, ASYNC_BUDGET_MODE and OMIT_INTERMEDIATE_IR.")
+      "DEVICE_WORK_BUDGET, ASYNC_BUDGET_MODE, ASYNC_DEVICE_WORK_ACCOUNTING "
+      "and OMIT_INTERMEDIATE_IR.")
   endif()
   _udoncl_resolve_runtime_validation("${ARG_RUNTIME_VALIDATION}"
                                      _runtime_validation)
@@ -1188,6 +1194,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_DEVICE_TEXEL_FORMAT=${ARG_DEVICE_TEXEL_FORMAT}"
             "-DUDONCL_DEVICE_WORK_BUDGET=${_device_work_budget}"
             "-DUDONCL_ASYNC_BUDGET_MODE=${_async_budget_mode}"
+            "-DUDONCL_ASYNC_DEVICE_WORK_ACCOUNTING=${ARG_ASYNC_DEVICE_WORK_ACCOUNTING}"
             "-DUDONCL_CAPTURE_DISPATCH_SITES=${_capture_dispatch_sites}"
             -P "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_stamp}"

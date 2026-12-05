@@ -115,6 +115,15 @@ def test_host_only(output):
                      '-o', removed_mode, expected=1)
         assert 'Unknown command line argument' in result.stderr
         assert not removed_mode.exists()
+        device_work = output / 'host-only-device-work'
+        result = run(compiler, '--emit-linked-artifact', '--async-device-work-accounting',
+                     '--host-llvm', host, '-o', device_work, expected=1)
+        assert '--async-device-work-accounting requires --async-budget-mode=extern' in result.stderr
+        result = run(compiler, '--emit-linked-artifact', '--async-device-work-accounting',
+                     '--async-budget-mode=extern', '--host-llvm', host,
+                     '-o', device_work, expected=1)
+        assert 'Device work accounting requires async commands' in result.stderr
+        assert not device_work.exists()
         linked = output / 'linked'
         run(compiler, '--emit-linked-artifact', '--host-llvm', host, '-o', linked)
         stripped = output / 'linked-without-diagnostics'
@@ -244,11 +253,66 @@ def check_async_budget_modes(output, linked, finalized, embedded, linked_extern)
         '--async-budget-mode=extern', '-o', output / 'export-override', expected=1).stderr
 
 
-def retain_unity_fixture(source):
-    destination = test_root.resolve() / 'unity-extern'
+def check_issued_device_work(output, tracked, finalized, embedded):
+    slot = '__udoncl_issued_device_work'
+    prepared = output / 'finalized-device-work'
+    run(compiler, '--finalize-artifact', tracked / 'artifact.mlir', '-o', prepared)
+    for checkpoint in (tracked, prepared):
+        assert f'issued_device_work_slot = "{slot}"' in (
+            checkpoint / 'artifact.mlir').read_text(encoding='utf-8')
+
+    bundle = output / 'bundle-device-work'
+    run(compiler, '--export-unity-artifact', prepared / 'artifact.mlir', '-o', bundle)
+    original = manifest(embedded)
+    assert manifest(bundle)['program']['async_commands'] == {
+        **original['program']['async_commands'],
+        'frame_budget_mode': 'extern',
+        'issued_device_work_slot': slot,
+        'issued_device_work_copy_word_cost': 24,
+    }
+    for field in ('exports', 'public_abi_fingerprint', 'static_tensors', 'device'):
+        assert manifest(bundle)[field] == original[field], field
+    assembly = (bundle / 'host.uasm').read_text(encoding='utf-8')
+    assert f'{slot}: %SystemInt64' in assembly
+    assert f'{slot}_active: %SystemBoolean' in assembly
+    assert slot not in (embedded / 'host.uasm').read_text(encoding='utf-8')
+    assert 'ChargeDeviceWork(' in (bundle / 'binding.cs').read_text(encoding='utf-8')
+
+    local = output / 'local-device-work'
+    local_bundle = output / 'bundle-local-device-work'
+    run(compiler, '--configure-artifact', prepared / 'artifact.mlir',
+        '--async-budget-mode=local', '-o', local)
+    run(compiler, '--export-unity-artifact', local / 'artifact.mlir', '-o', local_bundle)
+    assert manifest(local_bundle)['program']['async_commands'] == original['program']['async_commands']
+    assert (local_bundle / 'host.uasm').read_text(encoding='utf-8') == assembly
+    assert 'ChargeDeviceWork(' not in (local_bundle / 'binding.cs').read_text(encoding='utf-8')
+
+    late = output / 'late-device-work'
+    result = run(compiler, '--configure-artifact', finalized / 'artifact.mlir',
+                 '--async-budget-mode=extern', '--async-device-work-accounting',
+                 '-o', late, expected=1)
+    assert '--async-device-work-accounting requires --emit-linked-artifact' in result.stderr
+    assert not late.exists()
+    original_text = (finalized / 'artifact.mlir').read_text(encoding='utf-8')
+    assert 'issued_device_work_slot' not in original_text
+    malformed = finalized / 'missing-work-slot.mlir'
+    forged, replacements = re.subn(r'async_commands = \{',
+                                   f'async_commands = {{issued_device_work_slot = "{slot}", '
+                                   'issued_device_work_copy_word_cost = 17 : i64, ',
+                                   original_text, count=1)
+    assert replacements == 1
+    malformed.write_text(forged, encoding='utf-8')
+    result = run(compiler, '--export-unity-artifact', malformed,
+                 '-o', late, expected=1)
+    assert 'Device work counter' in result.stderr, result.stderr
+    assert not late.exists()
+
+
+def retain_unity_fixture(source, name):
+    destination = test_root.resolve() / name
     assert not destination.is_symlink() and not destination.is_junction()
     with tempfile.TemporaryDirectory(dir=destination.parent) as backup:
-        previous = Path(backup) / 'unity-extern'
+        previous = Path(backup) / name
         if destination.exists():
             recorded = manifest(destination)['program']
             assert recorded['name'] == 'artifact_checkpoint_models'
@@ -275,6 +339,11 @@ def test_two_models(output):
         linked_extern = output / 'models-linked-extern'
         run(compiler, '--emit-linked-artifact', '--async-budget-mode=extern',
             *host, *first, *second, '-o', linked_extern)
+        linked_device_work = output / 'models-linked-device-work'
+        run(compiler, '--emit-linked-artifact', '--async-budget-mode=extern',
+            '--async-device-work-accounting', '--device-work-budget=fragment_weight=23',
+            *host, *first, *second,
+            '-o', linked_device_work)
     linked = linked.rename(output / 'models-relocated')
     text = (linked / 'artifact.mlir').read_text(encoding='utf-8')
     assert len(re.findall(r'artifact\.model\b', text)) == 2, text[:2000]
@@ -306,6 +375,7 @@ def test_two_models(output):
     assert bundled['public_abi_fingerprint'] == outsourced['public_abi_fingerprint']
     assert (embedded / 'host.uasm').read_bytes() == (external / 'host.uasm').read_bytes()
     check_async_budget_modes(output, linked, finalized, embedded, linked_extern)
+    check_issued_device_work(output, linked_device_work, finalized, embedded)
     install = 'public int TryInstallStaticTensors(Texture2D[] textures)'
     assert install not in (embedded / 'binding.cs').read_text(encoding='utf-8')
     binding = (external / 'binding.cs').read_text(encoding='utf-8')
@@ -414,4 +484,5 @@ if __name__ == '__main__':
         test_host_only(output)
         test_two_models(output)
         test_device(output)
-        retain_unity_fixture(output / 'bundle-extern')
+        retain_unity_fixture(output / 'bundle-extern', 'unity-extern')
+        retain_unity_fixture(output / 'bundle-device-work', 'unity-extern-device-work')

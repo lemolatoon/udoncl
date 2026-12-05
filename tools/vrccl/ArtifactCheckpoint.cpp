@@ -1,4 +1,5 @@
 #include "ArtifactCheckpoint.h"
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
@@ -13,6 +14,47 @@ using namespace llvm;
 namespace udoncl {
 namespace {
 namespace artifact = vrc::artifact;
+
+LogicalResult verifyIssuedDeviceWork(ModuleOp host,
+                                     const json::Object &manifest,
+                                     bool finalized) {
+  const auto *program = manifest.getObject("program");
+  const auto *commands =
+      program ? program->getObject("async_commands") : nullptr;
+  const auto *slot =
+      commands ? commands->get("issued_device_work_slot") : nullptr;
+  const auto *copyCost =
+      commands ? commands->get("issued_device_work_copy_word_cost") : nullptr;
+  bool tracked = static_cast<bool>(
+      host->getAttrOfType<UnitAttr>(::vrc::kTrackIssuedDeviceWorkAttr));
+  if (!slot && !copyCost && !tracked)
+    return success();
+  if (!tracked || !slot ||
+      slot->getAsString() != ::vrc::kIssuedDeviceWorkSlot || !copyCost ||
+      copyCost->getAsInteger().value_or(0) <= 0)
+    return host.emitError(
+        "Device work counter metadata must match the Host instrumentation");
+  if (!finalized)
+    return success();
+
+  auto data = host->getAttrOfType<ArrayAttr>("udonasm.data");
+  auto hasPublicSlot = [&](StringRef name, StringRef type) {
+    return data && llvm::any_of(data, [&](Attribute entry) {
+             auto dictionary = dyn_cast<DictionaryAttr>(entry);
+             if (!dictionary || !dictionary.getAs<UnitAttr>("public"))
+               return false;
+             auto slotName = dictionary.getAs<StringAttr>("name");
+             auto slotType = dictionary.getAs<StringAttr>("type");
+             return slotName && slotName.getValue() == name && slotType &&
+                    slotType.getValue() == type;
+           });
+  };
+  if (!hasPublicSlot(::vrc::kIssuedDeviceWorkSlot, "SystemInt64") ||
+      !hasPublicSlot(::vrc::kIssuedDeviceWorkActiveSlot, "SystemBoolean"))
+    return host.emitError(
+        "Device work counter requires both finalized Host slots");
+  return success();
+}
 
 Attribute toAttribute(const json::Value &value, Builder &builder);
 
@@ -190,6 +232,8 @@ createArtifactCheckpoint(bool finalized, ModuleOp host, ModuleOp device,
                          ArrayAttr staticTensors, bool includeIntermediateIR,
                          ArrayRef<ArtifactDiagnosticIR> diagnostics,
                          artifact::AsyncBudgetMode budgetMode) {
+  if (failed(verifyIssuedDeviceWork(host, manifest, finalized)))
+    return failure();
   Location loc = UnknownLoc::get(host.getContext());
   Builder builder(host.getContext());
   OwningOpRef<ModuleOp> root = ModuleOp::create(loc);
@@ -370,6 +414,8 @@ readArtifactCheckpoint(StringRef path, std::optional<bool> requireFinalized,
     result.package.emitError("invalid compiler options in artifact package");
     return failure();
   }
+  if (failed(verifyIssuedDeviceWork(result.host, result.manifest, finalized)))
+    return failure();
   bool linkedModels =
       result.manifest.getBoolean("onnx_linked_models").value_or(false);
   result.manifest.erase("onnx_linked_models");

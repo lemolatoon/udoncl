@@ -15,5 +15,8 @@ namespace Udoncl.Runtime
 
         /// <summary>Records the elapsed processing time of an asynchronous readback.</summary>
         public abstract void ChargeReadback(int elapsedMicroseconds);
+
+        /// <summary>Records estimated Device work submitted by the binding.</summary>
+        public virtual void ChargeDeviceWork(long estimatedUnits) { }
     }
 }

@@ -1,3 +1,4 @@
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "VRC/ABI/Manifest/Boundary.h"
 #include "VRC/ABI/Manifest/BindingSource.h"
 #include "VRC/ABI/Manifest/UdonSharpABI.h"
@@ -290,6 +291,10 @@ cl::opt<bool> emitNativeDevice(
 cl::opt<bool> emitLinkedArtifact(
     "emit-linked-artifact",
     cl::desc("Save the linked UdonHL Host, VRCGPU Device and package"));
+cl::opt<bool> asyncDeviceWorkAccounting(
+    "async-device-work-accounting",
+    cl::desc("Instrument Host slices to report estimated issued Device work "
+             "to the external async frame budget provider"));
 cl::opt<bool> finalizeArtifact(
     "finalize-artifact",
     cl::desc(
@@ -3423,7 +3428,7 @@ LogicalResult resumeArtifact(MLIRContext &context) {
   if (failed(checkpoint))
     return failure();
   auto &manifest = checkpoint->manifest;
-  const auto *program = manifest.getObject("program");
+  auto *program = manifest.getObject("program");
   std::string texelFormat =
       program->getString("texel_format").value_or("rgba8_unorm").str();
   bool usesCopy =
@@ -3480,9 +3485,14 @@ LogicalResult resumeArtifact(MLIRContext &context) {
         checkpoint->captureSites, checkpoint->staticTensors, texelFormat,
         sourceForTensor, includeIR, {}, std::move(externalFiles), budgetMode);
   }
-  if (budgetMode == AsyncBudgetMode::Extern)
-    (*manifest.getObject("program")->getObject(
-        "async_commands"))["frame_budget_mode"] = "extern";
+  if (auto *commands = program->getObject("async_commands")) {
+    if (budgetMode == AsyncBudgetMode::Extern) {
+      (*commands)["frame_budget_mode"] = "extern";
+    } else {
+      commands->erase("issued_device_work_slot");
+      commands->erase("issued_device_work_copy_word_cost");
+    }
+  }
   auto selected = selectExternalStaticTensors(checkpoint->package);
   if (failed(selected))
     return failure();
@@ -3563,6 +3573,16 @@ int main(int argc, char **argv) {
       !configureArtifact) {
     errs() << "--async-budget-mode requires --emit-linked-artifact or "
               "--configure-artifact\n";
+    return 1;
+  }
+  if (asyncDeviceWorkAccounting && !emitLinkedArtifact) {
+    errs()
+        << "--async-device-work-accounting requires --emit-linked-artifact\n";
+    return 1;
+  }
+  if (asyncDeviceWorkAccounting && asyncBudgetMode != AsyncBudgetMode::Extern) {
+    errs() << "--async-device-work-accounting requires "
+              "--async-budget-mode=extern\n";
     return 1;
   }
   if (configureArtifact && !asyncBudgetMode.getNumOccurrences()) {
@@ -4394,12 +4414,23 @@ int main(int argc, char **argv) {
     // After the async effects fix the export ABI: Device commands become
     // enqueue-only and yield by slice budget instead of one frame each.
     phase("schedule-device-work");
+    int64_t issuedDeviceWorkCopyWordCost = 0;
     {
       if (failed(attachDeviceFragmentCosts(*module, unityDeviceConfigs)))
         return 1;
       ::vrc::ScheduleUdonDeviceWorkPassOptions budget;
       if (failed(readDeviceWorkBudget(*unityConfig, budget, frameBudget)))
         return 1;
+      if (asyncDeviceWorkAccounting) {
+        int64_t fragmentWeight = budget.fragmentWeight;
+        if (fragmentWeight < 0 ||
+            fragmentWeight == std::numeric_limits<int64_t>::max()) {
+          errs() << "Device work accounting fragment_weight is out of range\n";
+          return 1;
+        }
+        issuedDeviceWorkCopyWordCost = fragmentWeight + 1;
+        budget.trackIssuedDeviceWork = true;
+      }
       PassManager deviceWork(&context);
       deviceWork.addPass(::vrc::createScheduleUdonDeviceWorkPass(budget));
       if (failed(deviceWork.run(*module)) || failed(verify(*module)))
@@ -4514,8 +4545,12 @@ int main(int argc, char **argv) {
            evaluatedConstructor.getAs<IntegerAttr>("residual_commands")
                .getInt()}};
     }
-    if (usesAsyncCommands)
-      (*manifest["program"].getAsObject())["async_commands"] = json::Object{
+    if (asyncDeviceWorkAccounting && !usesAsyncCommands) {
+      errs() << "Device work accounting requires async commands\n";
+      return 1;
+    }
+    if (usesAsyncCommands) {
+      json::Object commands{
           {"completion_status_slot", "__udoncl_async_completion_status"},
           {"pending_object_slot", "__udoncl_async_pending_object"},
           {"pending_yield_slot", "__udoncl_async_pending_yield"},
@@ -4532,6 +4567,14 @@ int main(int argc, char **argv) {
           {"frame_budget_microseconds", frameBudget.microseconds},
           {"frame_continuation_limit", frameBudget.continuations},
       };
+      if (asyncDeviceWorkAccounting) {
+        commands["issued_device_work_slot"] = ::vrc::kIssuedDeviceWorkSlot;
+        commands["issued_device_work_copy_word_cost"] =
+            issuedDeviceWorkCopyWordCost;
+      }
+      (*manifest["program"].getAsObject())["async_commands"] =
+          std::move(commands);
+    }
     auto *device = manifest["device"].getAsObject();
     if (!device) {
       errs() << "Unity library manifest is missing its Device section\n";

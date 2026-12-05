@@ -1,5 +1,6 @@
 #include "VRC/Conversion/Passes.h"
 #include "HostStorageCapacityInternal.h"
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "VRC/ABI/Manifest/UdonSharpABI.h"
 #include "VRC/Analysis/HostStorageLiveness.h"
 #include "VRC/Conversion/HostStorageCapacity.h"
@@ -581,6 +582,10 @@ public:
         failed(planVaStack()))
       return failure();
     planDispatchMaterials();
+    if (module->hasAttr(kTrackIssuedDeviceWorkAttr)) {
+      addSlot(kIssuedDeviceWorkSlot, "SystemInt64", "null", true);
+      addSlot(kIssuedDeviceWorkActiveSlot, "SystemBoolean", "null", true);
+    }
     if (module->hasAttr("vrc.debug_compiler_phases")) {
       llvm::errs() << "udonclc-scalar-lowering=raw-memory-planned"
                    << " raw_heap_bytes=" << rawHeapBytes << "\n";
@@ -3681,6 +3686,7 @@ private:
                     true);
             emitWordFillBlit(transfer.getLoc(), materialSlot.getValue(),
                              destination, offset, size, pointer, size);
+            emitIssuedDeviceWork(transfer);
             addSlot("__udoncl_completed_event", "SystemInt32", "0", false);
             emitCopy(transfer.getLoc(), "__udoncl_completed_event", event);
             patched = emitJump(transfer.getLoc(), 0);
@@ -4254,6 +4260,7 @@ private:
               dispatch.getLoc(),
               "VRCSDKBaseVRCGraphics.__Blit__UnityEngineTexture_"
               "UnityEngineRenderTexture_UnityEngineMaterial__SystemVoid");
+          emitIssuedDeviceWork(dispatch);
           if (auto site = dispatch->getAttrOfType<IntegerAttr>(
                   "vrc.unity_dispatch_capture_site"))
             emitDispatchCapture(location, destination, site.getInt());
@@ -4325,6 +4332,7 @@ private:
             emitTransferBlit(copy.getLoc(), source, destination,
                              materialSlot.getValue());
           }
+          emitIssuedDeviceWork(copy);
           std::string event = valueSlots.lookup(copy.getEvent());
           if (event.empty())
             return copy.emitError("Unity buffer copy has no event slot");
@@ -4378,6 +4386,7 @@ private:
                            offset, size, pointer, pattern,
                            patternBytes ? std::optional<int>(*patternBytes / 4)
                                         : std::nullopt);
+          emitIssuedDeviceWork(fill);
           addSlot("__udoncl_completed_event", "SystemInt32", "0", false);
           emitCopy(fill.getLoc(), "__udoncl_completed_event", event);
           continue;
@@ -7760,7 +7769,7 @@ private:
   // copy material, whose shader leaves every texel outside the destination
   // word range [first, first + count) untouched. A fill or a small upload
   // therefore rewrites only its own words and never reads back the surface.
-  static constexpr int kTransferPatternWords = 32;
+  static constexpr int kTransferPatternWords = kDeviceUploadPatchWords;
   static constexpr int kTransferPatchBytes = 4 * kTransferPatternWords;
 
   void emitSetTransferInteger(Location location, StringRef material,
@@ -7879,6 +7888,48 @@ private:
     emitExtern(location, "VRCSDKBaseVRCGraphics.__Blit__UnityEngineTexture_"
                          "UnityEngineRenderTexture_UnityEngineMaterial_"
                          "SystemInt32__SystemVoid");
+  }
+
+  void emitIssuedDeviceWork(Operation *command) {
+    auto cost = command->getAttrOfType<IntegerAttr>(kIssuedDeviceWorkAttr);
+    if (!module->hasAttr(kTrackIssuedDeviceWorkAttr) || !cost ||
+        cost.getInt() <= 0)
+      return;
+
+    Location location = command->getLoc();
+    auto skipIfFalse = [&](StringRef condition) {
+      emitPush(location, condition);
+      Operation *jump = create(
+          location, vm::JumpIfFalseOp::getOperationName(),
+          {builder.getNamedAttr("target", builder.getI64IntegerAttr(0))});
+      address += 8;
+      return jump;
+    };
+    Operation *inactive = skipIfFalse(kIssuedDeviceWorkActiveSlot);
+    constexpr StringLiteral amount = "__udoncl_issued_device_work_amount";
+    constexpr StringLiteral overflow = "__udoncl_issued_device_work_overflow";
+    addSlot(amount, "SystemInt64", "null", false);
+    addSlot(overflow, "SystemBoolean", "null", false);
+    emitI64Constant(location, llvm::APInt(64, cost.getInt()), amount);
+    emitPush(location, kIssuedDeviceWorkSlot);
+    emitPush(location, amount);
+    emitPush(location, kIssuedDeviceWorkSlot);
+    emitExtern(location, "SystemInt64.__op_Addition__SystemInt64_SystemInt64__"
+                         "SystemInt64");
+    // Two nonnegative signed operands can only wrap to a negative result.
+    emitI64Constant(location, llvm::APInt(64, 0), amount);
+    emitPush(location, amount);
+    emitPush(location, kIssuedDeviceWorkSlot);
+    emitPush(location, overflow);
+    emitExtern(location,
+               "SystemInt64.__op_GreaterThan__SystemInt64_SystemInt64__"
+               "SystemBoolean");
+    Operation *withinRange = skipIfFalse(overflow);
+    emitI64Constant(location, llvm::APInt(64, INT64_MAX),
+                    kIssuedDeviceWorkSlot);
+    auto done = builder.getI64IntegerAttr(static_cast<int64_t>(address));
+    inactive->setAttr("target", done);
+    withinRange->setAttr("target", done);
   }
 
   /// A word-texel transfer of a word range writes whole texels: it first

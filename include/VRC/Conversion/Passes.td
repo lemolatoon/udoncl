@@ -1413,7 +1413,9 @@ def ScheduleUdonDeviceWorkPass : Pass<"vrc-schedule-udon-device-work", "mlir::Mo
            "Estimated Udon instructions one Udon event may spend issuing "
            "Device commands before yielding">,
     Option<"fragmentWeight", "fragment-weight", "int64_t", /*default=*/"16",
-           "Device cost units charged per launched fragment">
+           "Device cost units charged per launched fragment">,
+    Option<"trackIssuedDeviceWork", "track-issued-device-work", "bool", "false",
+           "Expose issued Device work to the external async binding">
   ];
 }
 def LowerHostAsyncToNativePass : Pass<"vrc-lower-host-async-to-native", "mlir::ModuleOp"> {

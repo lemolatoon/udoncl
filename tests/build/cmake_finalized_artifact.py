@@ -63,7 +63,12 @@ udoncl_add_host_library(host host.c)
 target_include_directories(host INTERFACE "${UdonONNXRuntime_INCLUDE_DIRS}")
 set(host_libraries models host UdonONNXRuntime::UdonONNXRuntime)
 set(device_libraries UdonONNXOperators::UdonONNXOperators)
+if(REJECT_ACCOUNTING_WITHOUT_EXTERN)
+  udoncl_add_unity_library(invalid ASYNC_DEVICE_WORK_ACCOUNTING
+    HOST_LIBRARIES ${host_libraries} LIBRARIES ${device_libraries})
+endif()
 udoncl_add_unity_library(retained OMIT_INTERMEDIATE_IR
+  ASYNC_BUDGET_MODE EXTERN ASYNC_DEVICE_WORK_ACCOUNTING
   HOST_LIBRARIES ${host_libraries} LIBRARIES ${device_libraries}
   FINALIZED_ARTIFACT_DIRECTORY "${CMAKE_BINARY_DIR}/saved/finalized")
 udoncl_add_unity_library(default OMIT_INTERMEDIATE_IR
@@ -79,10 +84,13 @@ endif()
 ''', encoding='utf-8')
     run(args.cmake, '--install', args.project_build, '--prefix', sdk,
         '--component', 'UdonCLCompiler')
-    run(args.cmake, '-S', source, '-B', build, '-G', args.generator,
-        f'-DCMAKE_MAKE_PROGRAM={args.make_program}', f'-DCMAKE_PREFIX_PATH={sdk}',
-        f'-DUDONCL_CLANG_EXECUTABLE={args.clang}',
-        f'-DUDONCL_LLVM_LINK_EXECUTABLE={args.llvm_link}')
+    configure = (args.cmake, '-S', source, '-G', args.generator,
+                 f'-DCMAKE_MAKE_PROGRAM={args.make_program}', f'-DCMAKE_PREFIX_PATH={sdk}',
+                 f'-DUDONCL_CLANG_EXECUTABLE={args.clang}',
+                 f'-DUDONCL_LLVM_LINK_EXECUTABLE={args.llvm_link}')
+    run(*configure, '-B', directory / 'invalid-build', '-DREJECT_ACCOUNTING_WITHOUT_EXTERN=ON',
+        error='ASYNC_DEVICE_WORK_ACCOUNTING requires ASYNC_BUDGET_MODE EXTERN')
+    run(*configure, '-B', build)
     build_target = (args.cmake, '--build', build, '--target', 'retained')
     run(*build_target)
 
@@ -93,9 +101,14 @@ endif()
     assert len(list((checkpoint_directory / 'static-tensors').glob('*.bytes'))) == 2
     assert not (artifact / 'artifact.mlir').exists()
     assert not list(checkpoint_directory.glob('host.*.mlir'))
+    commands = json.loads((artifact / 'manifest.json').read_text(encoding='utf-8'))['program']['async_commands']
+    assert commands['frame_budget_mode'] == 'extern'
+    assert commands['issued_device_work_slot'] == '__udoncl_issued_device_work'
+    assert commands['issued_device_work_copy_word_cost'] == 17
     run(args.cmake, '--build', build, '--target', 'default')
     default = build / 'udoncl/default'
-    assert (default / 'artifact/manifest.json').is_file()
+    commands = json.loads((default / 'artifact/manifest.json').read_text(encoding='utf-8'))['program']['async_commands']
+    assert 'issued_device_work_slot' not in commands
     assert not list(default.rglob('artifact.mlir'))
 
     stamp = build / 'udoncl/retained/artifact.stamp'

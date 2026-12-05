@@ -28,6 +28,9 @@ foreach(_setting IN ITEMS BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT
     list(APPEND _library_arguments "--${_option}=${UDONCL_${_setting}}")
   endif()
 endforeach()
+if(UDONCL_ASYNC_DEVICE_WORK_ACCOUNTING)
+  list(APPEND _library_arguments --async-device-work-accounting)
+endif()
 cmake_path(ABSOLUTE_PATH UDONCL_BUILD_ROOT NORMALIZE
            OUTPUT_VARIABLE _build_root)
 cmake_path(HAS_FILENAME _build_root _has_filename)

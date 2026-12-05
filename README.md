@@ -251,6 +251,16 @@ synchronous execution and readback processing. The provider must stay live
 until accepted work completes. Keep arrays passed to asynchronous exports
 stable until completion, because the first slice may run on a later frame.
 
+For applications that budget GPU submissions, add
+`ASYNC_DEVICE_WORK_ACCOUNTING` alongside `ASYNC_BUDGET_MODE EXTERN`. The
+equivalent frontend flag is `--async-device-work-accounting`. An instrumented
+binding reports estimated submitted Device work through `ChargeDeviceWork`
+before ending the slice. The estimate uses the compiler's existing Device
+work units for dispatches, copies and transfers. The provider can use it to
+admit later slices in the same frame. The work belongs to the frame in which
+the binding submits it. To add accounting to a library, regenerate its linked
+checkpoint so the Host contains the work counter.
+
 ### Host C library
 
 Host C sees only freestanding headers by default. `find_package(UdonLibC 0.1

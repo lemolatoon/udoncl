@@ -40,6 +40,7 @@
 // awaited, and transfers still drain the single command slot before the next
 // one is published. A checkpoint carries no Device dependence.
 #include "VRC/Conversion/Passes.h"
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -95,11 +96,12 @@ std::optional<int64_t> constantI32(Value value) {
   return std::nullopt;
 }
 
+constexpr int64_t kScaledCostLimit = int64_t(1) << 50;
+
 int64_t saturatingMultiply(int64_t left, int64_t right) {
-  constexpr int64_t limit = int64_t(1) << 50;
   if (left <= 0 || right <= 0)
     return 0;
-  return left > limit / right ? limit : left * right;
+  return left > kScaledCostLimit / right ? kScaledCostLimit : left * right;
 }
 
 /// Value of kernel argument `index` at a dispatch site: the constant scalar
@@ -126,21 +128,26 @@ std::optional<int64_t> argumentValue(runtime::DispatchOp dispatch,
   return std::max<int64_t>(fallback, 0);
 }
 
+int64_t transferCost(Value byteSize, int64_t wordCost, int64_t fallbackWords) {
+  std::optional<int64_t> bytes = constantI32(byteSize);
+  int64_t words = bytes ? (*bytes + 3) / 4 : fallbackWords;
+  return saturatingMultiply(std::max<int64_t>(words, 1), wordCost);
+}
+
 /// Static Device cost of one command in texel-load units. Returns failure
 /// for a malformed `vrc.fragment_cost` declaration.
 FailureOr<int64_t> deviceCost(Operation *command, int64_t fragmentWeight) {
   if (auto copy = dyn_cast<runtime::BufferCopyOp>(command)) {
     // A copy is a Blit of the destination words: one load per fragment.
-    std::optional<int64_t> bytes = constantI32(copy.getByteSize());
-    int64_t words = bytes ? (*bytes + 3) / 4 : 131072;
-    return saturatingMultiply(std::max<int64_t>(words, 1), fragmentWeight + 1);
+    return transferCost(copy.getByteSize(), fragmentWeight + 1, 131072);
   }
   if (auto fill = dyn_cast<runtime::BufferFillOp>(command)) {
     // A fill is a Blit of the destination words that loads nothing.
-    std::optional<int64_t> bytes = constantI32(fill.getByteSize());
-    int64_t words = bytes ? (*bytes + 3) / 4 : 131072;
-    return saturatingMultiply(std::max<int64_t>(words, 1), fragmentWeight);
+    return transferCost(fill.getByteSize(), fragmentWeight, 131072);
   }
+  if (auto upload = dyn_cast<runtime::BufferUploadOp>(command))
+    return transferCost(upload.getByteSize(), fragmentWeight,
+                        kDeviceUploadPatchWords);
   auto dispatch = cast<runtime::DispatchOp>(command);
   int64_t fragments = 1;
   for (int32_t extent : dispatch.getGlobalSize())
@@ -158,7 +165,7 @@ FailureOr<int64_t> deviceCost(Operation *command, int64_t fragmentWeight) {
     auto perArgument = declared.getAs<ArrayAttr>("per_argument");
     if (!fixed || fixed.getInt() < 0)
       return failure();
-    loads = fixed.getInt();
+    loads = std::min(fixed.getInt(), kScaledCostLimit);
     if (activeTerms) {
       int64_t product = 1;
       for (Attribute term : activeTerms) {
@@ -187,7 +194,8 @@ FailureOr<int64_t> deviceCost(Operation *command, int64_t fragmentWeight) {
               : std::nullopt;
       if (!value)
         return failure();
-      loads += saturatingMultiply(*value, unit.getInt());
+      loads = std::min(loads + saturatingMultiply(*value, unit.getInt()),
+                       kScaledCostLimit);
     }
   }
   return saturatingMultiply(fragments, fragmentWeight) +
@@ -209,6 +217,32 @@ struct ScheduleUdonDeviceWorkPass
       module.emitError("Device work slice budgets must be in [1, 2^30] and "
                        "the fragment weight non-negative");
       return signalPassFailure();
+    }
+    if (fragmentWeight == INT64_MAX) {
+      module.emitError("Device work copy weight is not representable");
+      return signalPassFailure();
+    }
+
+    if (trackIssuedDeviceWork) {
+      module->setAttr(kTrackIssuedDeviceWorkAttr, UnitAttr::get(context));
+      auto wide = IntegerType::get(context, 64);
+      // Synchronous helpers may issue work inside an admitted async slice.
+      // Scalar lowering counts their draws only while the binding is active.
+      WalkResult annotated = module.walk([&](Operation *operation) {
+        if (!isDeviceCommand(operation) &&
+            !isa<runtime::BufferUploadOp>(operation))
+          return WalkResult::advance();
+        FailureOr<int64_t> cost = deviceCost(operation, fragmentWeight);
+        if (failed(cost)) {
+          operation->emitError("malformed vrc.fragment_cost declaration");
+          return WalkResult::interrupt();
+        }
+        operation->setAttr(kIssuedDeviceWorkAttr,
+                           IntegerAttr::get(wide, *cost));
+        return WalkResult::advance();
+      });
+      if (annotated.wasInterrupted())
+        return signalPassFailure();
     }
 
     // Charge every Device command issued by a may-suspend function, and turn
@@ -262,7 +296,11 @@ struct ScheduleUdonDeviceWorkPass
     SmallVector<std::pair<int64_t, int64_t>> costs;
     int64_t totalDevice = 0, totalHost = 0;
     for (Operation *command : commands) {
-      FailureOr<int64_t> device = deviceCost(command, fragmentWeight);
+      FailureOr<int64_t> device =
+          trackIssuedDeviceWork
+              ? command->getAttrOfType<IntegerAttr>(kIssuedDeviceWorkAttr)
+                    .getInt()
+              : deviceCost(command, fragmentWeight);
       if (failed(device)) {
         command->emitError("malformed vrc.fragment_cost declaration");
         return signalPassFailure();
