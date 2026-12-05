@@ -159,7 +159,9 @@ def main():
 def run_tests(clang, runtime, executable, objects, modules):
     if sys.platform == 'win32':
         executable = executable.with_suffix('.exe')
-    run([clang, *runtime, *objects, '-o', executable])
+    # The native math assertions use the system libm as their reference.
+    math_library = ['-lm'] if sys.platform.startswith('linux') else []
+    run([clang, *runtime, *objects, '-o', executable, *math_library])
     result = subprocess.run([str(executable)], text=True, capture_output=True)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)

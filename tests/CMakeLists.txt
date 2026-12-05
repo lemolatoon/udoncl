@@ -1084,6 +1084,15 @@ add_test(NAME lfm2-chat-host
     "${PROJECT_BINARY_DIR}/tests/lfm2-chat-host"
     "${CMAKE_C_COMPILER}"
 )
+# Publish each pinned cache entry once before any parallel LFM2 consumers.
+add_test(NAME lfm2-prepare-model
+  COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/scripts/fetch_lfm2_onnx.py")
+set_tests_properties(lfm2-prepare-model PROPERTIES TIMEOUT 1800
+  FIXTURES_SETUP lfm2-pinned-model)
+add_test(NAME lfm2-prepare-tokenizer
+  COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/scripts/fetch_lfm2_tokenizer.py")
+set_tests_properties(lfm2-prepare-tokenizer PROPERTIES TIMEOUT 1800
+  FIXTURES_SETUP lfm2-pinned-tokenizer)
 # The ONNX Runtime chat oracle of the real-model lfm2-chat Unity gate
 # (scripts/tinyllama_gates.py), pinned against lfm2_real_onnx.py's reply.
 add_test(NAME lfm2-chat-oracle
@@ -1092,7 +1101,11 @@ add_test(NAME lfm2-chat-oracle
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/lfm2-chat-oracle"
 )
-set_tests_properties(lfm2-chat-oracle PROPERTIES TIMEOUT 1800)
+set_tests_properties(lfm2-chat-oracle PROPERTIES TIMEOUT 1800
+  FIXTURES_REQUIRED "lfm2-pinned-model;lfm2-pinned-tokenizer")
+set_tests_properties(lfm2-tokenizer-tables lfm2-tokenizer-oracle
+  lfm2-tokenizer-chat udontokenizers-cmake-byte-level lfm2-chat-host
+  PROPERTIES FIXTURES_REQUIRED lfm2-pinned-tokenizer)
 add_test(NAME water-md-reference
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_reference.py"
@@ -1584,7 +1597,8 @@ add_test(NAME lfm2-chat-unity-library
     --llvm-link "${VRC_TEST_LLVM_LINK}"
     --onnx-frontend $<TARGET_FILE:udoncl-onnx-frontend>
 )
-set_tests_properties(lfm2-chat-unity-library PROPERTIES TIMEOUT 2400)
+set_tests_properties(lfm2-chat-unity-library PROPERTIES TIMEOUT 2400
+  FIXTURES_REQUIRED "lfm2-pinned-model;lfm2-pinned-tokenizer")
 
 if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   if(NOT WIN32)
@@ -2175,5 +2189,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
       "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}"
       "${PROJECT_BINARY_DIR}/tests/lfm2-real-onnx")
-  set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400)
+  set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400
+    FIXTURES_REQUIRED lfm2-pinned-model)
 endif()

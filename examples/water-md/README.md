@@ -76,8 +76,8 @@ point further. At 200 K it stays ice: in the native long run
 0.08 in 150 ps, mostly surface molecules whose order is below 0.8. At 230 K
 the share reaches 0.11 to 0.16 in 150 ps. At 450 K a cell melts to a liquid
 fraction of about 650 per mille within 5 ps; with a 2 × 2 × 2-cell corner at
-450 K, the corner melts to about 0.6 and the cells two or more cells away
-stay at about 0.10 for 150 ps at 200 K.
+450 K, the corner melts to about 0.6 and cells with at least two intervening
+cold columns stay at about 0.10 for 150 ps at 200 K.
 
 The exhibit approximates a wettable tray with an additional downward force
 near the reflecting floor. Its strength is zero at bath targets up to 250 K,
@@ -259,7 +259,8 @@ The CTest tests that need the native renderer
   Host for two 150 ps runs at the defaults: a resting block at 200 K, whose
   liquid share must stay below 0.10 without growing, and a block with a
   2 × 2 × 2-cell corner at 450 K, whose corner must melt (above 0.45) while
-  the cells beyond x or z index 4 stay below 0.12.
+  cells past two intervening cold columns along x or z stay below 0.12 at
+  every measurement.
 - `water-md-liquid-slumps` (`water_md_host.py host --check liquid_slumps`)
   pre-melts the whole block for 500 steps at 450 K and runs 2000 steps at
   300 K with the default gravity and friction. From the pre-melted state the

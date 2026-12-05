@@ -410,7 +410,8 @@ void specializeHelpers(ModuleOp module, SymbolTable &symbols,
       std::vector<std::set<int64_t>> key;
       for (const auto &[launch, argument] : launches) {
         std::set<int64_t> ids;
-        for (const auto &[path, id] : *knownCases(launch, argument))
+        auto cases = knownCases(launch, argument);
+        for (const auto &[path, id] : *cases)
           if (pathEntersThrough(path, name, entries))
             ids.insert(id);
         key.push_back(std::move(ids));

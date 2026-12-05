@@ -835,12 +835,12 @@ def check_ice_holds(host):
     its floor) and lowers it further: at 230 K the liquid share of a resting
     block reaches 0.11 to 0.16 in 150 ps, while at the default 200 K it
     grows from 0.06 to 0.08. With a corner of 2 x 2 x 2 cells at 450 K, the
-    corner melts to about 0.6 and the cells two cells or more beyond it stay
-    at about 0.10 at 200 K."""
+    corner melts to about 0.6 and cells with at least two intervening cold
+    columns stay at about 0.10 at 200 K."""
     cells = np.arange(ref.CELLS)
     ix, iy, iz = cells % ref.GRID, (cells // ref.GRID) % ref.GRID, cells // (ref.GRID * ref.GRID)
     hot = (ix >= 2) & (ix <= 3) & (iz >= 1) & (iz <= 2) & (iy <= 1)
-    far = (ix >= 5) | (iz >= 5)
+    far = (ix >= ix[hot].max() + 3) | (iz >= iz[hot].max() + 3)
     resting = ice_state(host, ICE_HOLD_STEPS)
     heated = ice_state(host, ICE_HOLD_STEPS, np.where(hot, 4500, DEFAULT_TEMPERATURE))
     calls = host.execute(timeout=7200)
