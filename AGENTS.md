@@ -2,6 +2,15 @@
 
 These rules apply to the entire repository.
 
+## Compiler Changes
+
+- Keep the compiler driver responsible for inputs, options, and pass
+  orchestration. Implement compiler transformations as independent passes
+  instead of adding transformation logic to the driver.
+- For behavioral changes, add and run a focused regression test before
+  implementing the change. Confirm it fails for the expected reason, then
+  implement the change and confirm the test passes.
+
 ## Blender MCP
 
 - Use Blender MCP by default for Blender scene inspection and renders. Keep
