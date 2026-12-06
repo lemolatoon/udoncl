@@ -1,7 +1,7 @@
 add_mlir_library(VRCConversionDevice DISABLE_INSTALL HighLevelToVRCGPU.cpp GatherToVRCGPU.cpp
   ProveSynthesizedGatherKernels.cpp AssignSynthesizedKernelIds.cpp
-  CheckSynthesizedKernelTextureCapacity.cpp
+  CheckSynthesizedKernelTextureCapacity.cpp DevicePartition.cpp
   DEPENDS VRCBoundaryPassIncGen
-  LINK_LIBS PUBLIC VRCDialectVRCGPU MLIRGPUDialect MLIRArithDialect MLIRMemRefDialect MLIRSCFDialect MLIRMathDialect MLIRFuncDialect MLIRPass
+  LINK_LIBS PUBLIC VRCConversionVRC VRCDialectVRCGPU VRCDialectVRC MLIRGPUDialect MLIRArithDialect MLIRMemRefDialect MLIRSCFDialect MLIRMathDialect MLIRFuncDialect MLIRPass
   MLIRTransforms)
 vrc_configure_target(VRCConversionDevice)

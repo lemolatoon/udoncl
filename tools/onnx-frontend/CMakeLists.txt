@@ -5,6 +5,7 @@ target_link_libraries(udoncl-onnx-frontend PRIVATE
   VRCONNXToUdonHost
   VRCONNXHostMetadata
   VRCDialectUdonHL
+  VRCDialectVRCGPU
   ONNXMLIR::Frontend
   MLIROptLib
   MLIRRegisterAllPasses

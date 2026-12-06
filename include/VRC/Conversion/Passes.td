@@ -310,6 +310,14 @@ def SplitONNXOversizedBatchedProductsPass : Pass<"udoncl-split-onnx-oversized-ba
     batches.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect"];
+  let options = [
+    Option<"deviceCostBudget", "device-cost-budget", "int64_t", "0",
+           "Estimate compact query-row blocks for an explicit Unity target budget">,
+    Option<"fragmentWeight", "fragment-weight", "int64_t", "16",
+           "Device work units charged per fragment">,
+    Option<"deviceTexelFormat", "device-texel-format", "std::string", "\"rgba8_unorm\"",
+           "Physical Device texel format for the target">,
+  ];
 }
 def DecomposeONNXGemmPass : Pass<"udoncl-decompose-onnx-gemm", "mlir::ModuleOp"> {
   let summary = "Write an ONNX Gemm as MatMul, Mul and Add";
@@ -1394,6 +1402,12 @@ def ScheduleUdonDeviceWorkPass : Pass<"vrc-schedule-udon-device-work", "mlir::Mo
     the check compares the sums it just stored, which need not saturate
     because a full slice yields at once and the yield resets both budgets.
 
+    With pre-launch-device-budget, Device cost is checked before each
+    command using the running counter along the actual Host control-flow path.
+    Exact fits proceed, and commands larger than the budget run in a separate
+    slice. Only may-suspend code gains these checkpoints. The Host cost
+    remains checked at the original complete-at-issue awaits.
+
     The Device cost is counted in texel-load units: `fragment-weight` units
     per launched fragment plus one unit per texel load, with loads per
     fragment taken from an optional `vrc.fragment_cost` dispatch attribute
@@ -1414,6 +1428,8 @@ def ScheduleUdonDeviceWorkPass : Pass<"vrc-schedule-udon-device-work", "mlir::Mo
            "Device commands before yielding">,
     Option<"fragmentWeight", "fragment-weight", "int64_t", /*default=*/"16",
            "Device cost units charged per launched fragment">,
+    Option<"preLaunchDeviceBudget", "pre-launch-device-budget", "bool", "false",
+           "Enforce the Device budget before issuing work in may-suspend Host code">,
     Option<"trackIssuedDeviceWork", "track-issued-device-work", "bool", "false",
            "Expose issued Device work to the external async binding">
   ];
@@ -1511,6 +1527,27 @@ def RaiseGatherDevicePass : Pass<"vrc-raise-gather-device", "mlir::ModuleOp"> {
   let summary = "Prove fixed global-buffer gather bounds, loop bounds and exclusive scalar output ownership";
   let dependentDialects = ["mlir::func::FuncDialect", "mlir::memref::MemRefDialect", "mlir::arith::ArithDialect", "mlir::math::MathDialect", "mlir::gpu::GPUDialect"];
 }
+def PlanDevicePartitionsPass : Pass<"vrc-plan-device-partitions", "mlir::ModuleOp"> {
+  let summary = "Plan bounded draws for proven independent Device output regions";
+  let description = [{
+    Considers the `vrc.dispatch` commands of a nested Host module and the
+    matching structured GPU kernels of a nested Device module. Estimates
+    every compact tile and the assembly draw before recording a plan.
+  }];
+  let options = [
+    Option<"deviceCost", "device-cost", "int64_t", "0",
+           "Maximum modeled work per draw, or zero to disable partitioning">,
+    Option<"fragmentWeight", "fragment-weight", "int64_t", "16",
+           "Modeled work per launched logical word">
+  ];
+}
+
+def MaterializeDevicePartitionsPass : Pass<"vrc-materialize-device-partitions", "mlir::ModuleOp"> {
+  let summary = "Create compact Device kernels, buffers, and Host dispatches from partition plans";
+  let dependentDialects = ["mlir::arith::ArithDialect", "mlir::gpu::GPUDialect",
+                           "mlir::memref::MemRefDialect", "mlir::scf::SCFDialect"];
+}
+
 def ProveSynthesizedGatherKernelsPass : Pass<"vrc-prove-synthesized-gather-kernels", "mlir::ModuleOp"> {
   let summary = "Prove the buffer bounds and output ownership of compiler-synthesized gather kernels";
   let description = [{

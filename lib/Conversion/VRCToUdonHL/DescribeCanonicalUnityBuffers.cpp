@@ -128,6 +128,18 @@ struct DescribeCanonicalUnityBuffersPass
           builder.getNamedAttr("id",
                                builder.getI64IntegerAttr(textureId.getInt())),
       };
+      auto width = entry.getAs<IntegerAttr>("texture_width");
+      auto height = entry.getAs<IntegerAttr>("texture_height");
+      if (entry.get("texture_width") || entry.get("texture_height")) {
+        if (isPublic.getValue() || !width || !height || width.getInt() < 1 ||
+            height.getInt() < 1 || width.getInt() > 8192 ||
+            height.getInt() > 8192 ||
+            width.getInt() * height.getInt() * 4 != capacity.getInt())
+          return module.emitError(
+              "invalid compact private Unity texture shape");
+        fields.push_back(builder.getNamedAttr("texture_width", width));
+        fields.push_back(builder.getNamedAttr("texture_height", height));
+      }
       if (isPublic.getValue()) {
         auto publicName = entry.getAs<StringAttr>("name");
         auto dataType = entry.getAs<StringAttr>("data_type");

@@ -7,6 +7,20 @@ import subprocess
 import tempfile
 
 
+def attention_partition_pass(device_work_budget, device_texel_format):
+    option = '--udoncl-split-onnx-oversized-batched-products'
+    if not device_work_budget:
+        return option
+    settings = dict(part.split('=', 1) for part in device_work_budget.split(','))
+    if 'device_cost' not in settings:
+        return option
+    return (
+        f'{option}=device-cost-budget={int(settings["device_cost"])} '
+        f'fragment-weight={int(settings.get("fragment_weight", "16"))} '
+        f'device-texel-format={device_texel_format}'
+    )
+
+
 def canonicalize(
     model,
     output,
@@ -19,6 +33,8 @@ def canonicalize(
     dimension_bounds=(),
     dimension_aliases=(),
     model_name='model',
+    device_work_budget='',
+    device_texel_format='rgba8_unorm',
 ):
     model = model.resolve()
     output = output.resolve()
@@ -74,7 +90,7 @@ def canonicalize(
                 '--udoncl-decompose-onnx-rotary-embedding',
                 '--udoncl-decompose-onnx-group-query-attention',
                 '--udoncl-infer-onnx-shapes',
-                '--udoncl-split-onnx-oversized-batched-products',
+                attention_partition_pass(device_work_budget, device_texel_format),
                 '--udoncl-bound-onnx-shape-operands',
                 '--udoncl-simplify-onnx-empty-concat',
                 '--udoncl-simplify-onnx-views',
@@ -137,6 +153,9 @@ def main():
     parser.add_argument('--lower-to-host', action='store_true')
     parser.add_argument('--static-data-directory', type=Path)
     parser.add_argument('--host-metadata', type=Path)
+    parser.add_argument('--device-work-budget', default='')
+    parser.add_argument('--device-texel-format', default='rgba8_unorm',
+                        choices=('rgba8_unorm', 'rgba32_float'))
     parser.add_argument('--model-name', default='model',
                         help='the name udononnxCreateSession names the '
                         'model by')
@@ -148,8 +167,10 @@ def main():
                      args.static_data_directory, args.host_metadata,
                      dimension_bounds=args.dimension_bound,
                      dimension_aliases=args.dimension_alias,
-                     model_name=args.model_name)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+                     model_name=args.model_name,
+                     device_work_budget=args.device_work_budget,
+                     device_texel_format=args.device_texel_format)
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 
 

@@ -1,12 +1,19 @@
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Dialect/VRCGPU/VRCGPUDialect.h"
 #include "VRC/Dialect/VRCGPU/GatherLimits.h"
 
+#include "ONNXHostFusion.h"
+#include "ONNXHostPlan.h"
 #include "ONNXRewriteSupport.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/MathExtras.h"
+
+#include <utility>
 
 using namespace mlir;
 
@@ -117,10 +124,94 @@ std::optional<Chain> matchChain(Operation *first, ArrayRef<int64_t> lead,
   }
 }
 
+/// Unlike batch slicing, query slicing must distinguish a MatMul input's
+/// contraction axis from the query axis. The matching chain already proves
+/// that its intermediates have one user and retain the scores' shape.
+std::optional<llvm::DenseSet<Value>> queryInputs(const Chain &chain,
+                                                 int64_t rank, int64_t rows) {
+  Value lhs = chain.operations.front()->getOperand(0);
+  auto lhsType = cast<RankedTensorType>(lhs.getType());
+  if (lhsType.getRank() < 2 ||
+      lhsType.getDimSize(lhsType.getRank() - 2) != rows)
+    return std::nullopt;
+  llvm::DenseSet<Value> inputs{lhs};
+  Value current = chain.operations.front()->getResult(0);
+  bool hasSoftmax = false;
+  for (Operation *operation :
+       ArrayRef(chain.operations).drop_front().drop_back()) {
+    if (named(operation, "onnx.Softmax")) {
+      int64_t axis =
+          onnx_rewrite::integerAttribute(operation, "axis").value_or(-1);
+      if (axis != -1 && axis != rank - 1)
+        return std::nullopt;
+      hasSoftmax = true;
+    } else if (isBinaryElementwise(operation)) {
+      Value other = operation->getOperand(0) == current
+                        ? operation->getOperand(1)
+                        : operation->getOperand(0);
+      auto type = cast<RankedTensorType>(other.getType());
+      if (type.getRank() >= 2) {
+        int64_t extent = type.getDimSize(type.getRank() - 2);
+        if (extent != 1 && extent != rows)
+          return std::nullopt;
+        if (extent != 1)
+          inputs.insert(other);
+      }
+    }
+    current = operation->getResult(0);
+  }
+  auto result =
+      cast<RankedTensorType>(chain.operations.back()->getResult(0).getType());
+  if (!hasSoftmax || result.getDimSize(rank - 2) != rows ||
+      inputs.contains(chain.operations.front()->getOperand(1)) ||
+      inputs.contains(chain.operations.back()->getOperand(1)))
+    return std::nullopt;
+  return inputs;
+}
+
+bool launchFits(int64_t words, int64_t loads, int64_t budget,
+                int64_t fragmentWeight) {
+  if (words <= 0 || words > vrcgpu::gatherMaxWords)
+    return false;
+  int64_t unitBudget = budget / words;
+  return loads <= unitBudget && fragmentWeight <= unitBudget - loads;
+}
+
+/// Fit the early graph to plausible compact launches. The linked Device
+/// partition pass checks the actual shape, padding and Device costs, since
+/// exact fusion and texture allocation have not happened at this point.
+bool queryRowsFit(int64_t rows, int64_t keys, int64_t queryDepth,
+                  int64_t valueDepth, int64_t deviceBudget,
+                  int64_t fragmentWeight, unsigned texelWords) {
+  auto fits = [&](int64_t outputWords, int64_t loads) {
+    return launchFits(outputWords, loads, deviceBudget, fragmentWeight);
+  };
+  if (queryDepth > vrcgpu::gatherMaxWords ||
+      rows > vrcgpu::gatherMaxWords / keys ||
+      rows > vrcgpu::gatherMaxWords / valueDepth)
+    return false;
+  // The library SGEMM family may reduce active loads to logical output
+  // elements. Its exact dispatch shape is only known after Host lowering.
+  if (!fits(llvm::alignTo(rows * keys, texelWords), 2 * queryDepth) ||
+      !fits(llvm::alignTo(rows * valueDepth, texelWords), 2 * keys))
+    return false;
+  const int64_t operandLoads = deviceFusionMaxReductionOperandLoads;
+  const auto reduction =
+      chooseDeviceRowReduction({rows, keys, operandLoads, 12 * operandLoads + 3,
+                                deviceRowStatisticsWords});
+  int64_t scoreSurface = vrcgpu::gatherRowPaddedWords(rows * keys);
+  if (!reduction.chunks)
+    return fits(scoreSurface, (2 * keys + 1) * operandLoads);
+  return fits(vrcgpu::gatherRowPaddedWords(2 * rows * reduction.chunks),
+              2 * reduction.chunkLength * operandLoads) &&
+         fits(scoreSurface, 3 * reduction.chunks + operandLoads);
+}
+
 /// Computes the chain in chunks of `chunk` (batch) entries of the flattened
-/// leading axes and replaces the result of its last MatMul.
+/// leading axes and, when provided, in blocks of independent query rows.
 void split(const Chain &chain, ArrayRef<int64_t> lead, int64_t rank,
-           int64_t chunk) {
+           int64_t chunk, int64_t rowChunk = 0,
+           const llvm::DenseSet<Value> &rowInputs = {}) {
   Operation *last = chain.operations.back();
   OpBuilder builder(last);
   llvm::DenseMap<Attribute, Value> constants;
@@ -158,59 +249,123 @@ void split(const Chain &chain, ArrayRef<int64_t> lead, int64_t rank,
     for (Value operand : operation->getOperands())
       if (!operand.getDefiningOp() || !inChain.count(operand.getDefiningOp()))
         enter(operand);
+  auto concatenate = [&](Value left, Value right, int64_t axis) {
+    auto type = cast<RankedTensorType>(left.getType());
+    auto other = cast<RankedTensorType>(right.getType());
+    SmallVector<int64_t> shape(type.getShape());
+    shape[axis] += other.getDimSize(axis);
+    return onnx.create(
+        "onnx.Concat", {left, right},
+        RankedTensorType::get(shape, type.getElementType()),
+        {builder.getNamedAttr("axis", onnx.signedInteger(axis))});
+  };
+  // Merge adjacent completed blocks as soon as both exist. Waiting until the
+  // entire row/head group is emitted keeps all PV products live at once.
+  auto append = [&](SmallVectorImpl<Value> &pending, Value piece,
+                    int64_t axis) {
+    for (Value &left : pending) {
+      if (!left) {
+        left = piece;
+        return;
+      }
+      piece = concatenate(std::exchange(left, Value()), piece, axis);
+    }
+    pending.push_back(piece);
+  };
+  auto finish = [&](ArrayRef<Value> pending, int64_t axis) {
+    Value joined;
+    for (Value left : pending)
+      if (left)
+        joined = joined ? concatenate(left, joined, axis) : left;
+    return joined;
+  };
+  auto result = cast<RankedTensorType>(last->getResult(0).getType());
+  int64_t rows = result.getDimSize(rank - 2);
   SmallVector<Value> pieces;
   for (int64_t start = 0; start < batches; start += chunk) {
     int64_t size = std::min(chunk, batches - start);
-    llvm::DenseMap<Value, Value> mapped;
-    auto operandOf = [&](Value value) -> Value {
-      if (Value inside = mapped.lookup(value))
-        return inside;
+    llvm::DenseMap<Value, Value> batchInputs;
+    auto batchInput = [&](Value value) -> Value {
       Value whole = flat.lookup(value);
       if (!sliced.lookup(value))
         return whole;
+      if (Value part = batchInputs.lookup(value))
+        return part;
       auto type = cast<RankedTensorType>(whole.getType());
       SmallVector<int64_t> shape(type.getShape());
       shape[0] = size;
-      return onnx.slice(whole, 0, start, start + size,
-                        RankedTensorType::get(shape, type.getElementType()));
+      Value part =
+          onnx.slice(whole, 0, start, start + size,
+                     RankedTensorType::get(shape, type.getElementType()));
+      if (rowChunk)
+        batchInputs.try_emplace(value, part);
+      return part;
     };
-    for (Operation *operation : chain.operations) {
-      SmallVector<Value> operands;
-      for (Value operand : operation->getOperands())
-        operands.push_back(operandOf(operand));
-      auto type = cast<RankedTensorType>(operation->getResult(0).getType());
-      SmallVector<int64_t> shape{size};
-      llvm::append_range(shape, trailing(type));
-      NamedAttrList attributes(operation->getAttrDictionary());
-      if (named(operation, "onnx.Softmax")) {
-        int64_t axis =
-            onnx_rewrite::integerAttribute(operation, "axis").value_or(-1);
-        if (axis >= 0)
-          axis -= rank;
-        attributes.set("axis", onnx.signedInteger(axis));
+    SmallVector<Value> rowPieces;
+    int64_t step = rowChunk ? rowChunk : std::max<int64_t>(rows, 1);
+    for (int64_t firstRow = 0; firstRow < std::max<int64_t>(rows, 1);
+         firstRow += step) {
+      int64_t count = std::min(step, rows - firstRow);
+      llvm::DenseMap<Value, Value> mapped;
+      llvm::DenseMap<Value, Value> tileInputs;
+      auto operandOf = [&](Value value) -> Value {
+        if (Value inside = mapped.lookup(value))
+          return inside;
+        Value input = batchInput(value);
+        if (count == rows || !rowInputs.contains(value))
+          return input;
+        if (Value tile = tileInputs.lookup(value))
+          return tile;
+        auto type = cast<RankedTensorType>(input.getType());
+        int64_t axis = type.getRank() - 2;
+        SmallVector<int64_t> shape(type.getShape());
+        shape[axis] = count;
+        Value tile =
+            onnx.slice(input, axis, firstRow, firstRow + count,
+                       RankedTensorType::get(shape, type.getElementType()));
+        tileInputs.try_emplace(value, tile);
+        return tile;
+      };
+      for (Operation *operation : chain.operations) {
+        SmallVector<Value> operands;
+        for (Value operand : operation->getOperands())
+          operands.push_back(operandOf(operand));
+        auto type = cast<RankedTensorType>(operation->getResult(0).getType());
+        SmallVector<int64_t> shape{size};
+        llvm::append_range(shape, trailing(type));
+        if (rowChunk)
+          shape[1] = count;
+        NamedAttrList attributes(operation->getAttrDictionary());
+        if (named(operation, "onnx.Softmax")) {
+          int64_t axis =
+              onnx_rewrite::integerAttribute(operation, "axis").value_or(-1);
+          if (axis >= 0)
+            axis -= rank;
+          attributes.set("axis", onnx.signedInteger(axis));
+        }
+        OperationState state(operation->getLoc(), operation->getName());
+        state.addOperands(operands);
+        state.addTypes(RankedTensorType::get(shape, type.getElementType()));
+        state.addAttributes(attributes.getAttrs());
+        mapped[operation->getResult(0)] = builder.create(state)->getResult(0);
       }
-      OperationState state(operation->getLoc(), operation->getName());
-      state.addOperands(operands);
-      state.addTypes(RankedTensorType::get(shape, type.getElementType()));
-      state.addAttributes(attributes.getAttrs());
-      mapped[operation->getResult(0)] = builder.create(state)->getResult(0);
+      Value piece = mapped.lookup(last->getResult(0));
+      if (rowChunk)
+        append(rowPieces, piece, 1);
+      else
+        rowPieces.push_back(piece);
     }
-    pieces.push_back(mapped.lookup(last->getResult(0)));
+    if (rowChunk)
+      append(pieces, finish(rowPieces, 1), 0);
+    else
+      pieces.push_back(rowPieces.front());
   }
-  // The chunks are joined two at a time, in order: the Device re-indexing
-  // Concat takes two operands.
-  auto result = cast<RankedTensorType>(last->getResult(0).getType());
-  Value concatenated = pieces.front();
-  int64_t joined = cast<RankedTensorType>(concatenated.getType()).getDimSize(0);
-  for (Value piece : ArrayRef<Value>(pieces).drop_front()) {
-    joined += cast<RankedTensorType>(piece.getType()).getDimSize(0);
-    SmallVector<int64_t> shape{joined};
-    llvm::append_range(shape, trailing(result));
-    concatenated =
-        onnx.create("onnx.Concat", {concatenated, piece},
-                    RankedTensorType::get(shape, result.getElementType()),
-                    {builder.getNamedAttr("axis", onnx.signedInteger(0))});
-  }
+  // Assemble only the outputs of the final product. Joining the intermediate
+  // probabilities would allocate the very surface this tiling avoids.
+  Value concatenated = rowChunk ? finish(pieces, 0) : pieces.front();
+  if (!rowChunk)
+    for (Value piece : ArrayRef<Value>(pieces).drop_front())
+      concatenated = concatenate(concatenated, piece, 0);
   Value restored = onnx.reshape(concatenated, result.getShape(), result);
   last->getResult(0).replaceAllUsesWith(restored);
   for (Operation *operation : llvm::reverse(chain.operations))
@@ -220,26 +375,77 @@ void split(const Chain &chain, ArrayRef<int64_t> lead, int64_t rank,
 struct SplitONNXOversizedBatchedProductsPass
     : impl::SplitONNXOversizedBatchedProductsPassBase<
           SplitONNXOversizedBatchedProductsPass> {
+  using Base::Base;
+
   void runOnOperation() override {
+    unsigned texelWords =
+        vrcgpu::gatherTexelWords(deviceTexelFormat.getValue());
+    if (deviceCostBudget < 0 || deviceCostBudget > (int64_t{1} << 30) ||
+        fragmentWeight < 0 || !texelWords) {
+      getOperation().emitError(
+          "invalid target Device budget for ONNX attention");
+      return signalPassFailure();
+    }
     SmallVector<Operation *> products;
     getOperation().walk([&](Operation *operation) {
       if (named(operation, "onnx.MatMul"))
         products.push_back(operation);
     });
+    llvm::SmallPtrSet<Operation *, 32> removed;
     for (Operation *first : products) {
+      if (removed.contains(first))
+        continue;
       auto type = dyn_cast<RankedTensorType>(first->getResult(0).getType());
-      if (!type || !type.hasStaticShape() || type.getRank() < 3 ||
-          type.getNumElements() <= vrcgpu::gatherMaxWords)
+      if (!type || !type.hasStaticShape() ||
+          type.getRank() < (deviceCostBudget ? 2 : 3))
+        continue;
+      bool oversized = type.getNumElements() > vrcgpu::gatherMaxWords;
+      if (!oversized && deviceCostBudget == 0)
         continue;
       int64_t rank = type.getRank();
       ArrayRef<int64_t> lead = type.getShape().drop_back(2);
       int64_t words = product(type.getShape().take_back(2));
-      if (words > vrcgpu::gatherMaxWords)
-        continue;
       std::optional<Chain> chain = matchChain(first, lead, rank);
       if (!chain)
         continue;
-      split(*chain, lead, rank, vrcgpu::gatherMaxWords / words);
+      if (deviceCostBudget && words > 0) {
+        int64_t rows = type.getDimSize(rank - 2);
+        int64_t keys = type.getDimSize(rank - 1);
+        auto inputs = queryInputs(*chain, rank, rows);
+        if (inputs) {
+          auto q = cast<RankedTensorType>(first->getOperand(0).getType());
+          auto output = cast<RankedTensorType>(
+              chain->operations.back()->getResult(0).getType());
+          // A gather Concat still has to write the final PV surface. Its
+          // largest balanced merge reads one source value at each output.
+          bool mergeFits =
+              launchFits(vrcgpu::gatherRowPaddedWords(output.getNumElements()),
+                         1, deviceCostBudget, fragmentWeight);
+          auto fits = [&](int64_t count) {
+            return queryRowsFit(count, keys, q.getShape().back(),
+                                output.getShape().back(), deviceCostBudget,
+                                fragmentWeight, texelWords);
+          };
+          if (mergeFits && rows > 0 && keys > 0 && q.getShape().back() > 0 &&
+              output.getShape().back() > 0 &&
+              !fits(type.getNumElements() / keys)) {
+            for (int64_t rowChunk = rows; rowChunk > 0; rowChunk /= 2) {
+              if (!fits(rowChunk))
+                continue;
+              removed.insert(chain->operations.begin(),
+                             chain->operations.end());
+              split(*chain, lead, rank, 1, rowChunk, *inputs);
+              break;
+            }
+            if (removed.contains(first))
+              continue;
+          }
+        }
+      }
+      if (oversized && words <= vrcgpu::gatherMaxWords) {
+        removed.insert(chain->operations.begin(), chain->operations.end());
+        split(*chain, lead, rank, vrcgpu::gatherMaxWords / words);
+      }
     }
   }
 };

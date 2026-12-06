@@ -174,7 +174,7 @@ endfunction()
 # model; sets <out>_HOST_MLIR, <out>_STATIC_DATA, <out>_METADATA, <out>_MODEL
 # and <out>_CAPACITY in the caller.
 function(_udoncl_compile_onnx_model out generated_dir model_name model_path)
-  cmake_parse_arguments(PARSE_ARGV 4 _ARG "" ""
+  cmake_parse_arguments(PARSE_ARGV 4 _ARG "" "DEVICE_WORK_BUDGET;DEVICE_TEXEL_FORMAT"
     "DIMENSIONS;DIMENSION_BOUNDS;DIMENSION_ALIASES;INPUT_SHAPES")
   if(_ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
@@ -270,6 +270,12 @@ function(_udoncl_compile_onnx_model out generated_dir model_name model_path)
       --static-data-directory "${_generated_static_data}"
       --host-metadata "${_generated_host_metadata}"
       --model-name "${_model_name}")
+  if(_ARG_DEVICE_WORK_BUDGET)
+    list(APPEND _compile_command --device-work-budget "${_ARG_DEVICE_WORK_BUDGET}")
+  endif()
+  if(_ARG_DEVICE_TEXEL_FORMAT)
+    list(APPEND _compile_command --device-texel-format "${_ARG_DEVICE_TEXEL_FORMAT}")
+  endif()
   foreach(_dimension IN LISTS _ARG_DIMENSIONS)
     list(APPEND _compile_command --dimension "${_dimension}")
   endforeach()
@@ -444,6 +450,10 @@ function(udoncl_add_onnx_host_library target)
                           ${_group_0_OPTIONS})
   endif()
   add_library("${target}" INTERFACE)
+  foreach(_group IN LISTS _groups)
+    set_property(TARGET "${target}" PROPERTY "UDONCL_ONNX_COMPILE_OPTIONS_${_group}"
+                 "${_group_${_group}_OPTIONS}")
+  endforeach()
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL "${_models}")
   set_property(TARGET "${target}" PROPERTY UDONCL_ONNX_MODEL_NAME
                "${_model_names}")
@@ -465,6 +475,29 @@ function(udoncl_add_onnx_host_library target)
                "${_ARG_INPUT_SHAPES}")
   set_property(TARGET "${target}" PROPERTY UDONCL_MUTABLE_HANDLE_CAPACITY
                "${_capacity}")
+endfunction()
+
+function(_udoncl_compile_onnx_budget_variant out target library budget format)
+  get_target_property(_model_names "${library}" UDONCL_ONNX_MODEL_NAME)
+  get_target_property(_model_paths "${library}" UDONCL_ONNX_MODEL)
+  set(_index 0)
+  set(_host_mlir)
+  set(_static_data)
+  set(_capacity 0)
+  foreach(_model_name IN LISTS _model_names)
+    list(GET _model_paths ${_index} _model_path)
+    get_property(_options TARGET "${library}" PROPERTY "UDONCL_ONNX_COMPILE_OPTIONS_${_index}")
+    set(_directory "${CMAKE_CURRENT_BINARY_DIR}/udoncl/${target}/onnx/${_model_name}")
+    _udoncl_compile_onnx_model(_compiled "${_directory}" "${_model_name}" "${_model_path}"
+      DEVICE_WORK_BUDGET "${budget}" DEVICE_TEXEL_FORMAT "${format}" ${_options})
+    list(APPEND _host_mlir "${_compiled_HOST_MLIR}")
+    list(APPEND _static_data "${_compiled_STATIC_DATA}")
+    math(EXPR _capacity "${_capacity} + ${_compiled_CAPACITY}")
+    math(EXPR _index "${_index} + 1")
+  endforeach()
+  set(${out}_HOST_MLIR "${_host_mlir}" PARENT_SCOPE)
+  set(${out}_STATIC_DATA "${_static_data}" PARENT_SCOPE)
+  set(${out}_CAPACITY "${_capacity}" PARENT_SCOPE)
 endfunction()
 
 if(NOT TARGET udoncl_opencl_runtime)
@@ -870,6 +903,9 @@ endfunction()
 # DEVICE_TEXEL_FORMAT selects rgba8_unorm (default) or rgba32_float Device
 # textures; DEVICE_WORK_BUDGET takes key=value budgets (device_cost,
 # host_cost, fragment_weight, frame_microseconds, frame_continuations).
+# An explicit device_cost enables proven smaller Device launches and yields
+# before the next Device command would exceed the estimated work of a slice.
+# ONNX sources are compiled for this target's budget and texture format.
 # ASYNC_BUDGET_MODE selects LOCAL (default) or EXTERN frame budget ownership.
 # ASYNC_DEVICE_WORK_ACCOUNTING reports estimated issued work in EXTERN mode.
 # The Unity library config file (CONFIG) and ONNX_PUBLIC_TENSOR_BUFFERS are
@@ -966,6 +1002,14 @@ function(udoncl_add_unity_library target)
         endif()
         list(APPEND _onnx_model_names "${_model_name}")
       endforeach()
+      get_property(_has_onnx_sources TARGET "${_library}" PROPERTY UDONCL_ONNX_COMPILE_OPTIONS_0 SET)
+      if(_device_work_budget MATCHES "(^|,)device_cost=" AND _has_onnx_sources)
+        _udoncl_compile_onnx_budget_variant(_variant "${target}" "${_library}"
+          "${_device_work_budget}" "${ARG_DEVICE_TEXEL_FORMAT}")
+        set(_library_host_mlir "${_variant_HOST_MLIR}")
+        set(_library_static_tensors "${_variant_STATIC_DATA}")
+        set(_library_capacity "${_variant_CAPACITY}")
+      endif()
       if("${_mutable_handle_capacity}" STREQUAL "")
         set(_mutable_handle_capacity 0)
       endif()

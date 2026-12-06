@@ -13,6 +13,11 @@ inline constexpr int64_t gatherSurfaceExtent = 8192;
 /// bound its input textures have.
 inline constexpr int64_t gatherMaxWords =
     gatherSurfaceExtent * gatherSurfaceExtent;
+/// Whole words in a fixed-pitch gather launch, including incomplete rows.
+constexpr int64_t gatherRowPaddedWords(int64_t words) {
+  return (words / gatherSurfaceExtent + (words % gatherSurfaceExtent != 0)) *
+         gatherSurfaceExtent;
+}
 /// Iterations of the longest counted loop a gather kernel may run.
 inline constexpr int64_t gatherMaxTripCount = 131072;
 } // namespace vrc::vrcgpu

@@ -3,6 +3,7 @@
 #include "VRC/ABI/Manifest/BindingSource.h"
 #include "VRC/ABI/Manifest/UdonSharpABI.h"
 #include "VRC/Conversion/BoundaryFrontend/Frontend.h"
+#include "VRC/Conversion/DevicePartition.h"
 #include "VRC/Conversion/HostStoragePipeline.h"
 #include "VRC/Conversion/LLVMToHighLevel/Import.h"
 #include "VRC/Conversion/LLVMToHighLevel/LinkHostLibraries.h"
@@ -706,6 +707,10 @@ parseUnityBuffers(const json::Object &config) {
     auto publicAccess =
         entry ? entry->getString("public_access") : std::nullopt;
     auto publicIndex = entry ? entry->getInteger("public_index") : std::nullopt;
+    auto textureWidth =
+        entry ? entry->getInteger("texture_width") : std::nullopt;
+    auto textureHeight =
+        entry ? entry->getInteger("texture_height") : std::nullopt;
     constexpr int64_t maximumBytes = 8192LL * 8192LL * 4LL;
     // The access of a public buffer is checked where the buffer is
     // described (vrc-describe-canonical-unity-buffers, or the ONNX plan
@@ -722,6 +727,14 @@ parseUnityBuffers(const json::Object &config) {
       errs() << "invalid or duplicate Unity Device buffer\n";
       return failure();
     }
+    bool compact = entry->get("texture_width") || entry->get("texture_height");
+    if (compact && (!textureWidth || !textureHeight || semanticBinding ||
+                    publicIndex || *textureWidth < 1 || *textureWidth > 8192 ||
+                    *textureHeight < 1 || *textureHeight > 8192 ||
+                    *textureWidth * *textureHeight * 4 != *bytes)) {
+      errs() << "invalid compact private Unity Device buffer dimensions\n";
+      return failure();
+    }
     int64_t pixels = (*bytes + 3) / 4;
     bool shapeFits =
         dispatchShape && dispatchShape->first * dispatchShape->second >= pixels;
@@ -729,6 +742,18 @@ parseUnityBuffers(const json::Object &config) {
         shapeFits ? dispatchShape->first : std::min<int64_t>(pixels, 8192);
     int64_t height =
         shapeFits ? dispatchShape->second : (pixels + width - 1) / width;
+    if (compact) {
+      width = *textureWidth;
+      height = *textureHeight;
+      if (auto format = config.getString("device_texel_format")) {
+        unsigned texelWords = ::vrc::vrcgpu::gatherTexelWords(*format);
+        if (!texelWords || width % texelWords) {
+          errs() << "compact private Unity Device buffer width is not "
+                    "texel-aligned\n";
+          return failure();
+        }
+      }
+    }
     // Word texels: a one-row buffer is padded to whole texels, as its
     // kernels' one-row targets are.
     if (auto format = config.getString("device_texel_format");
@@ -2194,9 +2219,10 @@ readDeviceWorkBudget(const json::Object &config,
       errs() << budgetSetting << " " << key.str() << " must be an integer\n";
       return failure();
     }
-    if (key == "device_cost")
+    if (key == "device_cost") {
       out.deviceCostBudget = *number;
-    else if (key == "host_cost")
+      out.preLaunchDeviceBudget = true;
+    } else if (key == "host_cost")
       out.hostCostBudget = *number;
     else if (key == "fragment_weight")
       out.fragmentWeight = *number;
@@ -4421,6 +4447,33 @@ int main(int argc, char **argv) {
       ::vrc::ScheduleUdonDeviceWorkPassOptions budget;
       if (failed(readDeviceWorkBudget(*unityConfig, budget, frameBudget)))
         return 1;
+      if (budget.preLaunchDeviceBudget && unityDeviceModule) {
+        phase("partition-device-work");
+        {
+          ScopedDiagnosticHandler report(&context, [](Diagnostic &diagnostic) {
+            if (diagnostic.getSeverity() != mlir::DiagnosticSeverity::Warning)
+              return failure();
+            errs() << "udonclc: warning: " << diagnostic << '\n';
+            return success();
+          });
+          if (failed(::vrc::runDevicePartitionPasses(
+                  *module, *unityDeviceModule,
+                  {budget.deviceCostBudget, budget.fragmentWeight})))
+            return 1;
+        }
+        if (failed(
+                materializeCanonicalUnityBufferConfig(*module, *unityConfig)))
+          return 1;
+        auto partitionedBuffers = parseUnityBuffers(*unityConfig);
+        if (failed(partitionedBuffers))
+          return 1;
+        unityBuffers = std::move(*partitionedBuffers);
+        unityDeviceModule->walk([&](gpu::GPUFuncOp kernel) {
+          auto id = kernel->getAttrOfType<IntegerAttr>("vrc.kernel_id");
+          if (id && !llvm::is_contained(configuredKernelIds, id.getInt()))
+            configuredKernelIds.push_back(id.getInt());
+        });
+      }
       if (asyncDeviceWorkAccounting) {
         int64_t fragmentWeight = budget.fragmentWeight;
         if (fragmentWeight < 0 ||

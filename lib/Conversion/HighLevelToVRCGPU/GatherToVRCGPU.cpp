@@ -127,7 +127,27 @@ struct LowerGatherDevicePass
         int64_t wordCount = words.getInt();
         int32_t physicalWidth;
         int32_t physicalHeight;
-        if (textureShape) {
+        auto partitionShape = source->getAttrOfType<DenseI32ArrayAttr>(
+            "vrc.device_partition_texture_shape");
+        auto partitionPitches = source->getAttrOfType<DenseI32ArrayAttr>(
+            "vrc.device_partition_input_pitches");
+        if (partitionShape &&
+            (partitionShape.size() != 2 || partitionShape[0] <= 0 ||
+             partitionShape[1] <= 0 ||
+             int64_t{partitionShape[0]} * partitionShape[1] != wordCount ||
+             !partitionPitches ||
+             partitionPitches.size() != inputArguments.size() ||
+             llvm::any_of(partitionPitches.asArrayRef(), [](int32_t pitch) {
+               return pitch < 1 || pitch > 8192;
+             }))) {
+          source.emitError("invalid partition texture shape or input pitches");
+          signalPassFailure();
+          return;
+        }
+        if (partitionShape) {
+          physicalWidth = partitionShape[0];
+          physicalHeight = partitionShape[1];
+        } else if (textureShape) {
           physicalWidth = textureShape.asArrayRef()[0];
           physicalHeight = textureShape.asArrayRef()[1];
         } else if (textureRowPitch) {
@@ -159,8 +179,8 @@ struct LowerGatherDevicePass
         }
         // A one-row target holds whole texels once its row is padded; the
         // padding words lie past every logical extent.
-        if (texelWords > 1 && physicalHeight == 1 && !textureShape &&
-            !textureRowPitch)
+        if (texelWords > 1 && physicalHeight == 1 && !partitionShape &&
+            !textureShape && !textureRowPitch)
           physicalWidth =
               static_cast<int32_t>(llvm::alignTo(physicalWidth, texelWords));
         if (texelWords > 1 && physicalWidth % int32_t(texelWords) != 0) {
@@ -211,7 +231,7 @@ struct LowerGatherDevicePass
                 "vrc.texture_shape",
                 b.getDenseI32ArrayAttr({physicalWidth, physicalHeight})),
             b.getNamedAttr("vrc.gather_proven", b.getUnitAttr())};
-        if (textureRowPitch)
+        if (textureRowPitch && !partitionShape)
           kernelAttrs.push_back(
               b.getNamedAttr("vrc.texture_row_pitch",
                              b.getI32IntegerAttr(textureRowPitch.getInt())));
@@ -355,7 +375,8 @@ struct LowerGatherDevicePass
           int64_t inputElements =
               cast<MemRefType>(op.getMemref().getType()).getNumElements();
           int32_t inputWidth =
-              textureRowPitch ? static_cast<int32_t>(textureRowPitch.getInt())
+              partitionShape    ? partitionPitches[*inputArgument]
+              : textureRowPitch ? static_cast<int32_t>(textureRowPitch.getInt())
               : inputElements == wordCount
                   ? physicalWidth
                   : static_cast<int32_t>(

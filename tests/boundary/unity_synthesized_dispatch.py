@@ -80,6 +80,7 @@ def build(
     host=host_source,
     library=True,
     expected=0,
+    frontend=(),
 ):
     host_path = output / f"{name}.mlir"
     host_path.write_text(
@@ -96,6 +97,7 @@ def build(
     result = compile_unity_artifact(
         compiler, bundle, "--host-mlir", host_path,
         *(["--device-llvm", device_ir] if library else []),
+        *frontend,
     )
     assert result.returncode == expected, (result.args, result.stdout, result.stderr)
     return bundle, result
@@ -258,5 +260,65 @@ manifest = json.loads((alone / "manifest.json").read_text(encoding="utf-8"))
 assert [kernel["id"] for kernel in manifest["device"]["kernels"]] == [synthesized_id]
 assert [site["kernel_id"] for site in manifest["dispatch_sites"]] == [synthesized_id]
 assert (alone / f"kernels/kernel_{synthesized_id}.shader").is_file()
+
+# A synchronous synthesized dispatch may lack async-effect metadata. An
+# impossible budget gives one diagnostic and retains that exact original draw.
+fallback, warning = build(
+    "rotary-partition-fallback",
+    host=re.sub(r".*udondnn_large_op_tensor.*", "", host_source),
+    library=False,
+    frontend=("--device-work-budget=device_cost=1",),
+)
+warnings = [line for line in warning.stderr.splitlines() if "cannot partition" in line]
+assert len(warnings) == 1, warning.stderr
+assert f"kernel {synthesized_id} (synthesized_rotary)" in warnings[0], warnings
+assert "budget 1;" in warnings[0] and "original dispatch retained" in warnings[0]
+fallback_manifest = json.loads((fallback / "manifest.json").read_text(encoding="utf-8"))
+assert fallback_manifest["device"] == manifest["device"]
+assert fallback_manifest["dispatch_sites"] == manifest["dispatch_sites"]
+
+# A proven independent write can be split into compact, packed RenderTextures
+# through the ordinary CLI. The original OpenCL event's await still supplies
+# the result of the assembly dispatch, and the public export ABI is unchanged.
+def broadcast_bundle(name, *budget):
+    bundle = output / name
+    result = compile_unity_artifact(
+        compiler,
+        bundle,
+        "--host-mlir",
+        root / "tests/boundary/device_partition_broadcast.mlir",
+        "--device-texel-format=rgba32_float",
+        *budget,
+    )
+    assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    assembly = (bundle / manifest["program"]["assembly"]).read_text(encoding="utf-8")
+    return manifest, assembly
+
+
+original, original_assembly = broadcast_bundle("broadcast-original")
+partitioned, partitioned_assembly = broadcast_bundle(
+    "broadcast-partitioned", "--device-work-budget=device_cost=606000"
+)
+assert original["public_abi_fingerprint"] == partitioned["public_abi_fingerprint"]
+assert original["exports"] == partitioned["exports"]
+old_buffers = original["device"]["buffers"]
+new_buffers = partitioned["device"]["buffers"]
+assert old_buffers == new_buffers[:len(old_buffers)]
+assert [
+    (buffer["width"], buffer["height"], buffer["format"], buffer["capacity_bytes"])
+    for buffer in new_buffers[len(old_buffers):]
+] == [(2048, 2, "rgba32_float", 65536)] * 2, new_buffers
+assert [site["kernel_id"] for site in original["dispatch_sites"]] == [4096]
+sites = partitioned["dispatch_sites"]
+kernels = {kernel["id"]: kernel for kernel in partitioned["device"]["kernels"]}
+assert [kernels[site["kernel_id"]]["global_size"] for site in sites] == [
+    [8192, 2, 1], [8192, 2, 1], [8192, 4, 1]
+], (sites, kernels)
+assert [kernels[site["kernel_id"]]["name"] for site in sites] == [
+    "broadcast_tile_0", "broadcast_tile_1", "broadcast_merge"
+], (sites, kernels)
+assert original_assembly.count("VRCSDKBaseVRCGraphics.__Blit__") == 1
+assert partitioned_assembly.count("VRCSDKBaseVRCGraphics.__Blit__") == 3
 
 print(f"unity_synthesized_dispatch=ok kernel_id={synthesized_id}")

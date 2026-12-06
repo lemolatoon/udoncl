@@ -19,6 +19,12 @@
 //     new value becomes live across a suspension. Any suspension starts a new
 //     slice.
 //
+// With an explicit pre-launch Device budget, commands in may-suspend code
+// check the running Device cost before issuing. Fit is inclusive. A command
+// larger than the whole budget runs on an empty slice and yields afterwards.
+// The pass still runs before async liveness, so these new suspensions are
+// handled by the same continuation and storage planning as original awaits.
+//
 // A slice has two budgets.
 //  - Device cost, in texel-load units: every launched fragment costs
 //    `fragment-weight` units (raster, output write and Blit overhead) and
@@ -39,8 +45,9 @@
 // queue, a Host read of Device memory remains a readback command that is
 // awaited, and transfers still drain the single command slot before the next
 // one is published. A checkpoint carries no Device dependence.
-#include "VRC/Conversion/Passes.h"
 #include "VRC/ABI/AsyncDeviceWork.h"
+#include "VRC/Conversion/DeviceWorkEstimate.h"
+#include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -245,10 +252,8 @@ struct ScheduleUdonDeviceWorkPass
         return signalPassFailure();
     }
 
-    // Charge every Device command issued by a may-suspend function, and turn
-    // every await of a complete-at-issue event into a budget yield point at
-    // the same position. Keeping yields exactly where the Host already could
-    // suspend preserves the values live across suspension points.
+    // Only functions with an established async ABI may gain checkpoints.
+    // The legacy schedule checks budgets at complete-at-issue awaits alone.
     SmallVector<Operation *> commands;
     SmallVector<runtime::AwaitOp> yieldPoints;
     for (func::FuncOp function : module.getOps<func::FuncOp>()) {
@@ -383,6 +388,24 @@ struct ScheduleUdonDeviceWorkPass
       state.addAttribute("alignment", builder.getI64IntegerAttr(4));
       builder.create(state);
     };
+    auto resetSlice = [&](OpBuilder &builder, Location location) {
+      Value zero = constant(builder, location, 0);
+      store(builder, location, zero, kDeviceCostSymbol);
+      store(builder, location, zero, kHostCostSymbol);
+    };
+    auto yieldSlice = [&](OpBuilder &builder, Location location) {
+      Value checkpointEvent =
+          UnrealizedConversionCastOp::create(
+              builder, location, TypeRange{runtime::EventType::get(context)},
+              ValueRange{constant(builder, location, 0)})
+              .getResult(0);
+      auto checkpoint =
+          runtime::AwaitOp::create(builder, location, i32, checkpointEvent);
+      checkpoint->setAttr("vrc.cooperative_checkpoint", builder.getUnitAttr());
+      checkpoint->setAttr("vrc.device_work_budget_checkpoint",
+                          builder.getUnitAttr());
+      resetSlice(builder, location);
+    };
 
     // Every remaining await suspends the Host until a later frame, so the
     // work issued after it starts a new slice.
@@ -394,9 +417,7 @@ struct ScheduleUdonDeviceWorkPass
     for (runtime::AwaitOp await : suspensions) {
       OpBuilder builder(context);
       builder.setInsertionPointAfter(await);
-      Value zero = constant(builder, await.getLoc(), 0);
-      store(builder, await.getLoc(), zero, kDeviceCostSymbol);
-      store(builder, await.getLoc(), zero, kHostCostSymbol);
+      resetSlice(builder, await.getLoc());
     }
 
     // Charge each command after it is issued. Each counter saturates at its
@@ -423,6 +444,67 @@ struct ScheduleUdonDeviceWorkPass
       return budget + std::min(cost, budget) <= INT32_MAX;
     };
     for (auto [command, cost] : llvm::zip_equal(commands, costs)) {
+      if (preLaunchDeviceBudget) {
+        Location location = command->getLoc();
+        bool oversized = cost.first > deviceCostBudget;
+        OpBuilder builder(context);
+        if (cost.first > 0) {
+          Block *before = command->getBlock();
+          Block *issue = before->splitBlock(command);
+          Block *yield = new Block();
+          before->getParent()->getBlocks().insert(Region::iterator(issue),
+                                                  yield);
+          builder.setInsertionPointToEnd(before);
+          Value used = load(builder, location, kDeviceCostSymbol);
+          Value available = constant(
+              builder, location, oversized ? 0 : deviceCostBudget - cost.first);
+          Value mustYield = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::sgt, used, available);
+          cf::CondBranchOp::create(builder, location, mustYield, yield,
+                                   ValueRange{}, issue, ValueRange{});
+          builder.setInsertionPointToEnd(yield);
+          yieldSlice(builder, location);
+          cf::BranchOp::create(builder, location, issue);
+
+          // Scalar lowering requires the dispatch descriptor's defining op.
+          // Rebuild it from the original SSA scalars on the issue side so
+          // async storage spills those scalars, never the logical descriptor.
+          if (auto dispatch = dyn_cast<runtime::DispatchOp>(command)) {
+            auto descriptor =
+                dispatch.getDesc()
+                    .getDefiningOp<runtime::DispatchDescCreateOp>();
+            if (!descriptor) {
+              dispatch.emitError("Device budget requires a directly defined "
+                                 "dispatch descriptor");
+              return signalPassFailure();
+            }
+            builder.setInsertionPoint(dispatch);
+            auto local =
+                cast<runtime::DispatchDescCreateOp>(builder.clone(*descriptor));
+            dispatch->setOperand(0, local.getDesc());
+            if (descriptor->use_empty())
+              descriptor.erase();
+          }
+        }
+
+        builder.setInsertionPointAfter(command);
+        if (oversized) {
+          // There is no remaining room for Host or Device work in this
+          // slice, even if the source did not await this command.
+          yieldSlice(builder, location);
+          continue;
+        }
+        if (cost.first > 0) {
+          // The pre-launch check makes this sum representable and at most
+          // the budget. Keep it across blocks, joins and backedges.
+          Value used = load(builder, location, kDeviceCostSymbol);
+          Value work = constant(builder, location, cost.first);
+          Value total = arith::AddIOp::create(builder, location, used, work);
+          store(builder, location, total, kDeviceCostSymbol);
+        }
+        charge(builder, location, kHostCostSymbol, cost.second, hostCostBudget);
+        continue;
+      }
       Operation *next = command->getNextNode();
       while (next && !isa<runtime::AwaitOp>(next) && isMemoryEffectFree(next) &&
              !next->hasTrait<OpTrait::IsTerminator>())
@@ -476,18 +558,23 @@ struct ScheduleUdonDeviceWorkPass
         hostUsed =
             chargeHere(kHostCostSymbol, charged->second.second, hostCostBudget);
       } else {
-        deviceUsed = load(builder, location, kDeviceCostSymbol);
+        if (!preLaunchDeviceBudget)
+          deviceUsed = load(builder, location, kDeviceCostSymbol);
         hostUsed = load(builder, location, kHostCostSymbol);
       }
-      Value deviceBudget = constant(builder, location, deviceCostBudget);
-      Value deviceFull =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
-                                deviceUsed, deviceBudget);
+      Value deviceFull;
+      if (!preLaunchDeviceBudget) {
+        Value deviceBudget = constant(builder, location, deviceCostBudget);
+        deviceFull =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
+                                  deviceUsed, deviceBudget);
+      }
       Value hostBudget = constant(builder, location, hostCostBudget);
       Value hostFull = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::sge, hostUsed, hostBudget);
-      Value full =
-          arith::OrIOp::create(builder, location, deviceFull, hostFull);
+      Value full = hostFull;
+      if (deviceFull)
+        full = arith::OrIOp::create(builder, location, deviceFull, hostFull);
       cf::CondBranchOp::create(builder, location, full, yield, ValueRange{},
                                after, ValueRange{});
       // The event is now unused: drop the casts that only carried it to the
@@ -502,22 +589,15 @@ struct ScheduleUdonDeviceWorkPass
       }
 
       builder.setInsertionPointToEnd(yield);
-      Value checkpointEvent =
-          UnrealizedConversionCastOp::create(
-              builder, location, TypeRange{runtime::EventType::get(context)},
-              ValueRange{constant(builder, location, 0)})
-              .getResult(0);
-      auto checkpoint =
-          runtime::AwaitOp::create(builder, location, i32, checkpointEvent);
-      checkpoint->setAttr("vrc.cooperative_checkpoint", builder.getUnitAttr());
-      checkpoint->setAttr("vrc.device_work_budget_checkpoint",
-                          builder.getUnitAttr());
-      Value zero = constant(builder, location, 0);
-      store(builder, location, zero, kDeviceCostSymbol);
-      store(builder, location, zero, kHostCostSymbol);
+      yieldSlice(builder, location);
       cf::BranchOp::create(builder, location, after);
     }
   }
 };
 } // namespace
+
+FailureOr<int64_t> estimateDeviceDispatchWork(runtime::DispatchOp dispatch,
+                                              int64_t fragmentWeight) {
+  return deviceCost(dispatch.getOperation(), fragmentWeight);
+}
 } // namespace vrc

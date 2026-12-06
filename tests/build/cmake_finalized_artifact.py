@@ -27,6 +27,7 @@ def run(*argv, error=None):
     else:
         assert result.returncode != 0 and error in result.stderr, (
             argv, result.stdout, result.stderr)
+    return result
 
 
 def snapshot(directory):
@@ -73,6 +74,11 @@ udoncl_add_unity_library(retained OMIT_INTERMEDIATE_IR
   FINALIZED_ARTIFACT_DIRECTORY "${CMAKE_BINARY_DIR}/saved/finalized")
 udoncl_add_unity_library(default OMIT_INTERMEDIATE_IR
   HOST_LIBRARIES ${host_libraries} LIBRARIES ${device_libraries})
+udoncl_add_unity_library(budget_a OMIT_INTERMEDIATE_IR DEVICE_WORK_BUDGET device_cost=67108864
+  HOST_LIBRARIES ${host_libraries} LIBRARIES ${device_libraries})
+udoncl_add_unity_library(budget_b OMIT_INTERMEDIATE_IR
+  DEVICE_WORK_BUDGET host_cost=12000,device_cost=134217728
+  HOST_LIBRARIES ${host_libraries} LIBRARIES ${device_libraries})
 get_target_property(saved retained UDONCL_FINALIZED_ARTIFACT_DIRECTORY)
 if(NOT saved STREQUAL "${CMAKE_BINARY_DIR}/saved/finalized")
   message(FATAL_ERROR "Finalized directory property is missing")
@@ -91,6 +97,11 @@ endif()
     run(*configure, '-B', directory / 'invalid-build', '-DREJECT_ACCOUNTING_WITHOUT_EXTERN=ON',
         error='ASYNC_DEVICE_WORK_ACCOUNTING requires ASYNC_BUDGET_MODE EXTERN')
     run(*configure, '-B', build)
+    for name in ('first', 'second'):
+        assert (build / f'udoncl-onnx/models/{name}/host.mlir').is_file()
+        for variant in ('budget_a', 'budget_b'):
+            assert (build / f'udoncl/{variant}/onnx/{name}/host.mlir').is_file()
+    assert not (build / 'udoncl/default/onnx').exists()
     build_target = (args.cmake, '--build', build, '--target', 'retained')
     run(*build_target)
 
@@ -148,6 +159,22 @@ endif()
         '-P', helper, error='udonclc --emit-linked-artifact failed')
     assert snapshot(artifact) == saved_bundle
     assert snapshot(checkpoint_directory) == saved_checkpoint
+
+    # An unsupported launch still exports the original artifact and tells
+    # CMake callers why the physical partition was rejected.
+    fallback = build / 'partition-fallback'
+    warning = run(
+        args.cmake, f'-DUDONCL_COMPILER={compiler}',
+        f'-DUDONCL_HOST_MLIR={ROOT / "tests/boundary/device_partition_broadcast.mlir"}',
+        '-DUDONCL_RUNTIME_VALIDATION=OFF',
+        f'-DUDONCL_OUTPUT_DIRECTORY={fallback}', f'-DUDONCL_BUILD_ROOT={build}',
+        '-DUDONCL_DEVICE_TEXEL_FORMAT=rgba32_float',
+        '-DUDONCL_DEVICE_WORK_BUDGET=device_cost=560000', '-P', helper,
+    ).stderr
+    assert 'estimated 622592 units, budget 560000' in warning, warning
+    assert 'original dispatch retained' in warning, warning
+    result = json.loads((fallback / 'manifest.json').read_text(encoding='utf-8'))
+    assert [kernel['id'] for kernel in result['device']['kernels']] == [4096]
 
 
 def main():

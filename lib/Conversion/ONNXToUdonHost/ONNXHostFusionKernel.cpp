@@ -32,11 +32,6 @@ constexpr int64_t maximumSurfaceWords = deviceSynthesizedSurfaceWords;
 
 constexpr StringLiteral carrierName = "udononnx_fused_kernels";
 
-/// Words of the launch surface of a kernel that writes `words` words.
-int64_t statisticsSurfaceWords(int64_t words) {
-  return (words + surfaceWidth - 1) / surfaceWidth * surfaceWidth;
-}
-
 int64_t elementCount(ArrayRef<int64_t> shape) {
   int64_t elements = 1;
   for (int64_t extent : shape)
@@ -1745,7 +1740,7 @@ DeviceFusionKernels::dispatch(unsigned rootNode) {
   if (failed(elementwise))
     return failure();
   elementwise->statisticsCallee = statistics->callee;
-  elementwise->statisticsWords = statisticsSurfaceWords(
+  elementwise->statisticsWords = vrcgpu::gatherRowPaddedWords(
       2 * deviceRowReductionRows(graph, graph.nodes[rootNode])->rows() *
       schedule.chunks);
   return elementwise;
@@ -1995,9 +1990,9 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   // words wide, so this keeps the addressing of the scratch texture.
   if (role == FusedKernelRole::FromRowStatistics)
     arguments.push_back(
-        MemRefType::get({statisticsSurfaceWords(statisticsWords)}, f32));
-  int64_t surfaceHeight = (elements + surfaceWidth - 1) / surfaceWidth;
-  int64_t surfaceWords = surfaceWidth * surfaceHeight;
+        MemRefType::get({vrcgpu::gatherRowPaddedWords(statisticsWords)}, f32));
+  int64_t surfaceWords = vrcgpu::gatherRowPaddedWords(elements);
+  int64_t surfaceHeight = surfaceWords / surfaceWidth;
   arguments.push_back(MemRefType::get({surfaceWords}, f32));
   unsigned bufferArguments = arguments.size();
   // The run-time offset of a view follows the buffers.

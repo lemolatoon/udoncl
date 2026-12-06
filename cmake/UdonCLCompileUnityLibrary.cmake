@@ -175,6 +175,12 @@ function(_udoncl_run_artifact_stage mode)
     message(FATAL_ERROR
       "udonclc ${mode} failed with exit code ${_result}\n${_stdout}${_stderr}")
   endif()
+  if(mode STREQUAL "--emit-linked-artifact"
+     AND UDONCL_DEVICE_WORK_BUDGET MATCHES "(^|,)device_cost="
+     AND NOT _stderr STREQUAL "")
+    string(STRIP "${_stderr}" _warnings)
+    message("${_warnings}")
+  endif()
 endfunction()
 
 _udoncl_run_artifact_stage(--emit-linked-artifact

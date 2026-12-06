@@ -26,7 +26,7 @@ class CompileONNXMLIRTests(unittest.TestCase):
 
     def run_pipeline(self, content, dimensions=(), input_shapes=(),
                      lower_to_host=False, static_data_directory=None,
-                     dimension_bounds=(), dimension_aliases=()):
+                     dimension_bounds=(), dimension_aliases=(), **options):
         def run(command, check):
             self.assertTrue(check)
             prefix = ('--udoncl-externalize-onnx-initializers='
@@ -48,7 +48,7 @@ class CompileONNXMLIRTests(unittest.TestCase):
                 self.model, self.output, self.frontend, dimensions,
                 input_shapes, lower_to_host, static_data_directory,
                 dimension_bounds=dimension_bounds,
-                dimension_aliases=dimension_aliases)
+                dimension_aliases=dimension_aliases, **options)
         return call.call_args.args[0]
 
     def test_frontend_imports_and_runs_upstream_passes_in_one_process(self):
@@ -143,6 +143,20 @@ class CompileONNXMLIRTests(unittest.TestCase):
         self.assertIn(
             'dimension-aliases='
             'total_sequence_length=past_sequence_length+1 ', option)
+
+    def test_device_budget_reaches_attention_partition_before_host_planning(self):
+        command = self.run_pipeline(
+            b'host bytecode', lower_to_host=True,
+            device_work_budget='host_cost=16384,device_cost=67108864,fragment_weight=19',
+            device_texel_format='rgba32_float')
+        option = ('--udoncl-split-onnx-oversized-batched-products='
+                  'device-cost-budget=67108864 fragment-weight=19 '
+                  'device-texel-format=rgba32_float')
+        self.assertIn(option, command)
+        self.assertLess(command.index(option), command.index('--udoncl-plan-onnx-host-graph'))
+        baseline = self.run_pipeline(b'baseline bytecode', lower_to_host=True)
+        self.assertIn('--udoncl-split-onnx-oversized-batched-products', baseline)
+        self.assertNotIn(option, baseline)
 
     def test_host_lowering_is_one_repo_owned_pipeline(self):
         command = self.run_pipeline(b'host bytecode', lower_to_host=True)
