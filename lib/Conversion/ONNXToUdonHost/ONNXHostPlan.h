@@ -1,6 +1,7 @@
 #ifndef VRC_CONVERSION_ONNXTOUDONHOST_ONNXHOSTPLAN_H
 #define VRC_CONVERSION_ONNXTOUDONHOST_ONNXHOSTPLAN_H
 
+#include "ONNXAttentionTilePlan.h"
 #include "ONNXHostGraph.h"
 
 #include "VRC/Dialect/VRCGPU/GatherLimits.h"
@@ -22,6 +23,8 @@ struct ONNXHostPlan {
   int64_t operatorScratchBytes;
   llvm::SmallVector<int64_t> mutableBufferBytes;
   int64_t mutableHandleCapacity;
+  llvm::SmallVector<ONNXAttentionTilePlan, 1> attentionTiles;
+  llvm::SmallVector<int64_t> attentionScratchWords;
 };
 
 struct ONNXHostDeviceSliceShape {
@@ -416,11 +419,16 @@ bool supportsDeviceGraph(const GraphRecord &graph);
 /// `fusionRoots` maps every node to the node whose dispatch computes it: the
 /// operands of a fused node stay live until that dispatch, and its result
 /// has no buffer of its own.
-llvm::SmallVector<unsigned> deviceStorage(const GraphRecord &graph,
-                                          llvm::ArrayRef<unsigned> fusionRoots);
+llvm::SmallVector<unsigned>
+deviceStorage(const GraphRecord &graph, llvm::ArrayRef<unsigned> fusionRoots,
+              llvm::ArrayRef<ONNXAttentionTilePlan> attention = {});
+bool isONNXAttentionOutput(const GraphRecord &graph,
+                           llvm::ArrayRef<ONNXAttentionTilePlan> attention,
+                           unsigned tensor);
 llvm::SmallVector<unsigned>
 ownedDeviceBuffers(const GraphRecord &graph, bool deviceGraph,
-                   llvm::ArrayRef<unsigned> storage);
+                   llvm::ArrayRef<unsigned> storage,
+                   llvm::ArrayRef<ONNXAttentionTilePlan> attention = {});
 /// The tensors whose physical buffer token a Device graph run resolves at
 /// run time, in resolution order without repeats: the bound inputs, the
 /// bound outputs, and the Device buffers the session owns.
@@ -429,9 +437,11 @@ llvm::SmallVector<unsigned> resolvedRunTensors(const GraphRecord &graph,
 /// Bytes of every Device buffer the session itself allocates: the ones it
 /// owns (ownedDeviceBuffers) and the operator scratch. The buffers bound to
 /// the graph inputs and outputs belong to the caller.
-llvm::SmallVector<int64_t> mutableBufferBytes(const GraphRecord &graph,
-                                              bool deviceGraph,
-                                              llvm::ArrayRef<unsigned> storage);
+llvm::SmallVector<int64_t>
+mutableBufferBytes(const GraphRecord &graph, bool deviceGraph,
+                   llvm::ArrayRef<unsigned> storage,
+                   llvm::ArrayRef<ONNXAttentionTilePlan> attention = {},
+                   llvm::ArrayRef<int64_t> attentionScratch = {});
 mlir::FailureOr<HostPlanRecord> readHostPlan(mlir::ModuleOp module,
                                              const GraphRecord &graph);
 } // namespace vrc

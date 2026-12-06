@@ -243,6 +243,12 @@ LogicalResult preflightGlobalSymbols(ModuleOp module, const GraphRecord &graph,
     if (failed(reserve(onnxHostDeviceBufferSymbol(tensorIndex))) ||
         failed(reserve(onnxHostDeviceBufferOwnedSymbol(tensorIndex))))
       return failure();
+  for (unsigned index = 0; index < plan.attentionScratchWords.size(); ++index) {
+    unsigned tensor = graph.tensors.size() + index;
+    if (failed(reserve(onnxHostDeviceBufferSymbol(tensor))) ||
+        failed(reserve(onnxHostDeviceBufferOwnedSymbol(tensor))))
+      return failure();
+  }
   if (plan.deviceGraph && plan.operatorScratchBytes &&
       (failed(reserve(onnxHostOperatorScratchSymbol)) ||
        failed(reserve(onnxHostOperatorScratchOwnedSymbol))))
@@ -340,6 +346,12 @@ struct MaterializeONNXHostGlobalsPass
     for (unsigned tensorIndex : plan->ownedDeviceBuffers) {
       createPointerGlobal(module, onnxHostDeviceBufferSymbol(tensorIndex));
       createI32Global(module, onnxHostDeviceBufferOwnedSymbol(tensorIndex));
+    }
+    for (unsigned index = 0; index < plan->attentionScratchWords.size();
+         ++index) {
+      unsigned tensor = graph->tensors.size() + index;
+      createPointerGlobal(module, onnxHostDeviceBufferSymbol(tensor));
+      createI32Global(module, onnxHostDeviceBufferOwnedSymbol(tensor));
     }
     if (plan->deviceGraph && plan->operatorScratchBytes) {
       createPointerGlobal(module, onnxHostOperatorScratchSymbol);

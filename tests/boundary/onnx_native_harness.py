@@ -213,30 +213,30 @@ class Harness:
         text = pretty.read_text(encoding="utf-8")
         kernels = []
         partial = []
-        if "gpu.module @udononnx_fused_kernels {" in text:
-            start = text.index("gpu.module @udononnx_fused_kernels {")
+        for module in re.finditer(r"(?m)^  gpu\.module @(\w+)[^\n]*\{$", text):
+            start = module.start()
             depth = 0
-            for end in range(text.index("{", start), len(text)):
+            for end in range(module.end() - 1, len(text)):
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 if depth == 0:
                     break
-            carrier = self.output / f"{name}-kernels.mlir"
+            carrier = self.output / f"{name}-{module[1]}.mlir"
             carrier.write_text(text[start : end + 1] + "\n", encoding="utf-8")
             # The partial-output kernels: an in-place Concat writes only new rows.
-            partial = re.findall(r"gpu\.func @(\w+)\(.*vrc\.output_granule", text[start : end + 1])
-            for index, match in enumerate(
-                re.finditer(
-                    r"gpu\.func @(\w+)\((.*?)\) kernel attributes \{(.*?)known_grid_size = array<i32: (\d+), (\d+), (\d+)>",
-                    carrier.read_text(encoding="utf-8"),
-                )
+            partial.extend(re.findall(r"gpu\.func @(\w+)\(.*vrc\.output_granule", text[start : end + 1]))
+            for match in re.finditer(
+                r"(?m)gpu\.func @(\w+)\((.*?)\) kernel attributes \{([^\n]*)\} \{$",
+                text[start : end + 1],
             ):
-                kernel, kernel_arguments, _, width, height, depth_ = match.groups()
+                kernel, kernel_arguments, attributes = match.groups()
+                grid = re.search(r"known_grid_size = array<i32: (\d+), (\d+), (\d+)>", attributes)
+                assert grid, (kernel, attributes)
+                width, height, depth_ = map(int, grid.groups())
                 sizes = [int(size) for size in re.findall(r"memref<(\d+)xf32>", kernel_arguments)]
                 scalars = len(re.findall(r":\s*i32", kernel_arguments))
-                width, height = int(width), int(height)
-                assert int(depth_) == 1 and sizes[-1] == width * height, (kernel, sizes)
+                assert depth_ == 1 and sizes[-1] == width * height, (kernel, sizes)
                 config = self.output / f"{name}-{kernel}.json"
-                kernel_id = 4096 + index
+                kernel_id = 4096 + len(kernels)
                 config.write_text(
                     json.dumps(
                         {
@@ -269,9 +269,13 @@ class Harness:
                 fragment = self.spirv(bundle / f"kernels/kernel_{kernel_id}.hlsl", "frag")
                 # The longest input: the renderer's input textures hold it.
                 longest = max(sizes[:-1], default=width * height)
+                explicit = re.search(
+                    r"vrc\.device_partition_input_pitches = array<i32: ([^>]+)>", attributes
+                )
+                pitches = " " + explicit[1].replace(" ", "") if explicit else ""
                 kernels.append(
                     f"fused {kernel} {fragment} {width * height} {width} {height} {len(sizes) - 1} {scalars} {longest}"
-                    f" {self.texel_words}"
+                    f" {self.texel_words}{pitches}"
                 )
         kernels += self.library_kernels(host, name, len(kernels), text)
         return Host(generic.read_text(encoding="utf-8"), Path(static_data).as_posix()), kernels, partial

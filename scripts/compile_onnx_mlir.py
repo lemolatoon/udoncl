@@ -7,18 +7,23 @@ import subprocess
 import tempfile
 
 
-def attention_partition_pass(device_work_budget, device_texel_format):
+def attention_partition_passes(device_work_budget, device_texel_format):
     option = '--udoncl-split-onnx-oversized-batched-products'
     if not device_work_budget:
-        return option
+        return [option]
     settings = dict(part.split('=', 1) for part in device_work_budget.split(','))
     if 'device_cost' not in settings:
-        return option
-    return (
+        return [option]
+    budget = (
         f'{option}=device-cost-budget={int(settings["device_cost"])} '
         f'fragment-weight={int(settings.get("fragment_weight", "16"))} '
         f'device-texel-format={device_texel_format}'
     )
+    if device_texel_format != 'rgba32_float':
+        return [budget]
+    # First divide products which exceed the Device buffer contract. The
+    # second pass can plan bounded loops over the resulting dense heads.
+    return [option, f'{budget} emit-loop-plans=true']
 
 
 def canonicalize(
@@ -90,7 +95,7 @@ def canonicalize(
                 '--udoncl-decompose-onnx-rotary-embedding',
                 '--udoncl-decompose-onnx-group-query-attention',
                 '--udoncl-infer-onnx-shapes',
-                attention_partition_pass(device_work_budget, device_texel_format),
+                *attention_partition_passes(device_work_budget, device_texel_format),
                 '--udoncl-bound-onnx-shape-operands',
                 '--udoncl-simplify-onnx-empty-concat',
                 '--udoncl-simplify-onnx-views',

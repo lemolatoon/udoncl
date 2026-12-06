@@ -151,9 +151,12 @@ class CompileONNXMLIRTests(unittest.TestCase):
             device_texel_format='rgba32_float')
         option = ('--udoncl-split-onnx-oversized-batched-products='
                   'device-cost-budget=67108864 fragment-weight=19 '
-                  'device-texel-format=rgba32_float')
+                  'device-texel-format=rgba32_float emit-loop-plans=true')
         self.assertIn(option, command)
-        self.assertLess(command.index(option), command.index('--udoncl-plan-onnx-host-graph'))
+        self.assertLess(command.index('--udoncl-split-onnx-oversized-batched-products'),
+                        command.index(option))
+        self.assertLess(command.index(option),
+                        command.index('--udoncl-plan-onnx-host-graph'))
         baseline = self.run_pipeline(b'baseline bytecode', lower_to_host=True)
         self.assertIn('--udoncl-split-onnx-oversized-batched-products', baseline)
         self.assertNotIn(option, baseline)

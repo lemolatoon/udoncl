@@ -2,9 +2,11 @@
 #include "VRC/Dialect/VRCGPU/VRCGPUDialect.h"
 #include "VRC/Dialect/VRCGPU/GatherLimits.h"
 
+#include "ONNXAttentionTilePlan.h"
 #include "ONNXHostFusion.h"
 #include "ONNXHostPlan.h"
 #include "ONNXRewriteSupport.h"
+#include "TiledAttentionDevice.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -205,6 +207,56 @@ bool queryRowsFit(int64_t rows, int64_t keys, int64_t queryDepth,
   return fits(vrcgpu::gatherRowPaddedWords(2 * rows * reduction.chunks),
               2 * reduction.chunkLength * operandLoads) &&
          fits(scoreSurface, 3 * reduction.chunks + operandLoads);
+}
+
+bool canLoopAttention(const Chain &chain, ArrayRef<int64_t> lead, int64_t rank,
+                      int64_t rows, int64_t rowChunk, int64_t budget,
+                      int64_t fragmentWeight) {
+  auto operations = ArrayRef(chain.operations);
+  Value queryValue = operations.front()->getOperand(0);
+  Value key = operations.front()->getOperand(1);
+  Value value = operations.back()->getOperand(1);
+  uint64_t tileCount = static_cast<uint64_t>(product(lead)) *
+                       static_cast<uint64_t>(rows / rowChunk);
+  if ((operations.size() != 3 && operations.size() != 4) ||
+      !named(operations[operations.size() - 2], "onnx.Softmax") || rank > 4 ||
+      rows % rowChunk || tileCount < 2 || !llvm::isPowerOf2_64(tileCount) ||
+      queryValue == key || queryValue == value || key == value)
+    return false;
+  if (operations.size() == 4) {
+    Operation *scale = operations[1];
+    if (!named(scale, "onnx.Mul"))
+      return false;
+    Value scores = operations.front()->getResult(0);
+    Value value = scale->getOperand(scale->getOperand(0) == scores ? 1 : 0);
+    auto type = cast<RankedTensorType>(value.getType());
+    if (!type.getElementType().isF32() || type.getNumElements() != 1)
+      return false;
+  }
+  auto shape = [&](Operation *operation) {
+    return cast<RankedTensorType>(operation->getResult(0).getType());
+  };
+  auto scores = shape(operations.front());
+  auto output = shape(operations.back());
+  auto query = cast<RankedTensorType>(queryValue.getType());
+  int64_t keys = scores.getShape().back();
+  int64_t queryDepth = query.getShape().back();
+  int64_t valueDepth = output.getShape().back();
+  if (scores.getNumElements() > vrcgpu::gatherMaxWords)
+    return false;
+  auto fits = [&](int64_t elements, int64_t loads) {
+    return launchFits(attentionTileSurface(elements).words(), loads, budget,
+                      fragmentWeight);
+  };
+  if (!fits(rowChunk * queryDepth, 1) || !fits(queryDepth * keys, 1) ||
+      !fits(keys * valueDepth, 1) || !fits(rowChunk * keys, 2 * queryDepth) ||
+      !fits(rowChunk * valueDepth, 2 * keys) ||
+      !fits(output.getNumElements(), 2))
+    return false;
+  return llvm::all_of(operations, [](Operation *operation) {
+    auto type = cast<RankedTensorType>(operation->getResult(0).getType());
+    return type.getElementType().isF32();
+  });
 }
 
 /// Computes the chain in chunks of `chunk` (batch) entries of the flattened
@@ -434,7 +486,34 @@ struct SplitONNXOversizedBatchedProductsPass
                 continue;
               removed.insert(chain->operations.begin(),
                              chain->operations.end());
-              split(*chain, lead, rank, 1, rowChunk, *inputs);
+              if (emitLoopPlans &&
+                  deviceTexelFormat.getValue() == "rgba32_float" &&
+                  canLoopAttention(*chain, lead, rank, rows, rowChunk,
+                                   deviceCostBudget, fragmentWeight)) {
+                Operation *output = chain->operations.back();
+                Builder builder(output->getContext());
+                output->setAttr(
+                    onnxAttentionTilePlanAttr,
+                    builder.getDictionaryAttr({
+                        builder.getNamedAttr(
+                            "query_rows", builder.getI64IntegerAttr(rowChunk)),
+                        builder.getNamedAttr(
+                            "device_cost",
+                            builder.getI64IntegerAttr(deviceCostBudget)),
+                        builder.getNamedAttr(
+                            "fragment_weight",
+                            builder.getI64IntegerAttr(fragmentWeight)),
+                        builder.getNamedAttr(
+                            "texel_format",
+                            builder.getStringAttr(deviceTexelFormat)),
+                    }));
+              } else {
+                if (emitLoopPlans)
+                  first->emitWarning(
+                      "could not prove a reusable compact attention loop; "
+                      "retained the static attention partition");
+                split(*chain, lead, rank, 1, rowChunk, *inputs);
+              }
               break;
             }
             if (removed.contains(first))

@@ -1939,6 +1939,14 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         $<TARGET_FILE:onnx-host-trace>
         "${PROJECT_BINARY_DIR}/tests/onnx-trace-library-kernels")
     set_tests_properties(onnx-trace-library-kernels PROPERTIES TIMEOUT 900)
+    add_test(NAME onnx-tiled-attention-execution
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_tiled_attention.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+        $<TARGET_FILE:udoncl-onnx-frontend>
+        $<TARGET_FILE:onnx-host-trace> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+        "${PROJECT_BINARY_DIR}/tests/onnx-tiled-attention")
+    set_tests_properties(onnx-tiled-attention-execution PROPERTIES TIMEOUT 900)
   endif()
   # Natively compiled Host C programs with UdonONNX sessions
   # (boundary/onnx_native_host.h): the UdonONNX runtime, the OpenCL AOT

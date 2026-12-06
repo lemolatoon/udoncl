@@ -9,8 +9,8 @@
 // their buffers. The trace is a text file of one command per line:
 //
 //   fused <name> <hlsl> <words> <width> <height> <inputs> <scalars>
-//         [<input words> [<texel words>]]  (the longest input, default words;
-//                                           1 or 4 words per texel)
+//         [<input words> [<texel words> [<input pitches>]]]
+//         (longest input, 1 or 4 words per texel, comma-separated word pitches)
 //   library <name> <hlsl> <words> <width> <height> <texel words>
 //         <longest input words> <output> <inputs> <payload>
 //                                          (onnx_trace_executor.h)

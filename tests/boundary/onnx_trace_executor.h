@@ -75,6 +75,8 @@ struct Fused {
   uint32_t inputHeight = 0;
   /// Words per texel (4: the rgba32_float texel format).
   uint32_t texelWords = 1;
+  /// A compact draw may have a different pitch for each input.
+  std::vector<uint32_t> inputWidths;
 };
 
 /// A library kernel drawn from the HLSL a Unity build gets for it: which
@@ -139,6 +141,11 @@ struct Kernels {
                  static_cast<uint32_t>(std::stoul(words[7]))};
     if (words.size() > 9)
       kernel.texelWords = static_cast<uint32_t>(std::stoul(words[9]));
+    if (words.size() > 10) {
+      std::istringstream pitches(words[10]);
+      for (std::string item; std::getline(pitches, item, ',');)
+        kernel.inputWidths.push_back(static_cast<uint32_t>(std::stoul(item)));
+    }
     if (words.size() > 8) {
       size_t inputWords = std::stoul(words[8]);
       size_t rows = (inputWords + kernel.width - 1) / kernel.width;
@@ -197,6 +204,7 @@ struct Kernels {
           kernel.hlsl, kernel.width, kernel.height,  kernel.inputs};
       binding.inputHeight = kernel.inputHeight;
       binding.texelWords = kernel.texelWords;
+      binding.inputWidths = kernel.inputWidths;
       bindings.push_back(binding);
     }
     librariesDrawn =

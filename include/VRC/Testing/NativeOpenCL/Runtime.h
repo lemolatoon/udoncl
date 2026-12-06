@@ -21,6 +21,9 @@ struct GatherBinding {
   // longer than the surface it writes. drawGather then reads
   // width * inputHeight words of every input.
   uint32_t inputHeight = 0;
+  // Optional input pitches, in words, for a resident draw with a separately
+  // sized output. An empty list uses the shared legacy width.
+  std::vector<uint32_t> inputWidths;
 };
 // What resident memory moved: `uploads` and `readbacks` count whole buffers
 // sent to or read from the GPU, `deviceCopies` copies between resident

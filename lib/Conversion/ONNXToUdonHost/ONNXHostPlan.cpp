@@ -1,4 +1,5 @@
 #include "ONNXHostPlan.h"
+#include "TiledAttentionDevice.h"
 
 #include "ONNXHostFusion.h"
 
@@ -1970,7 +1971,8 @@ bool supportsDeviceGraph(const GraphRecord &graph) {
 }
 
 SmallVector<unsigned> deviceStorage(const GraphRecord &graph,
-                                    ArrayRef<unsigned> fusionRoots) {
+                                    ArrayRef<unsigned> fusionRoots,
+                                    ArrayRef<ONNXAttentionTilePlan> attention) {
   SmallVector<unsigned> storage(graph.tensors.size());
   std::iota(storage.begin(), storage.end(), 0u);
   for (const NodeRecord &node : graph.nodes)
@@ -1987,6 +1989,9 @@ SmallVector<unsigned> deviceStorage(const GraphRecord &graph,
   // dispatched earlier, so the root never shares a buffer with such an
   // operand and a fused kernel never reads the buffer it writes.
   SmallVector<int64_t> dispatchIndex(fusionRoots.begin(), fusionRoots.end());
+  for (const auto &plan : attention)
+    for (unsigned node : plan.chain)
+      dispatchIndex[node] = plan.chain.back();
   SmallVector<int64_t> lastUse(graph.tensors.size(), -1);
   for (auto [nodeIndex, node] : llvm::enumerate(graph.nodes))
     for (int64_t input : node.inputs)
@@ -2015,7 +2020,8 @@ SmallVector<unsigned> deviceStorage(const GraphRecord &graph,
     const TensorRecord &tensor = graph.tensors[output];
     if (tensor.staticResourceId >= 0 ||
         llvm::is_contained(graph.inputs, output) ||
-        llvm::is_contained(graph.outputs, output))
+        llvm::is_contained(graph.outputs, output) ||
+        isONNXAttentionOutput(graph, attention, output))
       continue;
     int64_t bytes = deviceAllocationBytes(graph, output);
     Slot *best = nullptr;
@@ -2042,25 +2048,36 @@ int64_t bindingCapacityBytes(const GraphRecord &graph, unsigned tensorIndex) {
                            deviceAllocationBytes(graph, tensorIndex));
 }
 
-SmallVector<int64_t> mutableBufferBytes(const GraphRecord &graph,
-                                        bool deviceGraph,
-                                        ArrayRef<unsigned> storage) {
+bool isONNXAttentionOutput(const GraphRecord &graph,
+                           ArrayRef<ONNXAttentionTilePlan> attention,
+                           unsigned tensor) {
+  return llvm::any_of(attention, [&](const auto &plan) {
+    return graph.nodes[plan.chain.back()].output == tensor;
+  });
+}
+
+SmallVector<int64_t>
+mutableBufferBytes(const GraphRecord &graph, bool deviceGraph,
+                   ArrayRef<unsigned> storage,
+                   ArrayRef<ONNXAttentionTilePlan> attention,
+                   ArrayRef<int64_t> attentionScratch) {
   // The buffers of the graph inputs and outputs are the caller's: a session
   // binds buffers its Host allocated (and plans) itself.
   SmallVector<int64_t> bytes;
   if (!deviceGraph)
     return bytes;
 
-  for (auto [tensorIndex, tensor] : llvm::enumerate(graph.tensors)) {
-    if (storage[tensorIndex] != tensorIndex || tensor.staticResourceId >= 0 ||
-        llvm::is_contained(graph.inputs, tensorIndex) ||
-        (llvm::is_contained(graph.outputs, tensorIndex) &&
-         !needsQ4Surface(graph, tensorIndex)))
-      continue;
-    bytes.push_back(deviceAllocationBytes(graph, tensorIndex));
-  }
+  for (unsigned tensor :
+       ownedDeviceBuffers(graph, deviceGraph, storage, attention))
+    bytes.push_back(isONNXAttentionOutput(graph, attention, tensor)
+                        ? 4 * attentionTileSurface(
+                                  graph.tensors[tensor].type.getNumElements())
+                                  .words()
+                        : deviceAllocationBytes(graph, tensor));
   if (int64_t scratchBytes = operatorScratchBytes(graph))
     bytes.push_back(scratchBytes);
+  for (int64_t words : attentionScratch)
+    bytes.push_back(4 * attentionTileSurface(words).words());
   return bytes;
 }
 
@@ -2076,9 +2093,10 @@ SmallVector<unsigned> resolvedRunTensors(const GraphRecord &graph,
   return SmallVector<unsigned>(tensors.begin(), tensors.end());
 }
 
-SmallVector<unsigned> ownedDeviceBuffers(const GraphRecord &graph,
-                                         bool deviceGraph,
-                                         ArrayRef<unsigned> storage) {
+SmallVector<unsigned>
+ownedDeviceBuffers(const GraphRecord &graph, bool deviceGraph,
+                   ArrayRef<unsigned> storage,
+                   ArrayRef<ONNXAttentionTilePlan> attention) {
   SmallVector<unsigned> owned;
   if (!deviceGraph)
     return owned;
@@ -2086,7 +2104,8 @@ SmallVector<unsigned> ownedDeviceBuffers(const GraphRecord &graph,
     if (storage[tensorIndex] == tensorIndex && tensor.staticResourceId < 0 &&
         !llvm::is_contained(graph.inputs, tensorIndex) &&
         (!llvm::is_contained(graph.outputs, tensorIndex) ||
-         needsQ4Surface(graph, tensorIndex)))
+         needsQ4Surface(graph, tensorIndex) ||
+         isONNXAttentionOutput(graph, attention, tensorIndex)))
       owned.push_back(tensorIndex);
   return owned;
 }
@@ -2144,6 +2163,26 @@ FailureOr<HostPlanRecord> readHostPlan(ModuleOp module,
   }
   for (int64_t value : bufferBytes.asArrayRef())
     result.mutableBufferBytes.push_back(value);
+  auto attention = readONNXAttentionTilePlans(module, graph);
+  if (failed(attention))
+    return failure();
+  if (!attention->empty()) {
+    result.attentionTiles = std::move(*attention);
+    result.attentionScratchWords =
+        planONNXAttentionScratch(graph, result.attentionTiles);
+    if (!result.deviceGraph ||
+        result.deviceStorage != deviceStorage(graph, result.deviceFusionRoots,
+                                              result.attentionTiles) ||
+        result.ownedDeviceBuffers !=
+            ownedDeviceBuffers(graph, true, result.deviceStorage,
+                               result.attentionTiles) ||
+        result.mutableBufferBytes !=
+            mutableBufferBytes(graph, true, result.deviceStorage,
+                               result.attentionTiles,
+                               result.attentionScratchWords))
+      return module.emitError(
+          "ONNX attention scratch plan does not match the graph");
+  }
   return result;
 }
 } // namespace vrc

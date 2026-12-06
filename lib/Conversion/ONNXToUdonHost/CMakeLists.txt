@@ -4,6 +4,8 @@ add_mlir_library(VRCONNXToUdonHost DISABLE_INSTALL
   FinalizeONNXHost.cpp
   MaterializeONNXHostGlobals.cpp
   MaterializeONNXHostModelRegistry.cpp
+  ONNXAttentionTileLowering.cpp
+  ONNXAttentionTilePlan.cpp
   ONNXHostFusion.cpp
   ONNXHostFusionKernel.cpp
   ONNXHostGraph.cpp

@@ -90,11 +90,25 @@ struct PlanONNXHostGraphPass
     }
     SmallVector<unsigned> fusionRoots =
         DeviceFusion::plan(*graph, fuseDeviceNodes);
-    SmallVector<unsigned> storage = deviceStorage(*graph, fusionRoots);
+    auto attention = readONNXAttentionTilePlans(module, *graph);
+    if (failed(attention) || (!deviceGraph && !attention->empty())) {
+      signalPassFailure();
+      return;
+    }
+    llvm::SmallDenseSet<unsigned> tiledNodes;
+    for (const auto &plan : *attention)
+      tiledNodes.insert(plan.chain.begin(), plan.chain.end());
+    for (auto [index, root] : llvm::enumerate(fusionRoots))
+      if (tiledNodes.contains(root))
+        root = index;
+    SmallVector<int64_t> attentionScratch =
+        planONNXAttentionScratch(*graph, *attention);
+    SmallVector<unsigned> storage =
+        deviceStorage(*graph, fusionRoots, *attention);
     SmallVector<unsigned> owned =
-        ownedDeviceBuffers(*graph, deviceGraph, storage);
-    SmallVector<int64_t> bufferBytes =
-        mutableBufferBytes(*graph, deviceGraph, storage);
+        ownedDeviceBuffers(*graph, deviceGraph, storage, *attention);
+    SmallVector<int64_t> bufferBytes = mutableBufferBytes(
+        *graph, deviceGraph, storage, *attention, attentionScratch);
     int64_t handleCapacity = bufferBytes.size();
     constexpr int64_t maximumMutableHandleCapacity = 512;
     if (handleCapacity > maximumMutableHandleCapacity) {

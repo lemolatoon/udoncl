@@ -313,6 +313,8 @@ def SplitONNXOversizedBatchedProductsPass : Pass<"udoncl-split-onnx-oversized-ba
   let options = [
     Option<"deviceCostBudget", "device-cost-budget", "int64_t", "0",
            "Estimate compact query-row blocks for an explicit Unity target budget">,
+    Option<"emitLoopPlans", "emit-loop-plans", "bool", "false",
+           "Preserve eligible query tiles as compact Host loop plans">,
     Option<"fragmentWeight", "fragment-weight", "int64_t", "16",
            "Device work units charged per fragment">,
     Option<"deviceTexelFormat", "device-texel-format", "std::string", "\"rgba8_unorm\"",

@@ -52,6 +52,15 @@ Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
         uint64_t(width) * height < binding.words || !globalWidth ||
         !globalHeight || uint64_t(globalWidth) * globalHeight != binding.words)
       throw std::runtime_error("invalid gather binding");
+    if (!binding.inputWidths.empty() &&
+        (!memory || !memory->onDevice() || !binding.texelWords ||
+         binding.inputWidths.size() != binding.inputCount ||
+         std::any_of(binding.inputWidths.begin(), binding.inputWidths.end(),
+                     [&](uint32_t pitch) {
+                       return !pitch || pitch % binding.texelWords;
+                     })))
+      throw std::runtime_error("invalid independent input pitches for " +
+                               binding.name);
     for (const auto &other : gatherBindings)
       if (&other != &binding &&
           (other.id == binding.id || other.name == binding.name))
@@ -344,11 +353,14 @@ void Session::drawResident(uint32_t id, const uint32_t *inputs,
     uint32_t inputRows = binding.inputHeight ? binding.inputHeight : height;
     // A draw over more than one row needs textures of its width.
     bool exact = height > 1 || inputRows > 1;
-    for (size_t input = 0; input < inputCount; ++input)
-      memory->ensureTexture(memory->tracked(inputs[input]), width, exact,
-                            binding.texelWords);
-    memory->ensureTexture(memory->tracked(output), width, exact,
-                          binding.texelWords);
+    bool separateInputs = !binding.inputWidths.empty();
+    for (size_t input = 0; input < inputCount; ++input) {
+      uint32_t inputWidth = separateInputs ? binding.inputWidths[input] : width;
+      memory->ensureTexture(memory->tracked(inputs[input]), inputWidth,
+                            exact || separateInputs, binding.texelWords);
+    }
+    memory->ensureTexture(memory->tracked(output), width,
+                          exact || separateInputs, binding.texelWords);
     std::vector<ResidentTexture *> textures;
     for (size_t input = 0; input < inputCount; ++input)
       textures.push_back(memory->tracked(inputs[input]).texture.get());

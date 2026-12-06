@@ -5,6 +5,7 @@
 #include "ONNXHostIRBuilder.h"
 #include "ONNXHostMaterialization.h"
 #include "ONNXHostPlan.h"
+#include "TiledAttentionDevice.h"
 #include "ONNXHostSymbols.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
@@ -1511,7 +1512,6 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   builder.setInsertionPointToEnd(initializeValid);
   if (deviceGraph) {
     Value bufferError = allocaI32(builder, location);
-    ArrayRef<unsigned> storage = plan.deviceStorage;
     auto storeDeviceBuffer = [&](StringRef symbol, StringRef ownedSymbol,
                                  Value created) {
       Value errorSucceeded = arith::CmpIOp::create(
@@ -1529,31 +1529,41 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
             addressOf(builder, location, ownedSymbol));
     };
     auto allocateDeviceBuffer = [&](StringRef symbol, StringRef ownedSymbol,
-                                    int64_t bytes) {
+                                    int64_t bytes,
+                                    AttentionTileSurface compact = {}) {
       auto created = func::CallOp::create(
           builder, location, "udonclCreateBufferForQueue", TypeRange{pointer},
           ValueRange{initializeEntry->getArgument(1),
                      arith::ConstantIntOp::create(builder, location, 1, 64),
                      arith::ConstantIntOp::create(builder, location, bytes, 32),
                      bufferError});
+      if (compact.width)
+        created->setAttr(
+            "vrc.compact_unity_texture_shape",
+            builder.getDenseI32ArrayAttr({compact.width, compact.height}));
       storeDeviceBuffer(symbol, ownedSymbol, created.getResult(0));
     };
-    for (auto [tensorIndex, tensor] : llvm::enumerate(graph.tensors)) {
-      if (storage[tensorIndex] != tensorIndex)
-        continue;
-      if (tensor.staticResourceId >= 0)
-        continue;
-      if (llvm::is_contained(graph.inputs, tensorIndex) ||
-          (llvm::is_contained(graph.outputs, tensorIndex) &&
-           !needsQ4Surface(graph, tensorIndex)))
-        continue;
-      allocateDeviceBuffer(deviceBufferSymbol(tensorIndex),
-                           deviceBufferOwnedSymbol(tensorIndex),
-                           deviceAllocationBytes(graph, tensorIndex));
+    for (unsigned tensorIndex : plan.ownedDeviceBuffers) {
+      AttentionTileSurface compact;
+      if (isONNXAttentionOutput(graph, plan.attentionTiles, tensorIndex))
+        compact = attentionTileSurface(
+            graph.tensors[tensorIndex].type.getNumElements());
+      allocateDeviceBuffer(
+          deviceBufferSymbol(tensorIndex), deviceBufferOwnedSymbol(tensorIndex),
+          compact.width ? 4 * compact.words()
+                        : deviceAllocationBytes(graph, tensorIndex),
+          compact);
     }
     if (int64_t bytes = operatorScratchBytes(graph))
       allocateDeviceBuffer(operatorScratchSymbol, operatorScratchOwnedSymbol,
                            bytes);
+    for (auto [index, words] : llvm::enumerate(plan.attentionScratchWords)) {
+      unsigned tensor = graph.tensors.size() + index;
+      auto compact = attentionTileSurface(words);
+      allocateDeviceBuffer(deviceBufferSymbol(tensor),
+                           deviceBufferOwnedSymbol(tensor), 4 * compact.words(),
+                           compact);
+    }
   }
   func::ReturnOp::create(builder, location, onnxStatus(0));
 
@@ -1576,7 +1586,6 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   builder.setInsertionPointToEnd(disposeBody);
   Value disposeStatus = allocaI32(builder, location);
   store(builder, location, onnxStatus(0), disposeStatus);
-  ArrayRef<unsigned> disposeStorage = plan.deviceStorage;
   auto releaseDeviceBuffer = [&](StringRef symbol, StringRef ownedSymbol) {
     Value address = addressOf(builder, location, symbol);
     Value active = arith::CmpIOp::create(
@@ -1604,20 +1613,16 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
     cf::BranchOp::create(builder, location, next);
     builder.setInsertionPointToEnd(next);
   };
-  for (auto [tensorIndex, tensor] : llvm::enumerate(graph.tensors)) {
-    bool ownsDeviceBuffer = deviceGraph &&
-                            disposeStorage[tensorIndex] == tensorIndex &&
-                            tensor.staticResourceId < 0 &&
-                            !llvm::is_contained(graph.inputs, tensorIndex) &&
-                            (!llvm::is_contained(graph.outputs, tensorIndex) ||
-                             needsQ4Surface(graph, tensorIndex));
-    if (!ownsDeviceBuffer)
-      continue;
+  for (unsigned tensorIndex : plan.ownedDeviceBuffers)
     releaseDeviceBuffer(deviceBufferSymbol(tensorIndex),
                         deviceBufferOwnedSymbol(tensorIndex));
-  }
   if (deviceGraph && operatorScratchBytes(graph))
     releaseDeviceBuffer(operatorScratchSymbol, operatorScratchOwnedSymbol);
+  for (unsigned index = 0; index < plan.attentionScratchWords.size(); ++index) {
+    unsigned tensor = graph.tensors.size() + index;
+    releaseDeviceBuffer(deviceBufferSymbol(tensor),
+                        deviceBufferOwnedSymbol(tensor));
+  }
   // The buffers a UdonONNX session bound stay owned by the caller; the
   // session forgets them.
   for (bool output : {false, true}) {
@@ -1786,7 +1791,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       // A node that produces the tensor writes the first buffer bound to
       // it; a graph input keeps its own, and a constant its static tensor.
       if (!sessionTokens[tensorIndex] &&
-          (!output || graph.tensors[tensorIndex].staticResourceId < 0))
+          (!output ||
+           (graph.tensors[tensorIndex].staticResourceId < 0 &&
+            !isONNXAttentionOutput(graph, plan.attentionTiles, tensorIndex))))
         sessionTokens[tensorIndex] = token;
     };
     for (auto [inputIndex, tensorIndex] : llvm::enumerate(graph.inputs))
@@ -1927,6 +1934,14 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       return buffers[storageIndex];
     return {};
   };
+  SmallVector<Value> attentionScratch;
+  for (unsigned index = 0; index < plan.attentionScratchWords.size(); ++index) {
+    unsigned tensor = graph.tensors.size() + index;
+    Value handle =
+        loadPointer(builder, location,
+                    addressOf(builder, location, deviceBufferSymbol(tensor)));
+    attentionScratch.push_back(resolvePhysicalBuffer(handle));
+  }
   Value operatorScratch;
   if (operatorScratchBytes(graph)) {
     Value handle = loadPointer(
@@ -2680,8 +2695,21 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
     }
     return success();
   };
-  for (const NodeRecord &node : graph.nodes) {
-    unsigned nodeIndex = static_cast<unsigned>(&node - graph.nodes.data());
+  llvm::DenseMap<unsigned, const ONNXAttentionTilePlan *> attentionOutputs;
+  llvm::SmallDenseSet<unsigned> attentionInterior;
+  for (const auto &tile : plan.attentionTiles) {
+    attentionOutputs.try_emplace(tile.chain.back(), &tile);
+    attentionInterior.insert(tile.chain.begin(), std::prev(tile.chain.end()));
+  }
+  for (auto [nodeIndex, node] : llvm::enumerate(graph.nodes)) {
+    if (attentionInterior.contains(nodeIndex))
+      continue;
+    if (auto tile = attentionOutputs.lookup(nodeIndex)) {
+      if (failed(emitONNXAttentionTileLoop(module, run, builder, graph, *tile,
+                                           attentionScratch, buffer, dispatch)))
+        return failure();
+      continue;
+    }
     // The root of a fusion group computes its interior nodes.
     if (isDeviceAlias(graph, node) || fusion.isInterior(nodeIndex))
       continue;
