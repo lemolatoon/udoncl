@@ -49,7 +49,7 @@ for index in range(count):
         f"  ^check_{index}:",
         f"    %bit_{index} = arith.constant {index} : i32",
         f"    %owned_{index} = arith.cmpi ne, %mask, %bit_{index} : i32",
-        f"    cf.cond_br %owned_{index}, ^release_{index}, ^check_{index + 1}",
+        f"    cf.cond_br %owned_{index}, ^release_{index}, ^skip_{index}",
         f"  ^release_{index}:",
         f"    %address_{index} = udonhl.address_of @buffer_{index} : !udonhl.ptr<0>",
         f'    %loaded_{index} = "udonhl.load"(%address_{index}) '
@@ -61,6 +61,8 @@ for index in range(count):
         f'    %null_{index} = "udonhl.inttoptr"(%zero) : (i32) -> !udonhl.ptr<0>',
         f'    "udonhl.store"(%null_{index}, %address_{index}) '
         "<{alignment = 4 : i64}> : (!udonhl.ptr<0>, !udonhl.ptr<0>) -> ()",
+        f"    cf.br ^check_{index + 1}",
+        f"  ^skip_{index}:",
         f"    cf.br ^check_{index + 1}",
     ]
 lines += [
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory() as directory:
         text=True,
         capture_output=True,
     )
-assert result.returncode == 0, result.stderr[-2000:]
+assert result.returncode == 0, result.stderr[:2000]
 releases = [
     line for line in result.stdout.splitlines() if "call @clReleaseMemObject" in line
 ]

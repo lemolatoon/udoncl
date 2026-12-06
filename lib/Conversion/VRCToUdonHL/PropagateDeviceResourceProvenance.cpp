@@ -28,6 +28,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <queue>
 #include <set>
 #include <tuple>
 
@@ -2026,30 +2027,41 @@ struct PropagateDeviceResourceProvenancePass
         return reversePostOrderIndex.lookup(successor) > entry.second;
       });
     });
-    unsigned iterations = 0;
-    size_t pushedByPreviousBlock = worklist.size();
-    while (!worklist.empty() && !invalid) {
-      if (++iterations > 10000) {
-        function.emitError("device resource provenance did not converge");
+    auto laterInRPO = [&](Block *left, Block *right) {
+      return reversePostOrderIndex.lookup(left) >
+             reversePostOrderIndex.lookup(right);
+    };
+    std::priority_queue<Block *, SmallVector<Block *>, decltype(laterInRPO)>
+        pending(laterInRPO);
+    llvm::DenseMap<Block *, unsigned> visits;
+    constexpr unsigned maxRepeatedBlockVisits = 10000;
+    while ((!worklist.empty() || !pending.empty()) && !invalid) {
+      Block *block;
+      if (acyclic) {
+        // Select from all pending blocks, so a join follows both forward
+        // predecessors. Keep requeues from changed shared resource facts.
+        for (Block *enqueued : worklist)
+          pending.push(enqueued);
+        worklist.clear();
+        block = pending.top();
+        pending.pop();
+      } else {
+        // Preserve the loop visit order used by the lifecycle checks.
+        block = worklist.pop_back_val();
+      }
+      queued.erase(block);
+      // A late shared resource fact can requeue thousands of readers once.
+      // Keep the convergence guard local to each block so it detects
+      // repeatedly changing dataflow instead of counting CFG size.
+      unsigned repeats = ++visits[block] - 1;
+      if (repeats > maxRepeatedBlockVisits) {
+        function.emitError("device resource provenance did not converge in @")
+            << function.getSymName() << " after " << repeats
+            << " repeated visits to one block among " << visits.size()
+            << " distinct blocks";
         invalid = true;
         break;
       }
-      // The worklist stays depth-first. In an acyclic CFG the blocks queued
-      // by one visit are taken in reverse post-order; otherwise a join is
-      // visited before its other forward predecessor, and a chain of
-      // conditional regions revisits every later block once per pending
-      // branch arm. Cyclic CFGs keep the established visit order because some
-      // lifecycle checks still observe intermediate loop states.
-      pushedByPreviousBlock = std::min(pushedByPreviousBlock, worklist.size());
-      if (acyclic)
-        std::stable_sort(worklist.begin() + pushedByPreviousBlock,
-                         worklist.end(), [&](Block *lhs, Block *rhs) {
-                           return reversePostOrderIndex.lookup(lhs) >
-                                  reversePostOrderIndex.lookup(rhs);
-                         });
-      Block *block = worklist.pop_back_val();
-      pushedByPreviousBlock = worklist.size();
-      queued.erase(block);
       CellMap localMemory = memoryInputs[block];
       PointerCellMap localPointerCells = pointerInputs[block];
       ResourceCellMap localResourceCells = resourceCellInputs[block];

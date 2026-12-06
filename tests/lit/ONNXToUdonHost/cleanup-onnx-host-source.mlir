@@ -40,6 +40,13 @@ module attributes {
   func.func private @provider_metadata_only()
       attributes {udon.onnx.provider = "unrelatedProvider"}
   func.func private @runtime_declaration(i32) -> i32
+  module @separate_scope {
+    func.func private @main_graph()
+    func.func @retained() {
+      func.call @main_graph() : () -> ()
+      return
+    }
+  }
 }
 
 // CHECK: module attributes {
@@ -58,3 +65,6 @@ module attributes {
 // CHECK: func.func private @operation_metadata_only
 // CHECK: func.func private @provider_metadata_only
 // CHECK: func.func private @runtime_declaration
+// CHECK: module @separate_scope
+// CHECK: func.func private @main_graph
+// CHECK: call @main_graph

@@ -1,4 +1,5 @@
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Conversion/StaticKernelBinding.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -190,13 +191,8 @@ resolveDispatchResource(::vrc::vrc::DispatchOp dispatch, Value value,
     }
     // A buffer the compiler already assigned is the allocation it names.
     if (auto assigned = value.getDefiningOp<::vrc::vrc::AssignedBufferOp>())
-      return std::optional<DictionaryAttr>(builder.getDictionaryAttr({
-          builder.getNamedAttr("access", access),
-          builder.getNamedAttr("kind", builder.getStringAttr("allocation")),
-          builder.getNamedAttr("operand_index",
-                               builder.getI32IntegerAttr(operandIndex)),
-          builder.getNamedAttr("resource_id", assigned.getResourceIdAttr()),
-      }));
+      return describeAssignedDispatchResource(builder, operandIndex, access,
+                                              assigned.getResourceIdAttr());
     if (auto staticBuffer = value.getDefiningOp<::vrc::vrc::StaticBufferOp>())
       return std::optional<DictionaryAttr>(builder.getDictionaryAttr({
           builder.getNamedAttr("access", access),
@@ -237,16 +233,21 @@ resolveDispatchResource(::vrc::vrc::DispatchOp dispatch, Value value,
     if (!load)
       break;
     auto function = dispatch->getParentOfType<func::FuncOp>();
-    SmallVector<func::CallOp> candidates;
-    function.walk([&](func::CallOp call) {
-      if (call.getCallee() == "udonclResolvePhysicalBuffer" &&
-          call.getNumOperands() == 2 && call.getOperand(1) == load.getPointer())
-        candidates.push_back(call);
-    });
-    if (candidates.size() != 1)
+    func::CallOp resolve;
+    for (OpOperand &use : load.getPointer().getUses()) {
+      auto call = dyn_cast<func::CallOp>(use.getOwner());
+      if (!call || use.getOperandNumber() != 1 || call.getNumOperands() != 2 ||
+          call.getCallee() != "udonclResolvePhysicalBuffer" ||
+          !function->isProperAncestor(call))
+        continue;
+      if (resolve)
+        return dispatch.emitError("static dispatch physical output cell must "
+                                  "have one resolve writer");
+      resolve = call;
+    }
+    if (!resolve)
       return dispatch.emitError(
           "static dispatch physical output cell must have one resolve writer");
-    func::CallOp resolve = candidates.front();
     if (!successPathDominates(resolve, dispatch, dominance))
       return dispatch.emitError(
           "static dispatch requires a dominating successful buffer resolve");
@@ -491,6 +492,9 @@ struct ResolveStaticKernelBindingsPass
       ++snapshotCount;
     }
 
+    // The CFG is stable after token comparisons have been folded. Reuse
+    // each region's dominator tree for all dispatches in that region.
+    DominanceInfo dominance;
     for (::vrc::vrc::DispatchOp dispatch : typedDispatches) {
       auto descriptor =
           dispatch.getDesc().getDefiningOp<::vrc::vrc::DispatchDescCreateOp>();
@@ -500,7 +504,6 @@ struct ResolveStaticKernelBindingsPass
         signalPassFailure();
         return;
       }
-      DominanceInfo dominance(dispatch->getParentOfType<func::FuncOp>());
       SmallVector<Attribute> resourceSnapshots;
       bool unresolved = false;
       for (auto [index, resourceAndAccess] : llvm::enumerate(llvm::zip(
@@ -525,29 +528,12 @@ struct ResolveStaticKernelBindingsPass
         }
         resourceSnapshots.push_back(**snapshot);
       }
-      SmallVector<Attribute> scalarSnapshots;
-      for (auto [index, scalar] : llvm::enumerate(descriptor.getScalars()))
-        scalarSnapshots.push_back(builder.getDictionaryAttr({
-            builder.getNamedAttr(
-                "descriptor_operand_index",
-                builder.getI32IntegerAttr(static_cast<int32_t>(index))),
-            builder.getNamedAttr("type", TypeAttr::get(scalar.getType())),
-        }));
       if (unresolved) {
         ++unresolvedCount;
         continue;
       }
-      dispatch->setAttr(
-          snapshotAttribute,
-          builder.getDictionaryAttr({
-              builder.getNamedAttr("kernel_id", dispatch.getKernelIdAttr()),
-              builder.getNamedAttr("resources",
-                                   builder.getArrayAttr(resourceSnapshots)),
-              builder.getNamedAttr("scalars",
-                                   builder.getArrayAttr(scalarSnapshots)),
-              builder.getNamedAttr("schema_version",
-                                   builder.getI32IntegerAttr(1)),
-          }));
+      setTypedDispatchBindingSnapshot(dispatch, resourceSnapshots,
+                                      descriptor.getScalars(), builder);
       ++snapshotCount;
     }
 
@@ -571,4 +557,39 @@ struct ResolveStaticKernelBindingsPass
 };
 
 } // namespace
+
+DictionaryAttr describeAssignedDispatchResource(Builder &builder,
+                                                int32_t operandIndex,
+                                                StringAttr access,
+                                                IntegerAttr id) {
+  return builder.getDictionaryAttr({
+      builder.getNamedAttr("access", access),
+      builder.getNamedAttr("kind", builder.getStringAttr("allocation")),
+      builder.getNamedAttr("operand_index",
+                           builder.getI32IntegerAttr(operandIndex)),
+      builder.getNamedAttr("resource_id", id),
+  });
+}
+
+void setTypedDispatchBindingSnapshot(::vrc::vrc::DispatchOp dispatch,
+                                     ArrayRef<Attribute> resources,
+                                     ValueRange scalars, Builder &builder) {
+  SmallVector<Attribute> scalarSnapshots;
+  for (auto [index, scalar] : llvm::enumerate(scalars))
+    scalarSnapshots.push_back(builder.getDictionaryAttr({
+        builder.getNamedAttr("descriptor_operand_index",
+                             builder.getI32IntegerAttr(index)),
+        builder.getNamedAttr("type", TypeAttr::get(scalar.getType())),
+    }));
+  dispatch->setAttr(
+      snapshotAttribute,
+      builder.getDictionaryAttr({
+          builder.getNamedAttr("kernel_id", dispatch.getKernelIdAttr()),
+          builder.getNamedAttr("resources", builder.getArrayAttr(resources)),
+          builder.getNamedAttr("scalars",
+                               builder.getArrayAttr(scalarSnapshots)),
+          builder.getNamedAttr("schema_version", builder.getI32IntegerAttr(1)),
+      }));
+}
+
 } // namespace vrc

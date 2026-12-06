@@ -1,4 +1,4 @@
-// RUN: %vrc-opt --split-input-file --verify-diagnostics --vrc-lower-opencl-aot-intrinsics %s
+// RUN: %vrc-opt --allow-unregistered-dialect --split-input-file --verify-diagnostics --vrc-lower-opencl-aot-intrinsics %s
 
 // vrc.device_dispatch must fully describe the launch and agree with the
 // declaration that carries it.
@@ -62,3 +62,25 @@ func.func private @wide_scalar(i32, i32, i64) -> i32 attributes {vrc.device_disp
 
 // expected-error @below {{vrc.synthesized_dispatch must be resolved by vrc-assign-synthesized-kernel-ids first}}
 func.func private @unresolved(i32, i32) -> i32 attributes {vrc.synthesized_dispatch = @carrier::@kernel}
+
+// -----
+
+// A later declaration cannot have been removed when the earlier intrinsic is
+// checked, so its reference is still present. Diagnose the earlier one first.
+// expected-error @below {{unsubstituted OpenCL AOT intrinsic use}}
+func.func private @__vrc_opencl_await(i32) -> i32
+func.func private @later(i32) -> i32 attributes {vrc.device_dispatch = {kernel_id = 8 : i32, buffer_count = 1 : i32, global_size = array<i32: 1, 1, 1>}, test.ref = @__vrc_opencl_await}
+
+// -----
+
+// A qualified reference still uses the first symbol in the enclosing scope.
+// expected-error @below {{unsubstituted OpenCL AOT intrinsic use}}
+func.func private @__vrc_opencl_await(i32) -> i32
+func.func @retained() attributes {test.ref = @__vrc_opencl_await::@child} { return }
+
+// -----
+
+// An unknown region may be a symbol table and makes absence unprovable.
+// expected-error @below {{unsubstituted OpenCL AOT intrinsic use}}
+func.func private @__vrc_opencl_await(i32) -> i32
+"test.opaque"() ({ "test.terminator"() : () -> () }) : () -> ()

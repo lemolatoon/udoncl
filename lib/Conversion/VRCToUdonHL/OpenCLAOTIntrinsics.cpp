@@ -5,6 +5,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 
@@ -723,13 +724,38 @@ struct LowerOpenCLAOTIntrinsicsPass
     for (Operation *operation : suspendFunctions)
       operation->setAttr("vrc.async_effect",
                          rewriter.getStringAttr("may_suspend"));
-    for (func::FuncOp prototype : prototypes) {
-      if (!SymbolTable::symbolKnownUseEmpty(prototype, module)) {
-        prototype.emitError("unsubstituted OpenCL AOT intrinsic use");
+    if (!prototypes.empty()) {
+      auto uses = SymbolTable::getSymbolUses(&module.getBodyRegion());
+      if (!uses) {
+        prototypes.front().emitError("unsubstituted OpenCL AOT intrinsic use");
         signalPassFailure();
         return;
       }
-      rewriter.eraseOp(prototype);
+      llvm::DenseMap<StringAttr, size_t> symbols;
+      llvm::DenseMap<Operation *, size_t> owners;
+      for (auto [index, prototype] : llvm::enumerate(prototypes)) {
+        symbols.try_emplace(prototype.getSymNameAttr(), index);
+        owners.try_emplace(prototype.getOperation(), index);
+      }
+      SmallVector<bool> retained(prototypes.size(), false);
+      for (const SymbolTable::SymbolUse &use : *uses) {
+        auto target = symbols.find(use.getSymbolRef().getRootReference());
+        if (target == symbols.end())
+          continue;
+        auto owner = owners.find(use.getUser());
+        // An earlier prototype has already been removed when the old
+        // declaration-order check would reach this target.
+        if (owner == owners.end() || owner->second >= target->second)
+          retained[target->second] = true;
+      }
+      for (auto [index, prototype] : llvm::enumerate(prototypes))
+        if (retained[index]) {
+          prototype.emitError("unsubstituted OpenCL AOT intrinsic use");
+          signalPassFailure();
+          return;
+        }
+      for (func::FuncOp prototype : prototypes)
+        rewriter.eraseOp(prototype);
     }
     module->setAttr("vrc.opencl_aot_stage",
                     rewriter.getStringAttr("typed-vrc"));

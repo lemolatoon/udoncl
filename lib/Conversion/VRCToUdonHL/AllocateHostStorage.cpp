@@ -30,11 +30,9 @@ namespace {
 
 struct LiteralAllocation {
   DictionaryAttr source;
-  std::string keyId;
   std::string physicalType;
   bool supported;
   uint64_t useCount = 0;
-  std::optional<HostStorageNodeId> node;
 };
 
 struct ScratchAllocation {
@@ -117,7 +115,7 @@ public:
           allocations.count(keyId.getValue().str()))
         return module.emitError("invalid Host literal key inventory");
       allocations.emplace(keyId.getValue().str(),
-                          LiteralAllocation{source, keyId.getValue().str(),
+                          LiteralAllocation{source,
                                             physicalType.getValue().str(),
                                             supported.getValue()});
     }
@@ -141,31 +139,21 @@ public:
       ++found->second.useCount;
     }
 
-    HostStorageProblem problem;
-    std::map<std::string, SmallVector<HostStorageNodeId>> nodesByType;
-    uint64_t ordinal = 0;
-    for (auto &[keyId, allocation] : allocations) {
+    // Every supported literal is fixed resident storage. Literals of a
+    // physical type form one simultaneous group and have no other conflicts.
+    // The greedy coloring of each group is its ordinal order, which here is
+    // the lexical key order of allocations.
+    std::map<std::string, uint64_t> nextColorByType;
+    SmallVector<Attribute> result;
+    for (const auto &[keyId, allocation] : allocations) {
       if (!allocation.useCount)
         return module.emitError(
             "Host literal inventory contains an orphan key");
       if (!allocation.supported)
         continue;
-      allocation.node = problem.addNode(keyId, allocation.physicalType,
-                                        ordinal++, HostStorageDomain::Resident,
-                                        HostStorageConstraint::Fixed);
-      if (!allocation.node)
-        return module.emitError("invalid Host literal allocation identity");
-      nodesByType[allocation.physicalType].push_back(*allocation.node);
-    }
-    for (const auto &[physicalType, nodes] : nodesByType)
-      if (!problem.addSimultaneousGroup(nodes))
-        return module.emitError("invalid Host literal resident group");
-    HostStorageSolution solution = solveHostStorageProblem(problem);
-
-    SmallVector<Attribute> result;
-    for (const auto &[keyId, allocation] : allocations) {
-      if (!allocation.supported)
-        continue;
+      uint64_t &nextColor = nextColorByType[allocation.physicalType];
+      if (nextColor > std::numeric_limits<int32_t>::max())
+        return module.emitError("Host literal resident color exceeds i32");
       NamedAttrList fields(allocation.source);
       fields.set("inventory_use_count",
                  builder.getI64IntegerAttr(allocation.useCount));
@@ -175,9 +163,8 @@ public:
       fields.set("storage_key", builder.getStringAttr(allocation.physicalType));
       fields.set("simultaneous_group",
                  builder.getStringAttr("resident:" + allocation.physicalType));
-      if (allocation.node)
-        fields.set("color", builder.getI32IntegerAttr(
-                                solution.getColor(*allocation.node)));
+      fields.set("color",
+                 builder.getI32IntegerAttr(static_cast<int32_t>(nextColor++)));
       result.push_back(builder.getDictionaryAttr(fields));
     }
     module->setAttr("vrc.host_literal_allocation_version",

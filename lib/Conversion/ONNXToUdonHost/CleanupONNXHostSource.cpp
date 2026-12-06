@@ -6,6 +6,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 using namespace mlir;
@@ -39,26 +40,38 @@ struct CleanupONNXHostSourcePass
           function->hasAttr("udoncl.static_tensor"))
         sources.insert(function);
     }
-    for (Operation *source : sources) {
-      auto uses = SymbolTable::getSymbolUses(source, module);
+    if (!sources.empty()) {
+      llvm::SmallDenseMap<StringAttr, Operation *, 16> retainedUsers;
+      for (Operation *source : sources)
+        retainedUsers.try_emplace(SymbolTable::getSymbolName(source), nullptr);
+
+      // All sources are top-level symbols in this region. Look for their
+      // flat and qualified references in a single walk of this scope.
+      auto uses = SymbolTable::getSymbolUses(&module.getBodyRegion());
       if (!uses) {
-        source->emitError("cannot prove ONNX Host source symbol uses");
+        (*sources.begin())
+            ->emitError("cannot prove ONNX Host source symbol uses");
         signalPassFailure();
         return;
       }
       for (const SymbolTable::SymbolUse &use : *uses) {
-        bool removedWithSource = false;
-        for (Operation *owner = use.getUser(); owner && owner != module;
-             owner = owner->getParentOp())
-          if (sources.contains(owner)) {
-            removedWithSource = true;
-            break;
-          }
-        if (!removedWithSource) {
+        auto retained =
+            retainedUsers.find(use.getSymbolRef().getRootReference());
+        if (retained == retainedUsers.end() || retained->second)
+          continue;
+        Operation *owner = use.getUser();
+        while (owner && owner != module && !sources.contains(owner))
+          owner = owner->getParentOp();
+        if (!owner || owner == module)
+          retained->second = use.getUser();
+      }
+      for (Operation *source : sources) {
+        if (Operation *user =
+                retainedUsers.lookup(SymbolTable::getSymbolName(source))) {
           auto diagnostic = source->emitError()
                             << "ONNX Host source symbol remains referenced by "
-                            << use.getUser()->getName();
-          if (auto function = use.getUser()->getParentOfType<func::FuncOp>())
+                            << user->getName();
+          if (auto function = user->getParentOfType<func::FuncOp>())
             diagnostic << " in @" << function.getSymName();
           signalPassFailure();
           return;

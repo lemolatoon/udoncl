@@ -30,11 +30,16 @@
 // CHECK: vrc.dispatch_desc_create {{ *}}{kernel_id = 7 : i32, scalar_kinds = []} : () -> !vrc.dispatch_desc
 // CHECK: vrc.dispatch %{{.+}}(%{{.+}}) {argument_kinds = ["buffer"], global_offset = array<i32: 0, 0, 0>, global_size = array<i32: 4, 1, 1>, kernel_id = 7 : i32, local_size = array<i32: 1, 1, 1>, resource_accesses = ["write"], vrc.fragment_cost = {active = [{index = 1 : i64, max = 4 : i64}], loads = 3 : i64}}
 
+// The declaration removed first may refer to a later one. Module attributes
+// and the body of a nested symbol table are outside the reference scan.
 // CHECK-NOT: vrc.device_dispatch
-module {
+// CHECK-LABEL: module @nested
+// CHECK: func.func private @fill(i32) -> i32
+// CHECK: call @fill
+module attributes {test.ref = @fill} {
   func.func private @__vrc_opencl_dispatch_udonaten_embedding(i32, i32, i32, i32, f32, i32, i32, i32) -> i32
   func.func private @any_name(i32, i32, i32, i32, f32, i32) -> i32 attributes {
-    vrc.device_dispatch = {kernel_id = 4096 : i32, buffer_count = 3 : i32, global_size = array<i32: 8192, 16, 1>}
+    vrc.device_dispatch = {kernel_id = 4096 : i32, buffer_count = 3 : i32, global_size = array<i32: 8192, 16, 1>}, test.ref = @fill
   }
   func.func private @fill(i32) -> i32 attributes {
     vrc.device_dispatch = {kernel_id = 7 : i32, buffer_count = 1 : i32, global_size = array<i32: 4, 1, 1>, fragment_cost = {loads = 3 : i64, active = [{index = 1 : i64, max = 4 : i64}]}}
@@ -50,5 +55,12 @@ module {
   func.func @costed(%a: i32) -> i32 {
     %event = func.call @fill(%a) : (i32) -> i32
     return %event : i32
+  }
+  module @nested {
+    func.func private @fill(i32) -> i32
+    func.func @unrelated(%a: i32) -> i32 {
+      %return = func.call @fill(%a) : (i32) -> i32
+      return %return : i32
+    }
   }
 }

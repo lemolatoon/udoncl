@@ -1475,6 +1475,7 @@ LogicalResult declareBindingRuntime(ModuleOp module) {
 LogicalResult createRuntimeDispatchers(ModuleOp module,
                                        const GraphRecord &graph,
                                        const HostPlanRecord &plan) {
+  const bool deviceGraph = supportsDeviceGraph(graph);
   ONNXHostDeclarations declarations(module);
   OpBuilder builder(module.getBodyRegion());
   Location location = module.getLoc();
@@ -1508,7 +1509,7 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   builder.setInsertionPointToEnd(initializeInvalid);
   func::ReturnOp::create(builder, location, onnxStatus(1));
   builder.setInsertionPointToEnd(initializeValid);
-  if (supportsDeviceGraph(graph)) {
+  if (deviceGraph) {
     Value bufferError = allocaI32(builder, location);
     ArrayRef<unsigned> storage = plan.deviceStorage;
     auto storeDeviceBuffer = [&](StringRef symbol, StringRef ownedSymbol,
@@ -1604,7 +1605,7 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
     builder.setInsertionPointToEnd(next);
   };
   for (auto [tensorIndex, tensor] : llvm::enumerate(graph.tensors)) {
-    bool ownsDeviceBuffer = supportsDeviceGraph(graph) &&
+    bool ownsDeviceBuffer = deviceGraph &&
                             disposeStorage[tensorIndex] == tensorIndex &&
                             tensor.staticResourceId < 0 &&
                             !llvm::is_contained(graph.inputs, tensorIndex) &&
@@ -1615,7 +1616,7 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
     releaseDeviceBuffer(deviceBufferSymbol(tensorIndex),
                         deviceBufferOwnedSymbol(tensorIndex));
   }
-  if (supportsDeviceGraph(graph) && operatorScratchBytes(graph))
+  if (deviceGraph && operatorScratchBytes(graph))
     releaseDeviceBuffer(operatorScratchSymbol, operatorScratchOwnedSymbol);
   // The buffers a UdonONNX session bound stay owned by the caller; the
   // session forgets them.
@@ -1713,7 +1714,7 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   run->setAttr("vrc.async_effect", builder.getStringAttr("may_suspend"));
   Block *entry = run.addEntryBlock();
   builder.setInsertionPointToEnd(entry);
-  if (!supportsDeviceGraph(graph)) {
+  if (!deviceGraph) {
     func::ReturnOp::create(builder, location, onnxStatus(4));
     return declarations.result();
   }
