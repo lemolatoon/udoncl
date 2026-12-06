@@ -159,6 +159,32 @@ struct PlanStaticUnityBufferLayoutPass
                                      dataType, logicalBytes});
     }
 
+    std::map<int32_t, DenseI32ArrayAttr> compactShapes;
+    if (auto discovery = module->getAttrOfType<DictionaryAttr>(
+            "vrc.static_device_resource_discovery"))
+      if (auto contexts = discovery.getAs<ArrayAttr>("contexts"))
+        for (Attribute attribute : contexts) {
+          auto context = dyn_cast<DictionaryAttr>(attribute);
+          if (!context || !context.get("compact_texture_shape"))
+            continue;
+          auto id = context.getAs<IntegerAttr>("context_id");
+          auto shape =
+              context.getAs<DenseI32ArrayAttr>("compact_texture_shape");
+          auto resource = id && id.getInt() >= 0 && id.getInt() <= INT32_MAX
+                              ? inventoryById.find(id.getInt())
+                              : inventoryById.end();
+          if (resource == inventoryById.end() ||
+              resource->second.isPublic.getValue() || !shape ||
+              shape.size() != 2 || shape[0] < 1 || shape[0] > 8192 ||
+              shape[1] < 1 || shape[1] > 8192 ||
+              int64_t{shape[0]} * shape[1] * 4 != resource->second.capacity ||
+              !compactShapes.try_emplace(id.getInt(), shape).second) {
+            module.emitError("invalid compact private Unity texture shape");
+            signalPassFailure();
+            return;
+          }
+        }
+
     SmallVector<Assignment> ordered;
     std::set<int32_t> assignedResources;
     std::set<int32_t> textureIds;
@@ -285,6 +311,13 @@ struct PlanStaticUnityBufferLayoutPass
           builder.getNamedAttr("texture_id",
                                builder.getI32IntegerAttr(assignment.textureId)),
       };
+      if (auto compact = compactShapes.find(assignment.resource.id);
+          compact != compactShapes.end()) {
+        fields.push_back(builder.getNamedAttr(
+            "texture_width", builder.getI32IntegerAttr(compact->second[0])));
+        fields.push_back(builder.getNamedAttr(
+            "texture_height", builder.getI32IntegerAttr(compact->second[1])));
+      }
       if (alias != aliasByResource.end()) {
         fields.push_back(
             builder.getNamedAttr("data_type", assignment.resource.dataType));

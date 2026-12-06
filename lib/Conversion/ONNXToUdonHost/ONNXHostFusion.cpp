@@ -67,7 +67,8 @@ unsigned deviceFusionValueOperands(DeviceFusionKind kind) {
 }
 
 std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
-                                                 const NodeRecord &node) {
+                                                 const NodeRecord &node,
+                                                 bool synthesizeMatMul) {
   static constexpr std::pair<StringLiteral, DeviceFusionKind> kinds[] = {
       {"Add", DeviceFusionKind::Add},
       {"Mul", DeviceFusionKind::Mul},
@@ -109,7 +110,8 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
     return std::nullopt;
   // A Conv or MatMul that its library kernel runs stays that kernel's
   // dispatch; only one beyond it is a synthesized reduction.
-  if ((*kind == DeviceFusionKind::Conv || *kind == DeviceFusionKind::MatMul) &&
+  if ((*kind == DeviceFusionKind::Conv ||
+       (*kind == DeviceFusionKind::MatMul && !synthesizeMatMul)) &&
       !isSynthesizedDeviceNode(graph, node))
     return std::nullopt;
   // A DequantizeLinear reads the packed bytes of its constant values and
@@ -157,8 +159,10 @@ std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
   return kind;
 }
 
-DeviceFusion::DeviceFusion(const GraphRecord &graph, ArrayRef<unsigned> roots)
-    : graph(graph), roots(roots), producers(graph.tensors.size(), -1),
+DeviceFusion::DeviceFusion(const GraphRecord &graph, ArrayRef<unsigned> roots,
+                           bool synthesizeMatMul)
+    : graph(graph), roots(roots), synthesizeMatMul(synthesizeMatMul),
+      producers(graph.tensors.size(), -1),
       rootOfGroup(graph.nodes.size(), false) {
   for (auto [nodeIndex, node] : llvm::enumerate(graph.nodes))
     producers[node.output] = static_cast<int64_t>(nodeIndex);
@@ -229,7 +233,7 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
     if (++cost.expressionNodes > nodeLimit)
       return 0;
     const NodeRecord &node = graph.nodes[nodeIndex];
-    DeviceFusionKind kind = *deviceFusionKind(graph, node);
+    DeviceFusionKind kind = *this->kind(nodeIndex);
     unsigned loads[3] = {0, 0, 0};
     for (unsigned index = 0; index != deviceFusionValueOperands(kind);
          ++index) {
@@ -255,8 +259,7 @@ DeviceFusionCost DeviceFusion::walk(unsigned rootNode,
   };
   // A reduction root evaluates its operand per element of the reduced axis;
   // its cap applies to one evaluation.
-  cost.reduction =
-      isDeviceFusionReduction(*deviceFusionKind(graph, graph.nodes[rootNode]));
+  cost.reduction = isDeviceFusionReduction(*kind(rootNode));
   cost.pathLoads = visit(visit, rootNode);
   cost.leafBuffers = leaves.size();
   return cost;

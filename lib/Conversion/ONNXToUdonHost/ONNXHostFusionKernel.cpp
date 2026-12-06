@@ -1,6 +1,7 @@
 #include "ONNXHostFusionKernel.h"
 
 #include "ONNXHostPlan.h"
+#include "TiledAttentionDevice.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -71,7 +72,7 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
                   unsigned nodeIndex, raw_ostream &os) {
   const GraphRecord &graph = fusion.graph;
   const NodeRecord &node = graph.nodes[nodeIndex];
-  DeviceFusionKind kind = *deviceFusionKind(graph, node);
+  DeviceFusionKind kind = *fusion.kind(nodeIndex);
   // A dynamic axis has its extent and its run-time value: write both.
   auto dynamic = [&](int64_t tensor) {
     if (const auto &axis = graph.tensors[tensor].dynamic)
@@ -291,7 +292,7 @@ public:
       map.coordinates = SmallVector<Bounded>(rootCoordinates);
     else
       map.linear = Bounded{linear, elementCount(shape) - 1, std::nullopt};
-    DeviceFusionKind kind = *deviceFusionKind(graph, graph.nodes[rootNode]);
+    DeviceFusionKind kind = *fusion.kind(rootNode);
     if (kind == DeviceFusionKind::Softmax)
       return statistics ? emitSoftmaxFromStatistics(rootNode, map, *statistics)
                         : emitSoftmax(rootNode, map);
@@ -312,8 +313,7 @@ public:
   /// `rootNode` (see DeviceRowStatistics).
   Emitted emitRowStatistics(unsigned rootNode, Value linear,
                             const DeviceRowStatistics &statistics) {
-    if (*deviceFusionKind(graph, graph.nodes[rootNode]) ==
-        DeviceFusionKind::LayerNorm)
+    if (*fusion.kind(rootNode) == DeviceFusionKind::LayerNorm)
       return emitLayerNormStatistics(rootNode, linear, statistics);
     return emitSoftmaxStatistics(rootNode, linear, statistics);
   }
@@ -1536,7 +1536,7 @@ private:
     if (Value known = values.lookup(key))
       return {known, 0};
     const NodeRecord &node = graph.nodes[nodeIndex];
-    DeviceFusionKind kind = *deviceFusionKind(graph, node);
+    DeviceFusionKind kind = *fusion.kind(nodeIndex);
     ArrayRef<int64_t> input = shapeOf(graph, node.inputs[0]);
     Emitted result;
     switch (kind) {
@@ -1720,11 +1720,13 @@ DeviceFusionKernels::dispatch(unsigned rootNode) {
   DeviceRowReduction schedule{0, 0};
   if (!fusion.isInterior(rootNode))
     schedule = deviceRowReductionSchedule(graph, graph.nodes[rootNode]);
-  std::optional<DeviceFusionKind> kind =
-      deviceFusionKind(graph, graph.nodes[rootNode]);
+  std::optional<DeviceFusionKind> kind = fusion.kind(rootNode);
+  bool compactTileOperator =
+      !compactPrefix.empty() &&
+      (kind == DeviceFusionKind::MatMul || kind == DeviceFusionKind::Softmax);
   if (fusion.isInterior(rootNode) || !kind ||
       *kind == DeviceFusionKind::Alias ||
-      (!fusion.isRoot(rootNode) && !schedule.chunks &&
+      (!fusion.isRoot(rootNode) && !schedule.chunks && !compactTileOperator &&
        !isSynthesizedDeviceNode(graph, graph.nodes[rootNode])))
     return emitError(module.getLoc())
            << "ONNX Device fusion group of node " << rootNode
@@ -1740,9 +1742,12 @@ DeviceFusionKernels::dispatch(unsigned rootNode) {
   if (failed(elementwise))
     return failure();
   elementwise->statisticsCallee = statistics->callee;
-  elementwise->statisticsWords = vrcgpu::gatherRowPaddedWords(
+  int64_t statisticsWords =
       2 * deviceRowReductionRows(graph, graph.nodes[rootNode])->rows() *
-      schedule.chunks);
+      schedule.chunks;
+  elementwise->statisticsWords =
+      compactPrefix.empty() ? vrcgpu::gatherRowPaddedWords(statisticsWords)
+                            : attentionTileSurface(statisticsWords).words();
   return elementwise;
 }
 
@@ -1750,8 +1755,7 @@ FailureOr<DeviceFusionDispatch>
 DeviceFusionKernels::dispatch(unsigned rootNode,
                               const DeviceFusionLeafView &view) {
   const GraphRecord &graph = fusion.graph;
-  std::optional<DeviceFusionKind> kind =
-      deviceFusionKind(graph, graph.nodes[rootNode]);
+  std::optional<DeviceFusionKind> kind = fusion.kind(rootNode);
   if (fusion.isInterior(rootNode) || !kind ||
       *kind == DeviceFusionKind::Alias || isDeviceFusionReduction(*kind) ||
       view.shape.size() != shapeOf(graph, view.tensor).size() ||
@@ -1962,15 +1966,19 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   }
 
   OpBuilder builder(module.getContext());
+  std::string kernelCarrier =
+      compactPrefix.empty() ? carrierName.str() : compactPrefix + "_kernels";
   if (!carrier) {
-    if (SymbolTable::lookupSymbolIn(module, carrierName))
+    if (SymbolTable::lookupSymbolIn(module, kernelCarrier))
       return emitError(location)
-             << "ONNX Host module already defines @" << carrierName;
+             << "ONNX Host module already defines @" << kernelCarrier;
     builder.setInsertionPointToEnd(module.getBody());
-    carrier = gpu::GPUModuleOp::create(builder, location, carrierName);
+    carrier = gpu::GPUModuleOp::create(builder, location, kernelCarrier);
   }
   unsigned ordinal = callees.size() - 1;
-  std::string kernelName = ("udononnx_fused_" + Twine(ordinal)).str();
+  std::string kernelPrefix =
+      compactPrefix.empty() ? "udononnx_fused_" : compactPrefix + "_";
+  std::string kernelName = (Twine(kernelPrefix) + Twine(ordinal)).str();
   result.callee = "__vrc_opencl_dispatch_" + kernelName;
   if (SymbolTable::lookupSymbolIn(module, result.callee))
     return emitError(location)
@@ -1988,11 +1996,22 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   // The statistics buffer is the operator scratch, read as the whole surface
   // the statistics pass writes: a buffer texture is at most surfaceWidth
   // words wide, so this keeps the addressing of the scratch texture.
-  if (role == FusedKernelRole::FromRowStatistics)
-    arguments.push_back(
-        MemRefType::get({vrcgpu::gatherRowPaddedWords(statisticsWords)}, f32));
+  if (role == FusedKernelRole::FromRowStatistics) {
+    int64_t statisticSurfaceWords =
+        compactPrefix.empty() ? vrcgpu::gatherRowPaddedWords(statisticsWords)
+                              : attentionTileSurface(statisticsWords).words();
+    arguments.push_back(MemRefType::get({statisticSurfaceWords}, f32));
+  }
+  int64_t drawWidth = surfaceWidth;
   int64_t surfaceWords = vrcgpu::gatherRowPaddedWords(elements);
-  int64_t surfaceHeight = surfaceWords / surfaceWidth;
+  if (!compactPrefix.empty()) {
+    AttentionTileSurface compact = attentionTileSurface(elements);
+    if (!compact.words())
+      return emitError(location) << "invalid compact ONNX tile surface";
+    drawWidth = compact.width;
+    surfaceWords = compact.words();
+  }
+  int64_t surfaceHeight = surfaceWords / drawWidth;
   arguments.push_back(MemRefType::get({surfaceWords}, f32));
   unsigned bufferArguments = arguments.size();
   // The run-time offset of a view follows the buffers.
@@ -2011,15 +2030,31 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   kernel->setAttr("known_block_size", builder.getDenseI32ArrayAttr({1, 1, 1}));
   kernel->setAttr(
       "known_grid_size",
-      builder.getDenseI32ArrayAttr({static_cast<int32_t>(surfaceWidth),
+      builder.getDenseI32ArrayAttr({static_cast<int32_t>(drawWidth),
                                     static_cast<int32_t>(surfaceHeight), 1}));
+  if (!compactPrefix.empty()) {
+    kernel->setAttr(
+        "vrc.device_partition_texture_shape",
+        builder.getDenseI32ArrayAttr({static_cast<int32_t>(drawWidth),
+                                      static_cast<int32_t>(surfaceHeight)}));
+    SmallVector<int32_t> pitches(bufferArguments - 1, surfaceWidth);
+    kernel->setAttr("vrc.device_partition_input_pitches",
+                    builder.getDenseI32ArrayAttr(pitches));
+  }
   kernel->setAttr("vrc.profile", builder.getStringAttr("gather-f32"));
   kernel->setAttr("vrc.synthesized_kernel", builder.getUnitAttr());
   kernel->setAttr("vrc.words", builder.getI32IntegerAttr(surfaceWords));
   // The run passes a dimension within its bound and a pitch within the
   // largest extent of its dimension.
-  if (!result.scalars.empty()) {
+  if (dynamicView || !result.scalars.empty()) {
     SmallVector<Attribute> bounds;
+    if (dynamicView)
+      bounds.push_back(builder.getDictionaryAttr(
+          {builder.getNamedAttr("index",
+                                builder.getI64IntegerAttr(bufferArguments)),
+           builder.getNamedAttr("min", builder.getI64IntegerAttr(0)),
+           builder.getNamedAttr("max",
+                                builder.getI64IntegerAttr(view->offset))}));
     for (auto [index, scalar] : llvm::enumerate(result.scalars)) {
       int64_t maximum =
           scalar.kind == DeviceFusionScalar::Dimension
@@ -2054,14 +2089,14 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   if (dynamicView)
     viewOffset = Bounded{
         arith::MinUIOp::create(
-            builder, location, body.getArguments().back(),
+            builder, location, body.getArgument(bufferArguments),
             arith::ConstantIntOp::create(builder, location, view->offset, 32)),
         view->offset, std::nullopt};
   Value x = gpu::GlobalIdOp::create(builder, location, gpu::Dimension::x);
   Value y = gpu::GlobalIdOp::create(builder, location, gpu::Dimension::y);
   Value row = arith::MulIOp::create(
       builder, location, y,
-      arith::ConstantIndexOp::create(builder, location, surfaceWidth));
+      arith::ConstantIndexOp::create(builder, location, drawWidth));
   Value fragment = arith::AddIOp::create(builder, location, x, row);
   Value linear = arith::IndexCastOp::create(builder, location, i32, fragment);
   Value live = arith::CmpIOp::create(
@@ -2222,7 +2257,7 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   declaration->setAttr(
       "vrc.synthesized_dispatch",
       SymbolRefAttr::get(
-          module.getContext(), carrierName,
+          module.getContext(), kernelCarrier,
           {FlatSymbolRefAttr::get(module.getContext(), kernelName)}));
   return result;
 }

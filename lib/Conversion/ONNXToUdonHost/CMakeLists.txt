@@ -10,6 +10,7 @@ add_mlir_library(VRCONNXToUdonHost DISABLE_INSTALL
   ONNXHostPlan.cpp
   ONNXDimensionExprs.cpp
   ONNXHostSymbols.cpp
+  TiledAttentionDevice.cpp
   ONNXToUdonHost.cpp
   ONNXToUdonHostCore.cpp
   PARTIAL_SOURCES_INTENDED

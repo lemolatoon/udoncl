@@ -70,6 +70,7 @@ struct AllocationContext {
   std::string primitive;
   int32_t occurrence;
   DictionaryAttr publicBinding;
+  Attribute compactTextureShape;
 
   auto key() const {
     return std::tie(root, path, function, primitive, occurrence);
@@ -166,6 +167,9 @@ DictionaryAttr contextAttribute(Builder &builder,
   if (context.publicBinding)
     fields.push_back(
         builder.getNamedAttr("public_binding", context.publicBinding));
+  if (context.compactTextureShape)
+    fields.push_back(builder.getNamedAttr("compact_texture_shape",
+                                          context.compactTextureShape));
   return builder.getDictionaryAttr(fields);
 }
 
@@ -355,9 +359,10 @@ struct DiscoverStaticDeviceResourcesPass
                 siteBinding ? siteBinding
                             : (publicBindings.empty() ? DictionaryAttr()
                                                       : publicBindings.back());
-            contexts.push_back({root.str(), path, function.getSymName().str(),
-                                site.primitive, site.occurrence,
-                                publicBinding});
+            contexts.push_back(
+                {root.str(), path, function.getSymName().str(), site.primitive,
+                 site.occurrence, publicBinding,
+                 site.call->getAttr("vrc.compact_unity_texture_shape")});
           }
           if (!invalid)
             for (CallEdge &edge : info.calls) {

@@ -181,6 +181,12 @@ LogicalResult ResourceOp::verify() {
     if (getBinding() != i || i < 0 ||
         size_t(i) >= kernel.getArgumentKinds().size())
       return emitOpError("invalid gather argument binding");
+    if (Attribute pitchAttr = (*this)->getAttr("vrc.texture_row_pitch")) {
+      auto pitch = dyn_cast<IntegerAttr>(pitchAttr);
+      if (!pitch || !pitch.getType().isInteger(32) || pitch.getInt() < 1 ||
+          pitch.getInt() > 8192 || getKind() != "texture")
+        return emitOpError("invalid input texture row pitch");
+    }
     auto argumentKind = kernel.getArgumentKinds()[i];
     if (argumentKind == StringAttr::get(getContext(), "buffer")) {
       // Every buffer of one gather kernel shares one texel format.
@@ -355,6 +361,9 @@ LogicalResult TextureLoadOp::verify() {
   auto textureRowPitch =
       k ? k->getAttrOfType<IntegerAttr>("vrc.texture_row_pitch")
         : IntegerAttr();
+  auto resourceRowPitch =
+      r ? r->getAttrOfType<IntegerAttr>("vrc.texture_row_pitch")
+        : IntegerAttr();
   int64_t targetWidth =
       textureShape && textureShape.size() == 2 ? textureShape.asArrayRef()[0]
       : globalSize && globalSize.size() == 3   ? globalSize.asArrayRef()[0]
@@ -363,10 +372,11 @@ LogicalResult TextureLoadOp::verify() {
       textureShape && textureShape.size() == 2 ? textureShape.asArrayRef()[1]
       : globalSize && globalSize.size() == 3   ? globalSize.asArrayRef()[1]
                                                : 0;
-  int64_t expectedWidth = textureRowPitch ? textureRowPitch.getInt()
+  int64_t expectedWidth = resourceRowPitch  ? resourceRowPitch.getInt()
+                          : textureRowPitch ? textureRowPitch.getInt()
                           : words && words.getInt() == elements
                               ? targetWidth
-                              : std::min<int64_t>(elements, int64_t{8192});
+                              : std::min<int64_t>(elements, 8192);
   if (!k || !gather(k) || !r || r.getKind() != "texture" || elements <= 0 ||
       elements > int64_t{8192} * 8192 || !x || !y || x.getLhs() != y.getLhs() ||
       x.getRhs() != y.getRhs() || !widthValue || !words || targetWidth <= 0 ||
@@ -381,11 +391,15 @@ LogicalResult WordLoadOp::verify() {
   auto r = SymbolTable::lookupNearestSymbolFrom<ResourceOp>(*this,
                                                             getResourceAttr());
   int64_t elements = getElementCount(), pitch = getRowPitch();
+  auto resourceRowPitch =
+      r ? r->getAttrOfType<IntegerAttr>("vrc.texture_row_pitch")
+        : IntegerAttr();
   unsigned texelWords = k ? gatherTexelWords(kernelTexelFormat(k)) : 0;
   // A row holds whole texels unless the input is one row.
   if (!k || !gather(k) || texelWords < 2 || !r || r.getKind() != "texture" ||
       !(*this)->getParentOfType<PassOp>() || elements <= 0 ||
       elements > int64_t{8192} * 8192 || pitch <= 0 || pitch > 8192 ||
+      (resourceRowPitch && resourceRowPitch.getInt() != pitch) ||
       (pitch % texelWords != 0 && elements > pitch) ||
       (!getValue().getType().isF32() && !getValue().getType().isInteger(32)) ||
       r.getValueType() != getValue().getType())

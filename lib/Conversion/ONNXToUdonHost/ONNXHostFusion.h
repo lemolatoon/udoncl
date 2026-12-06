@@ -86,7 +86,8 @@ inline bool isDeviceFusionReduction(DeviceFusionKind kind) {
 /// node is not one of the f32 per-element or re-indexing operations the
 /// Device library implements, or its shapes are outside their contract.
 std::optional<DeviceFusionKind> deviceFusionKind(const GraphRecord &graph,
-                                                 const NodeRecord &node);
+                                                 const NodeRecord &node,
+                                                 bool synthesizeMatMul = false);
 
 /// Leading inputs of a node of `kind` that are tensors of values; the
 /// remaining inputs (Slice bounds, shapes) are static parameters.
@@ -132,7 +133,12 @@ struct DeviceFusionCost {
 /// group, and a node outside every group to itself.
 class DeviceFusion {
 public:
-  DeviceFusion(const GraphRecord &graph, llvm::ArrayRef<unsigned> roots);
+  DeviceFusion(const GraphRecord &graph, llvm::ArrayRef<unsigned> roots,
+               bool synthesizeMatMul = false);
+
+  std::optional<DeviceFusionKind> kind(unsigned nodeIndex) const {
+    return deviceFusionKind(graph, graph.nodes[nodeIndex], synthesizeMatMul);
+  }
 
   /// Forms the groups of `graph`. With `enabled` false, or for a graph the
   /// Device cannot run, every node is its own root.
@@ -183,6 +189,7 @@ private:
                         llvm::SmallVectorImpl<unsigned> &leaves,
                         unsigned nodeLimit) const;
 
+  bool synthesizeMatMul;
   /// Node that writes each tensor, or -1.
   llvm::SmallVector<int64_t> producers;
   llvm::SmallVector<bool> rootOfGroup;

@@ -245,6 +245,11 @@ struct LowerGatherDevicePass
         auto *body = new Block;
         kernel->getRegion(0).push_back(body);
         b.setInsertionPointToEnd(body);
+        SmallVector<int32_t> inputPitches(source.getNumArguments(), 0);
+        if (partitionShape)
+          for (auto [argument, pitch] :
+               llvm::zip_equal(inputArguments, partitionPitches.asArrayRef()))
+            inputPitches[argument] = pitch;
         SmallVector<Value> inputVersions;
         for (unsigned i : inputArguments)
           inputVersions.push_back(body->addArgument(
@@ -270,6 +275,9 @@ struct LowerGatherDevicePass
           if (buffer)
             attrs.push_back(
                 b.getNamedAttr("format", b.getStringAttr(texelFormat)));
+          if (int32_t pitch = inputPitches[i])
+            attrs.push_back(b.getNamedAttr("vrc.texture_row_pitch",
+                                           b.getI32IntegerAttr(pitch)));
           make(b, loc, fragment::ResourceOp::getOperationName(), {}, {}, attrs);
         }
         auto *pass =
@@ -375,7 +383,7 @@ struct LowerGatherDevicePass
           int64_t inputElements =
               cast<MemRefType>(op.getMemref().getType()).getNumElements();
           int32_t inputWidth =
-              partitionShape    ? partitionPitches[*inputArgument]
+              partitionShape    ? inputPitches[*inputArgument]
               : textureRowPitch ? static_cast<int32_t>(textureRowPitch.getInt())
               : inputElements == wordCount
                   ? physicalWidth

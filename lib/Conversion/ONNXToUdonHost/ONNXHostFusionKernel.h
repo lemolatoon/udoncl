@@ -84,16 +84,22 @@ struct DeviceFusionLeafView {
 class DeviceFusionKernels {
 public:
   /// `layouts` gives the layout of the buffer of every leaf or root tensor
-  /// with an axis of a bounded dimension.
+  /// with an axis of a bounded dimension. A nonempty `compactPrefix` names
+  /// kernels of a virtual tile graph whose private buffers use the compact
+  /// attention layout.
   DeviceFusionKernels(mlir::ModuleOp module, const DeviceFusion &fusion,
-                      DeviceFusionLayouts layouts = {})
-      : module(module), fusion(fusion), layouts(std::move(layouts)) {}
+                      DeviceFusionLayouts layouts = {},
+                      llvm::StringRef compactPrefix = {})
+      : module(module), fusion(fusion), layouts(std::move(layouts)),
+        compactPrefix(compactPrefix.str()) {}
 
   /// Returns the dispatch of the group rooted at `rootNode`, synthesizing its
   /// kernel unless an identical one exists. `rootNode` may also be a node
   /// outside every group that its library kernel cannot run: a Softmax whose
   /// schedule has two passes, or a node beyond the limits of its library
   /// kernel (isSynthesizedDeviceNode), which the kernel evaluates on its own.
+  /// A compact tile graph also synthesizes its MatMul and Softmax nodes on
+  /// their private texture geometry.
   mlir::FailureOr<DeviceFusionDispatch> dispatch(unsigned rootNode);
 
   /// The dispatch of the expression of `rootNode` with the leaf `view.tensor`
@@ -130,6 +136,7 @@ private:
   mlir::ModuleOp module;
   const DeviceFusion &fusion;
   DeviceFusionLayouts layouts;
+  std::string compactPrefix;
   mlir::Operation *carrier = nullptr;
   /// Dispatch declaration of every kernel by its structure key.
   llvm::StringMap<std::string> callees;

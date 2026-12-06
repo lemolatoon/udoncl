@@ -27,6 +27,15 @@ target_link_libraries(host-storage-allocation-test PRIVATE
 vrc_configure_target(host-storage-allocation-test)
 add_test(NAME host-storage-allocation
   COMMAND host-storage-allocation-test)
+add_executable(onnx-attention-tile-device-test
+  analysis/onnx_attention_tile_device.cpp)
+target_include_directories(onnx-attention-tile-device-test PRIVATE
+  "${PROJECT_SOURCE_DIR}/lib/Conversion/ONNXToUdonHost")
+target_link_libraries(onnx-attention-tile-device-test PRIVATE
+  VRCONNXToUdonHost VRCConversionDevice VRCTargetHLSL)
+vrc_configure_target(onnx-attention-tile-device-test)
+add_test(NAME onnx-attention-tile-device
+  COMMAND onnx-attention-tile-device-test)
 add_executable(artifact-placement-test artifact/placement.cpp)
 target_link_libraries(artifact-placement-test PRIVATE VRCDialectArtifact MLIRParser)
 vrc_configure_target(artifact-placement-test)
