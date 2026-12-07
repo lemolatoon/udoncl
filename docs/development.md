@@ -345,6 +345,7 @@ Service administration is cross-platform:
 ```text
 python scripts/precheck_service.py start --jobs 2
 python scripts/precheck_service.py set-workers 3
+python scripts/precheck_service.py set-queue-order fifo
 python scripts/precheck_service.py stop
 python scripts/precheck_service.py status
 python scripts/precheck_service.py uninstall
@@ -360,6 +361,13 @@ jobs: the coordinator stops claiming until fewer than `N` workers remain.
 `stop`. `status` reports the effective count as `workers=N` with
 `workers_source=set-workers` or `startup`. Raising the count adds worker slots
 that are isolated exactly like the existing ones.
+
+`set-queue-order fifo` claims pending jobs in the order they were added.
+`set-queue-order lifo` restores newest-first, the default before an order is
+configured. The setting survives restarts and takes effect on the next claim.
+Running jobs keep their slots. An explicit `retry` adds a job at the end of the
+FIFO queue. Recovery keeps a job's original position. `status` reports the
+order as `queue_order=fifo` or `queue_order=lifo`.
 
 `UDONCL_PRECHECK_CACHE_ROOT` overrides the per-user state directory. Queue
 state and structured results live in SQLite; large Unity/MCP/native logs remain

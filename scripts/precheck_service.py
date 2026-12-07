@@ -46,6 +46,8 @@ SLOT_RECOVERY_COOLDOWN_SECONDS = 5.0
 WORKER_COUNT_KEY = "worker_count"
 STARTUP_WORKER_COUNT_KEY = "startup_worker_count"
 MAX_WORKERS = 32
+QUEUE_ORDER_KEY = "queue_order"
+QUEUE_ORDERS = ("lifo", "fifo")
 
 
 if os.name == "nt":
@@ -424,6 +426,27 @@ class ValidationDatabase:
               error_summary TEXT,
               notified_at TEXT
             );
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS queue_positions (
+              sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+              commit_sha TEXT NOT NULL UNIQUE REFERENCES jobs(commit_sha)
+                ON DELETE CASCADE
+            );
+            -- Older Git worktrees may still write through their own hooks.
+            CREATE TRIGGER IF NOT EXISTS queue_position_on_enqueue
+            AFTER INSERT ON jobs
+            WHEN NEW.state = 'queued'
+            BEGIN
+              INSERT INTO queue_positions(commit_sha) VALUES(NEW.commit_sha);
+            END;
+            CREATE TRIGGER IF NOT EXISTS queue_position_on_retry
+            AFTER UPDATE OF enqueued_at ON jobs
+            WHEN NEW.state = 'queued'
+              AND OLD.state IN ('passed', 'failed', 'infrastructure_failed', 'cancelled')
+            BEGIN
+              INSERT OR REPLACE INTO queue_positions(commit_sha) VALUES(NEW.commit_sha);
+            END;
+            COMMIT;
             CREATE TABLE IF NOT EXISTS artifacts (
               commit_sha TEXT NOT NULL REFERENCES jobs(commit_sha)
                 ON DELETE CASCADE,
@@ -528,14 +551,24 @@ class ValidationDatabase:
         ).fetchone()
         return bool(row and row["value"] == token)
 
-    def _worker_count_value(self, key: str) -> int | None:
+    def _setting_value(self, key: str) -> str | None:
         row = self.connection.execute(
             "SELECT value FROM metadata WHERE key=?", (key,)
         ).fetchone()
-        if row is None:
+        return None if row is None else row["value"]
+
+    def _store_setting(self, key: str, value: str):
+        with self.immediate():
+            self.connection.execute(
+                "INSERT OR REPLACE INTO metadata(key, value) VALUES(?, ?)", (key, value)
+            )
+
+    def _worker_count_value(self, key: str) -> int | None:
+        raw = self._setting_value(key)
+        if raw is None:
             return None
         try:
-            value = int(row["value"])
+            value = int(raw)
         except ValueError:
             return None
         return value if 0 <= value <= MAX_WORKERS else None
@@ -543,11 +576,7 @@ class ValidationDatabase:
     def _store_worker_count(self, key: str, count: int):
         if not 0 <= count <= MAX_WORKERS:
             raise ValueError(f"worker count must be between 0 and {MAX_WORKERS}")
-        with self.immediate():
-            self.connection.execute(
-                "INSERT OR REPLACE INTO metadata(key, value) VALUES(?, ?)",
-                (key, str(count)),
-            )
+        self._store_setting(key, str(count))
 
     def set_worker_count(self, count: int):
         """Persist the worker count a running coordinator applies next loop."""
@@ -569,6 +598,17 @@ class ValidationDatabase:
         if startup is not None and self.service_row() is not None:
             return startup, "startup"
         return None, "unset"
+
+    def set_queue_order(self, order: str):
+        if order not in QUEUE_ORDERS:
+            raise ValueError("queue order must be lifo or fifo")
+        self._store_setting(QUEUE_ORDER_KEY, order)
+
+    def queue_order_setting(self) -> tuple[str, str]:
+        order = self._setting_value(QUEUE_ORDER_KEY)
+        if order in QUEUE_ORDERS:
+            return order, "set-queue-order"
+        return "lifo", "default"
 
     def enqueue(self, root: Path, commit: str) -> tuple[str, bool]:
         commit_sha = git(root, "rev-parse", "--verify", f"{commit}^{{commit}}")
@@ -596,15 +636,27 @@ class ValidationDatabase:
             ).rowcount == 1
 
     def claim(self, slot: int, worker_token: str):
-        # Newest first: the most recently enqueued commit is usually the one a
-        # developer is waiting on. The commit SHA breaks timestamp ties so the
-        # order is deterministic. Jobs requeued by recovery keep their original
-        # enqueue time and therefore their original position.
         with self.immediate():
-            row = self.connection.execute(
-                """SELECT * FROM jobs WHERE state='queued'
-                   ORDER BY enqueued_at DESC, commit_sha DESC LIMIT 1"""
-            ).fetchone()
+            order, _ = self.queue_order_setting()
+            if order == "fifo":
+                # Older databases had only timestamps. Drain those jobs first,
+                # then use insertion order, which is independent of the clock.
+                row = self.connection.execute(
+                    """SELECT jobs.commit_sha FROM jobs
+                       LEFT JOIN queue_positions USING (commit_sha)
+                       WHERE jobs.state='queued'
+                       ORDER BY queue_positions.sequence IS NOT NULL,
+                         CASE WHEN queue_positions.sequence IS NULL
+                           THEN jobs.enqueued_at END,
+                         queue_positions.sequence, jobs.commit_sha
+                       LIMIT 1"""
+                ).fetchone()
+            else:
+                # Keep newest-first and its historical SHA tie-breaker.
+                row = self.connection.execute(
+                    """SELECT * FROM jobs WHERE state='queued'
+                       ORDER BY enqueued_at DESC, commit_sha DESC LIMIT 1"""
+                ).fetchone()
             if row is None:
                 return None
             changed = self.connection.execute(
@@ -2044,6 +2096,7 @@ def main(argv=None):
         "enqueue",
         "retry",
         "set-workers",
+        "set-queue-order",
     ):
         command = subparsers.add_parser(name)
         command.add_argument("--repo", type=Path, default=Path.cwd())
@@ -2060,6 +2113,10 @@ def main(argv=None):
                 "count",
                 type=int,
                 help=f"concurrent validation workers (0 pauses, max {MAX_WORKERS})",
+            )
+        if name == "set-queue-order":
+            command.add_argument(
+                "order", choices=QUEUE_ORDERS, help="order to claim pending jobs"
             )
         if name == "run":
             command.add_argument("--once", action="store_true")
@@ -2110,6 +2167,16 @@ def main(argv=None):
             f"precheck_workers={args.count} "
             f"precheck_service={'ready' if healthy else 'stopped'}"
         )
+    elif args.command == "set-queue-order":
+        with contextlib.closing(
+            ValidationDatabase(cache_root / "queue.sqlite3")
+        ) as database:
+            database.set_queue_order(args.order)
+            healthy = database.service_healthy()
+        print(
+            f"precheck_queue_order={args.order} "
+            f"precheck_service={'ready' if healthy else 'stopped'}"
+        )
     elif args.command == "stop":
         stop_service(cache_root)
         print("precheck_service=stopped")
@@ -2120,12 +2187,14 @@ def main(argv=None):
             "SELECT state, count(*) AS count FROM jobs GROUP BY state ORDER BY state"
         ).fetchall()
         healthy = database.service_healthy()
+        order, source = database.queue_order_setting()
         database.close()
         print(
             f"precheck_service={'ready' if healthy else 'stopped'}"
             + (f" pid={service['pid']}" if service else "")
         )
         print(worker_summary(cache_root))
+        print(f"queue_order={order} queue_order_source={source}")
         for count in counts:
             print(f"jobs_{count['state']}={count['count']}")
     elif args.command == "install":

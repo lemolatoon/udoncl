@@ -1,10 +1,13 @@
+from contextlib import closing
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import stat
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -36,6 +39,126 @@ def run(command, cwd):
         errors="replace",
         capture_output=True,
     ).stdout.strip()
+
+
+def check_queue_order(repository, cache, commits):
+    def command(*args):
+        try:
+            return run(
+                [
+                    sys.executable,
+                    ROOT / "scripts/precheck_service.py",
+                    *args,
+                    "--cache-root",
+                    cache,
+                ],
+                repository,
+            )
+        except subprocess.CalledProcessError as error:
+            raise AssertionError(error.stderr.strip()) from error
+
+    second, first, last = sorted(commits)
+    with patch("precheck_service.now", return_value="2026-01-02T00:00:00+00:00"):
+        with closing(ValidationDatabase(cache / "queue.sqlite3")) as database:
+            # All timestamps tie; deliberately differ from SHA order.
+            for commit in (last, first, second):
+                assert database.enqueue(repository, commit) == (commit, True)
+            assert database.enqueue(repository, first) == (first, False)
+            assert database.claim(0, "default") == last
+
+            default_status = command("status")
+            assert command("set-queue-order", "fifo").startswith(
+                "precheck_queue_order=fifo "
+            )
+            assert "queue_order=lifo queue_order_source=default" in default_status
+            status = command("status")
+            assert "queue_order=fifo queue_order_source=set-queue-order" in status
+            assert database.claim(1, "fifo") == first
+            running = database.connection.execute(
+                "SELECT commit_sha, slot, worker_token, attempt FROM jobs "
+                "WHERE state='running' ORDER BY slot"
+            ).fetchall()
+            assert [tuple(row) for row in running] == [
+                (last, 0, "default", 1),
+                (first, 1, "fifo", 1),
+            ]
+
+            database.finish(first, "fifo", {"state": "failed"}, [])
+            assert database.retry(first)
+            assert not database.retry(first)
+            assert database.claim(1, "next") == second
+
+        with closing(ValidationDatabase(cache / "queue.sqlite3")) as database:
+            assert database.claim(2, "retry") == first
+            attempt = database.connection.execute(
+                "SELECT attempt FROM jobs WHERE commit_sha=?", (first,)
+            ).fetchone()[0]
+            assert attempt == 2
+
+            for commit, token in ((first, "retry"), (second, "next")):
+                database.finish(commit, token, {"state": "passed"}, [])
+                assert database.retry(commit)
+            assert command("set-queue-order", "lifo").startswith(
+                "precheck_queue_order=lifo "
+            )
+            assert database.claim(1, "lifo") == first
+
+
+def check_legacy_queue_order(repository, path, commits):
+    first, second, last = sorted(commits)
+    with closing(ValidationDatabase(path)) as database:
+        with patch("precheck_service.now", return_value="2026-01-02T00:00:00+00:00"):
+            database.enqueue(repository, second)
+        with patch("precheck_service.now", return_value="2026-01-03T00:00:00+00:00"):
+            database.enqueue(repository, first)
+        # Model a database created before enqueue positions were recorded.
+        database.connection.execute("DROP TRIGGER queue_position_on_enqueue")
+        database.connection.execute("DROP TRIGGER queue_position_on_retry")
+        database.connection.execute("DROP TABLE IF EXISTS queue_positions")
+
+    with closing(ValidationDatabase(path)) as database:
+        database.set_queue_order("fifo")
+        with patch("precheck_service.now", return_value="2026-01-01T00:00:00+00:00"):
+            database.enqueue(repository, last)
+        assert database.claim(0, "legacy-first") == second
+        with patch("precheck_service.age_seconds", return_value=float("inf")):
+            database.recover()
+        assert database.claim(0, "recovered") == second
+        assert database.claim(1, "legacy-second") == first
+        assert database.claim(2, "new") == last
+
+
+def check_mixed_queue_writers(repository, path, commits):
+    first, second, last = sorted(commits)
+    stamp = "2026-01-02T00:00:00+00:00"
+    with (
+        closing(ValidationDatabase(path)) as database,
+        closing(sqlite3.connect(path, isolation_level=None)) as legacy,
+        patch("precheck_service.now", return_value=stamp),
+    ):
+        database.set_queue_order("fifo")
+        database.enqueue(repository, first)
+        database.enqueue(repository, second)
+        legacy.execute("PRAGMA foreign_keys=ON")
+        insert = """INSERT OR IGNORE INTO jobs(
+                      commit_sha, tree_sha, state, enqueued_at)
+                    VALUES(?, ?, 'queued', ?)"""
+        tree = run(["git", "show", "-s", "--format=%T", last], repository)
+        assert legacy.execute(insert, (last, tree, stamp)).rowcount == 1
+        assert legacy.execute(insert, (first, tree, stamp)).rowcount == 0
+        assert database.claim(0, "first") == first, "old writer jumped the FIFO queue"
+
+        database.finish(first, "first", {"state": "failed"}, [])
+        retry = """UPDATE jobs SET state='queued', enqueued_at=?, slot=NULL,
+                     worker_token=NULL, worker_pid=NULL, started_at=NULL,
+                     heartbeat_at=NULL, finished_at=NULL, exit_code=NULL,
+                     error_summary=NULL, notified_at=NULL
+                   WHERE commit_sha=? AND state IN (
+                     'passed','failed','infrastructure_failed','cancelled')"""
+        assert legacy.execute(retry, (stamp, first)).rowcount == 1
+        assert database.claim(0, "second") == second, "old retry kept its previous position"
+        assert database.claim(1, "last") == last
+        assert database.claim(2, "retried") == first
 
 
 with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
@@ -76,6 +199,10 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
         run(["git", "add", "."], repository)
         run(["git", "commit", "-m", f"commit {index}"], repository)
         commits.append(run(["git", "rev-parse", "HEAD"], repository))
+
+    check_queue_order(repository, temporary / "queue order", commits)
+    check_legacy_queue_order(repository, temporary / "legacy queue.sqlite3", commits)
+    check_mixed_queue_writers(repository, temporary / "mixed queue.sqlite3", commits)
 
     lf_worktree = cache / "lf-worker" / "repo"
     prepare_worktree(repository, lf_worktree, commits[2], cache)
