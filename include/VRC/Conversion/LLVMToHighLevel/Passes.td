@@ -375,11 +375,18 @@ def RaiseLLVMToScalarPass : Pass<"vrc-raise-llvm-to-scalar", "mlir::ModuleOp"> {
     block arguments, branch operands, source locations, and nsw/nuw flags.
     Unsupported memory, pointer, poison, ABI or instruction semantics fail with
     a diagnostic rather than being left in a supposedly recovered module.
+    The opt-in portable-i32-bitwise mode accepts target code-generation hints
+    only for single-block C-convention leaves with i32 constants, bitwise
+    operations and a return. It verifies an integer result range when present.
     This is the first stage of comprehensive high-level recovery; it does not
     claim memref, affine, GPU or barrier/dependence recovery.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect", "mlir::cf::ControlFlowDialect",
                            "mlir::func::FuncDialect"];
+  let options = [
+    Option<"portableI32Bitwise", "portable-i32-bitwise", "bool", "false",
+           "Recover target-independent i32 bitwise leaves with code-generation hints">
+  ];
 }
 def RaiseLLVMMemoryPass : Pass<"vrc-raise-llvm-memory", "mlir::ModuleOp"> {
   let summary = "Recover proven nonescaping fixed-size local memory as memref";

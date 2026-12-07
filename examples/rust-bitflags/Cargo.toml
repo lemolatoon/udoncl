@@ -1,0 +1,12 @@
+[package]
+name = "rust-bitflags"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bitflags = { version = "=2.13.2", default-features = false }
+
+[profile.release]
+codegen-units = 1
+panic = "abort"

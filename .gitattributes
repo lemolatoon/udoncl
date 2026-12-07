@@ -13,6 +13,7 @@
 *.ll text eol=lf
 *.mlir text eol=lf
 *.py text eol=lf
+*.rs text eol=lf
 *.ps1 text eol=lf
 *.cmake text eol=lf
 CMakeLists.txt text eol=lf
@@ -20,6 +21,7 @@ Makefile text eol=lf
 *.in text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
+Cargo.lock text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf

@@ -12,7 +12,10 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/IR/ConstantRange.h"
+#include "llvm/Support/KnownBits.h"
 
 using namespace mlir;
 
@@ -67,18 +70,81 @@ LogicalResult reject(Operation *op, StringRef reason) {
   return op->emitError() << "cannot raise " << op->getName() << ": " << reason;
 }
 
-LogicalResult checkArgumentAttrs(Operation *op, ArrayAttr attributes) {
+LogicalResult checkArgumentAttrs(Operation *op, ArrayAttr attributes,
+                                 bool allowResultRange = false) {
   if (!attributes)
     return success();
   for (Attribute value : attributes)
     for (NamedAttribute attr : cast<DictionaryAttr>(value))
-      if (attr.getName() != "llvm.noundef")
+      if (attr.getName() != "llvm.noundef" &&
+          !(allowResultRange && attr.getName() == "llvm.range"))
         return reject(
             op, "ABI argument/result attributes require explicit recovery");
   return success();
 }
 
-LogicalResult checkFunction(LLVM::LLVMFuncOp function) {
+LogicalResult checkPortableI32BitwiseLeaf(LLVM::LLVMFuncOp function) {
+  auto rejectLeaf = [&] {
+    return reject(function,
+                  "portable i32 bitwise mode requires a single-block i32 leaf");
+  };
+  auto isI32 = [](Type type) { return type.isInteger(32); };
+  if (!llvm::hasSingleElement(function.getBody()) ||
+      !llvm::all_of(function.getArgumentTypes(), isI32) ||
+      !llvm::hasSingleElement(function.getResultTypes()) ||
+      !isI32(function.getResultTypes().front()))
+    return rejectLeaf();
+
+  Block &block = function.getBody().front();
+  auto returned = dyn_cast<LLVM::ReturnOp>(block.getTerminator());
+  if (!returned || returned.getNumOperands() != 1)
+    return rejectLeaf();
+  llvm::DenseMap<Value, llvm::KnownBits> known;
+  for (BlockArgument arg : block.getArguments())
+    known.try_emplace(arg, 32);
+  for (Operation &op : block.without_terminator()) {
+    if (op.getNumResults() != 1 || !isI32(op.getResult(0).getType()) ||
+        !llvm::all_of(op.getOperandTypes(), isI32))
+      return rejectLeaf();
+    if (auto constant = dyn_cast<LLVM::ConstantOp>(op)) {
+      auto literal = dyn_cast<IntegerAttr>(constant.getValue());
+      if (!literal || !isI32(literal.getType()))
+        return rejectLeaf();
+      known.try_emplace(constant.getResult(),
+                        llvm::KnownBits::makeConstant(literal.getValue()));
+      continue;
+    }
+    if (!isa<LLVM::AndOp, LLVM::OrOp, LLVM::XOrOp>(op))
+      return rejectLeaf();
+    const llvm::KnownBits &left = known.find(op.getOperand(0))->second;
+    const llvm::KnownBits &right = known.find(op.getOperand(1))->second;
+    llvm::KnownBits result = left;
+    if (isa<LLVM::AndOp>(op))
+      result &= right;
+    else if (isa<LLVM::OrOp>(op))
+      result |= right;
+    else
+      result ^= right;
+    known.try_emplace(op.getResult(0), std::move(result));
+  }
+  Attribute resultRange = function.getResultAttr(0, "llvm.range");
+  if (!resultRange)
+    return success();
+  auto range = dyn_cast<LLVM::ConstantRangeAttr>(resultRange);
+  if (range && range.getLower().getBitWidth() == 32 &&
+      range.getUpper().getBitWidth() == 32 &&
+      range.getLower() != range.getUpper()) {
+    auto bits = known.find(returned.getOperand(0))->second;
+    auto proven = llvm::ConstantRange::fromKnownBits(bits, /*IsSigned=*/false);
+    if (llvm::ConstantRange(range.getLower(), range.getUpper())
+            .contains(proven))
+      return success();
+  }
+  return reject(function, "cannot prove portable i32 bitwise result range");
+}
+
+LogicalResult checkFunction(LLVM::LLVMFuncOp function,
+                            bool portableI32Bitwise) {
   if (function.getCConv() != LLVM::cconv::CConv::C)
     return reject(function, "only C calling convention is proven; OpenCL "
                             "GPU/ABI recovery is pending");
@@ -92,9 +158,15 @@ LogicalResult checkFunction(LLVM::LLVMFuncOp function) {
       !llvm::all_of(function.getResultTypes(), isScalar))
     return reject(function,
                   "pointer/aggregate ABI requires memory/provenance recovery");
+  if (portableI32Bitwise && failed(checkPortableI32BitwiseLeaf(function)))
+    return failure();
   for (NamedAttribute attr : function->getAttrs()) {
     auto name = attr.getName().getValue();
     if (name.starts_with("vrc."))
+      continue;
+    if (portableI32Bitwise &&
+        (name == "target_cpu" || name == "target_features" ||
+         name == "uwtable_kind"))
       continue;
     bool known =
         llvm::StringSwitch<bool>(name)
@@ -134,6 +206,12 @@ LogicalResult checkFunction(LLVM::LLVMFuncOp function) {
           if ((key == "no-trapping-math" && value == "true") ||
               key == "stack-protector-buffer-size")
             continue;
+          // The LLVM importer may also put the CPU in passthrough. Require
+          // it to agree with the typed attribute archived with this leaf.
+          if (portableI32Bitwise && key == "target-cpu" &&
+              function.getTargetCpuAttr() &&
+              value == function.getTargetCpuAttr().getValue())
+            continue;
         }
       }
       return reject(function,
@@ -141,14 +219,15 @@ LogicalResult checkFunction(LLVM::LLVMFuncOp function) {
     }
   }
   if (failed(checkArgumentAttrs(function, function.getArgAttrsAttr())) ||
-      failed(checkArgumentAttrs(function, function.getResAttrsAttr())))
+      failed(checkArgumentAttrs(function, function.getResAttrsAttr(),
+                                /*allowResultRange=*/portableI32Bitwise)))
     return failure();
   return success();
 }
 
-LogicalResult checkOperation(Operation *op) {
+LogicalResult checkOperation(Operation *op, bool portableI32Bitwise) {
   if (auto function = dyn_cast<LLVM::LLVMFuncOp>(op))
-    return checkFunction(function);
+    return checkFunction(function, portableI32Bitwise);
   for (Type type : op->getOperandTypes())
     if (!isScalar(type))
       return reject(op,
@@ -416,13 +495,15 @@ struct ReturnPattern : OpConversionPattern<LLVM::ReturnOp> {
 
 struct RaiseLLVMToScalarPass
     : impl::RaiseLLVMToScalarPassBase<RaiseLLVMToScalarPass> {
+  using Base::Base;
+
   void runOnOperation() override {
     ModuleOp module = getOperation();
     // Preflight before rewriting: diagnose at the original operation/location.
     if (module
-            .walk([](Operation *op) {
+            .walk([this](Operation *op) {
               if (op->getName().getDialectNamespace() == "llvm" &&
-                  failed(checkOperation(op)))
+                  failed(checkOperation(op, portableI32Bitwise)))
                 return WalkResult::interrupt();
               return WalkResult::advance();
             })
