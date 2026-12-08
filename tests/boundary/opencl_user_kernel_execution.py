@@ -83,7 +83,7 @@ def build(source, target, binary):
     }
 
 
-_, example = build(root / "examples/saxpy", "saxpy-unity-library", output / "saxpy")
+_, example = build(root / "tests/fixtures/saxpy", "saxpy-unity-library", output / "saxpy")
 _, user = build(
     root / "tests/build/opencl_user_kernel",
     "opencl-user-kernel",

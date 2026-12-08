@@ -4,7 +4,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT DEFINED UDONCL_HOST_OBJECT OR NOT DEFINED UDONCL_ORACLE_OBJECT)
   message(FATAL_ERROR "Use run.py to generate the Host and oracle objects first")
 endif()
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../lib/Testing/NativeFragment"
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../lib/Testing/NativeFragment"
   "${CMAKE_CURRENT_BINARY_DIR}/native-runtime")
 add_executable(native-fragment main.cpp
   "${UDONCL_HOST_OBJECT}" "${UDONCL_ORACLE_OBJECT}")

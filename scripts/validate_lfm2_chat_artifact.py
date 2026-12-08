@@ -2,7 +2,7 @@
 
 examples/lfm2-chat builds program lfm2_chat with the binding
 UdonclLfm2ChatBinding. Its public API is exactly the nine exports of
-lfm2_chat.c, those of examples/tinyllama-chat; only ReadStreamedText may run
+lfm2_chat.c, those of tests/fixtures/tinyllama-chat; only ReadStreamedText may run
 while Generate is pending. The model's Device buffers are RGBA32 float
 texels. It runs one position per run: of its 16 layers, the 6 attention
 layers keep a past bounded by capacity - 1 rows whose presents are in-place

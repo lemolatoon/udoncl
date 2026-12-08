@@ -16,7 +16,7 @@ Windows uses the Windows SDK's Direct3D 11, D3DCompile and WARP software device.
 Run from the Visual Studio Developer PowerShell used to build the compiler:
 
 ```text
-python examples/native-fragment/run.py
+python tests/fixtures/native-fragment/run.py
 ```
 
 On either platform, `--build-dir path/to/compiler/build` selects a different

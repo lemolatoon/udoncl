@@ -1,194 +1,23 @@
-# Hello kernel: build an artifact by hand
+# A freestanding Host C library
 
-The Device kernel computes `x * x + 1` and writes the result to its
-one-element output buffer. `host.c`
-contains both a matching scalar Host export and the restricted Host-to-Device
-dispatch request, so both halves of the current compiler boundary are visible.
+This example exports `SquarePlusOne` and `EchoString` from plain Host C.
+It uses UdonCL's export and string declarations and compiles without
+Device code or additional libraries.
 
-## Build through a user CMake project
-
-`CMakeLists.txt` is a standalone consumer of the public UdonCL package. It uses
-three Host C files and three Device OpenCL C files across two targets of each
-kind, so both the multi-translation-unit and multi-target paths are exercised.
-After building the repository compiler, configure and build the example from
-the repository root:
+Configure with the installed UdonCL SDK and its matching compiler tools.
+See the [developer guide](../../docs/development.md) for SDK setup.
 
 ```powershell
 cmake -S examples/hello-kernel -B build/hello-kernel-cmake -G Ninja `
-  -DUdonCL_DIR="$PWD/cmake"
-cmake --build build/hello-kernel-cmake --target hello-artifact
+  -DCMAKE_PREFIX_PATH="<udoncl-sdk>" `
+  -DUDONCL_CLANG_EXECUTABLE="<llvm-sdk>/bin/clang.exe" `
+  -DUDONCL_LLVM_LINK_EXECUTABLE="<llvm-sdk>/bin/llvm-link.exe"
 cmake --build build/hello-kernel-cmake --target hello-unity-library
 ```
 
-The bundle is generated under
-`build/hello-kernel-cmake/udoncl/hello-artifact/artifact`. That boundary bundle
-contains the Device shader but remains a compiler/debug artifact while GPU Host
-continuation lowering is pending. The separately built importable scalar Host
-library is under
-`build/hello-kernel-cmake/udoncl/hello-unity-library/artifact`; select that
-directory in **Tools → udoncl → Import Artifacts...**. Unity generates
-`UdonclHelloKernelBinding`, whose `SquarePlusOne(float value)` method calls the
-compiler-emitted Udon Assembly.
-
-A packaged compiler installation finds its tools beside the CMake package. The source-tree package
-also discovers the built `udonclc` and pinned `.deps/llvm23` tools. Explicit
-`UDONCLC_EXECUTABLE`, `UDONCL_CLANG_EXECUTABLE`, and
-`UDONCL_LLVM_LINK_EXECUTABLE` cache paths override discovery.
-
-The Host sources describe the public ABI of the Unity libraries:
-`UDONCL_PROGRAM("hello_kernel")` names the scalar library, and every
-`UDONCL_EXPORT` function becomes a U# method named after the PascalCase of its
-C name (`square_plus_one` becomes `SquarePlusOne`) with the C parameter names.
-The tokenizer libraries name their programs the same way. Unsupported pointer,
-continuation, or GPU-dispatch exports fail compilation instead of publishing a
-partly runnable Unity artifact.
-
-The compiler package installs the pinned Khronos OpenCL headers, so Host
-targets can include `<CL/cl.h>` without adding an include directory. A Host C
-that calls the OpenCL API links `UdonCL::OpenCLRuntime`, which launches its own
-OpenCL C kernels as well as the library kernels; see
-[`examples/saxpy`](../saxpy/README.md).
-
-## Build by invoking each CLI
-
-The remainder deliberately avoids a wrapper script. Run each public CLI
-yourself from a PowerShell opened at the repository root.
-
-Configure and build the pinned toolchain first:
-
-```powershell
-cmake --preset udoncl
-python scripts/build.py
-```
-
-Name the tools and create a work directory:
-
-```powershell
-$clang = ".deps/llvm23/bin/clang.exe"
-$translate = "build/udoncl/tools/vrc-translate/udoncl-translate.exe"
-$opt = "build/udoncl/tools/vrc-opt/udoncl-opt.exe"
-$compile = "build/udoncl/tools/vrccl/udonclc.exe"
-$out = "build/hello-kernel"
-New-Item -ItemType Directory -Force $out | Out-Null
-```
-
-## 1. Compile Host C and OpenCL C to LLVM IR
-
-Compile the Host with the same temporary 32-bit SPIR layout used by the current
-boundary prototype:
-
-```powershell
-& $clang -target spir-unknown-unknown -x c -std=c11 -nostdlibinc `
-  -Xclang -fdefault-calling-conv=cdecl -O0 `
-  -Xclang -disable-O0-optnone -fomit-frame-pointer -ffp-contract=off `
-  -S -emit-llvm examples/hello-kernel/host.c -o "$out/host.ll"
-```
-
-Compile the Device kernel:
-
-```powershell
-& $clang -target spir-unknown-unknown -x cl '-cl-std=CL1.2' `
-  -cl-kernel-arg-info -O0 -Xclang -disable-O0-optnone `
-  -fomit-frame-pointer -ffp-contract=off -S -emit-llvm `
-  examples/hello-kernel/kernel.cl -o "$out/kernel.ll"
-```
-
-`host.ll` and `kernel.ll` are the portable 32-bit SPIR LLVM inputs consumed by
-the current Host/Device boundary compiler.
-
-## 2. Inspect the LLVM-to-MLIR import
-
-```powershell
-& $translate --import-llvm "$out/host.ll" `
-  --metadata-output "$out/host.frontend.json" `
-  -o "$out/host.imported.mlir"
-
-& $translate --import-llvm "$out/kernel.ll" `
-  --metadata-output "$out/kernel.frontend.json" `
-  -o "$out/kernel.imported.mlir"
-```
-
-This standalone import is useful for inspecting the frontend result and its
-metadata. The artifact compiler performs the same import with `kernel.json`
-attached as the AOT kernel contract.
-
-## 3. Generate the immutable Device-only artifact
-
-Use a new artifact directory when changing the source or configuration. The
-compiler intentionally refuses to overwrite different existing content.
-
-```powershell
-& $compile --emit-native-device-bundle examples/hello-kernel/kernel.json `
-  --device-llvm "$out/kernel.ll" -o "$out/artifact"
-```
-
-The important outputs are:
-
-```text
-build/hello-kernel/artifact/manifest.json
-build/hello-kernel/artifact/frontend.imported.mlir
-build/hello-kernel/artifact/frontend.recovered.mlir
-build/hello-kernel/artifact/host-device.mlir
-build/hello-kernel/artifact/kernels/kernel_1.hlsl
-build/hello-kernel/artifact/kernels/kernel_1.shader
-```
-
-## 4. Replay the Device recovery passes with the pass driver
-
-`udoncl-opt` lets you inspect the same proof-producing recovery stage outside
-the artifact driver:
-
-```powershell
-$pipeline = 'builtin.module(builtin.module(mem2reg,vrc-raise-llvm-boundary-device,vrc-raise-llvm-to-scalar,canonicalize),vrc-prepare-native-device)'
-& $opt "--pass-pipeline=$pipeline" --verify-each `
-  "$out/artifact/frontend.imported.mlir" `
-  -o "$out/kernel.recovered-by-hand.mlir"
-```
-
-Compare `kernel.recovered-by-hand.mlir` with
-`artifact/frontend.recovered.mlir`. Formatting or location details may differ,
-but both must contain the recovered `gpu.func @square_plus_one` kernel.
-
-## 5. Link the Host and Device boundary
-
-Generate a second artifact from both LLVM modules. This recovers the scalar Host
-export, proves that the request only forwards opaque handles, links it to kernel
-ID 1, and emits the Device shader:
-
-```powershell
-& $compile --emit-llvm-boundary-bundle examples/hello-kernel/kernel.json `
-  --host-llvm "$out/host.ll" --device-llvm "$out/kernel.ll" `
-  -o "$out/host-device-artifact"
-```
-
-Inspect the linked boundary:
-
-```powershell
-Select-String -Path "$out/host-device-artifact/host-device.mlir" `
-  -Pattern 'square_plus_one|request_square_plus_one|vrc.dispatch|vrcgpu.kernel'
-```
-
-The Host export has `vrc.export_id = 1`; the internal request uses typed
-`!vrc.buffer`, `!vrc.dispatch_desc`, and `!vrc.event` values rather than treating
-runtime handles as ordinary integers.
-
-## 6. Validate a concrete Host dispatch request
-
-`request.json` represents `x = 2.0f` as a copied little-endian scalar payload
-and a one-word output buffer. Validate it against the generated manifest:
-
-```powershell
-& $compile --check-boundary-request `
-  "$out/host-device-artifact/manifest.json" `
-  --request examples/hello-kernel/request.json
-```
-
-The command prints `Descriptor contract valid; no GPU dispatch executed`.
-
-## Unity boundary
-
-This lower-level procedure produces Device and linked Host/Device boundary
-artifacts whose manifests have `ready_for_unity: false`; they remain useful for
-inspecting recovery. To launch an OpenCL C kernel from Host C in Unity, write
-the Host against the standard OpenCL API and link `UdonCL::OpenCLRuntime`, as
-[`examples/saxpy`](../saxpy/README.md) does.
+In a Unity project with the UdonCL package, open **Tools → udoncl → Import
+Artifacts...** and select
+`build/hello-kernel-cmake/udoncl/hello-unity-library/artifact`.
+The importer generates `UdonclHelloKernelBinding`. Calling
+`TrySquarePlusOne(3.0f, out result)` returns status zero and sets `result`
+to `10.0f`.

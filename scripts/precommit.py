@@ -955,7 +955,7 @@ def run_unity_mcp_gate(
             "UDONCL_UNITY_TOKENIZER_ARTIFACT": str(
                 (
                     build
-                    / "tests/cmake-package/consumer/udoncl/hello-tokenizer-unity-library/artifact"
+                    / "tests/cmake-package/hello-fixture-consumer/udoncl/hello-tokenizer-unity-library/artifact"
                 ).resolve()
             ),
             "UDONCL_PUBLIC_MNIST_UNITY_BUNDLE": str(
@@ -975,7 +975,7 @@ def run_unity_mcp_gate(
             "UDONCL_PUBLIC_TOKENIZER_UNITY_BUNDLE": str(
                 (
                     build
-                    / "tests/cmake-package/consumer/udoncl/tinyllama-tokenizer-unity-library/artifact"
+                    / "tests/cmake-package/hello-fixture-consumer/udoncl/tinyllama-tokenizer-unity-library/artifact"
                 ).resolve()
             ),
             "UDONCL_ONNX_MNIST_INPUT": str(
@@ -1613,7 +1613,7 @@ def main():
         type=Path,
         help=(
             "focused diagnosis only: run the two-turn Unity test of the "
-            "examples/tinyllama-chat artifact"
+            "tests/fixtures/tinyllama-chat artifact"
         ),
     )
     parser.add_argument(

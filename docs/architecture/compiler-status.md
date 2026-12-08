@@ -28,8 +28,8 @@ Gates and evidence are recorded in [validation.md](../validation.md).
   Host C; buffer arguments precede `int`/`uint`/`float` scalars, and the
   global work size must be one constant (a run-time NDRange is a build
   error).
-  The standalone `examples/saxpy` consumer launches a three-buffer kernel with
-  mixed i32/f32 scalars, and `examples/tinyllama-chat` launches its own ArgMax
+  The standalone `tests/fixtures/saxpy` consumer launches a three-buffer kernel with
+  mixed i32/f32 scalars, and `tests/fixtures/tinyllama-chat` launches its own ArgMax
   kernel next to an ONNX Host and the UdonONNXOperators Host. A kernel object
   may live in a Host global from `initialize` to `dispose`, as long as no code
   stores 0 into it; a launch whose kernel object holds only named library
@@ -57,7 +57,7 @@ Gates and evidence are recorded in [validation.md](../validation.md).
   from the library kernel contract for UdonBLAS, UdonDNN, UdonATen and
   UdonONNXOperators kernels, and from the `clEnqueueNDRangeKernel` launches
   for the user OpenCL C kernels the linked runtime numbers from 1024. The
-  `examples/saxpy` Host C launches its OpenCL C kernel this way. There is no
+  `tests/fixtures/saxpy` Host C launches its OpenCL C kernel this way. There is no
   Unity library config file: the Host source names the program
   (`UDONCL_PROGRAM`), the exports (`UDONCL_EXPORT`,
   `UDONCL_EXPORT_WHILE_BUSY`) and the public buffers (`UDONCL_PUBLIC(type)`),
@@ -94,8 +94,8 @@ Gates and evidence are recorded in [validation.md](../validation.md).
   a compile error. The TinyLlama Conversation and Chat Hosts run one position
   per run this way, with 44 shared key/value buffers
   ([operator-ownership.md](operator-ownership.md#bounded-dimensions)).
-  `examples/onnx-mnist`, `examples/tinyllama-chat` (2048 tokens) and
-  `examples/onnx-transformer-tiny`, up to the real TinyLlama-1.1B with 512-
+  `examples/onnx-mnist`, `tests/fixtures/tinyllama-chat` (2048 tokens) and
+  `tests/fixtures/onnx-transformer-tiny`, up to the real TinyLlama-1.1B with 512-
   and 4096-token contexts, use this path. The Python
   execution-plan planner and its Unity runtime were removed (43eabad6,
   450e4305); no execution-plan JSON is generated or interpreted.
@@ -182,11 +182,11 @@ The IR and reports retained by the corresponding CTests are listed under
 ## Host/Device boundary bundle
 
 Host/Device boundary example (C and OpenCL C input; compile `host.ll` and
-`device.ll` as in [examples/c-boundary](../../examples/c-boundary/README.md)):
+`device.ll` as in the [C/OpenCL C fixture](../../tests/fixtures/c-boundary/README.md)):
 
 ```text
-build/udoncl/tools/vrccl/udonclc --emit-llvm-boundary-bundle examples/c-boundary/boundary.json --host-llvm build/c-boundary/host.ll --device-llvm build/c-boundary/device.ll -o build/boundary-example
-build/udoncl/tools/vrccl/udonclc --check-boundary-request build/boundary-example/manifest.json --request examples/c-boundary/request.json
+build/udoncl/tools/vrccl/udonclc --emit-llvm-boundary-bundle tests/fixtures/c-boundary/boundary.json --host-llvm build/c-boundary/host.ll --device-llvm build/c-boundary/device.ll -o build/boundary-example
+build/udoncl/tools/vrccl/udonclc --check-boundary-request build/boundary-example/manifest.json --request tests/fixtures/c-boundary/request.json
 ```
 
 The Host path lowers `func.call` through `udonhl.call`, then substitutes the

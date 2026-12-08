@@ -83,9 +83,9 @@ between VRChat clients, and the sample's log truncation at VRChat's
 TinyLlama artifacts in an isolated tree, generates their ONNX Runtime oracles,
 and runs the focused Unity fixtures (`run --gates ...`) in a copy of the Unity
 template. The gates are `prefill`, `step`, `conv`, `chat`, `multiturn`,
-`conv-4k`, `chat-4k`, `multiturn-4k` (the advanced `examples/onnx-transformer-tiny`
+`conv-4k`, `chat-4k`, `multiturn-4k` (the advanced `tests/fixtures/onnx-transformer-tiny`
 artifacts) and `tinychat` (build target `tinyllama-chat`, the
-`examples/tinyllama-chat` artifact at 2048 tokens, checked by
+`tests/fixtures/tinyllama-chat` artifact at 2048 tokens, checked by
 `scripts/validate_tinyllama_chat_artifact.py`). The `tinychat` oracle
 (`chat-2k`) is `tests/boundary/tinyllama_chat_oracle.py --capacity 2048` with
 the user messages "What is your name?" and "Repeat your name.".

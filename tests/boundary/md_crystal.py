@@ -24,7 +24,7 @@ def run(command, error=None):
     return p.stdout
 
 
-stdout = run([sys.executable, root/'examples/md-crystal/run.py', '--build-dir', build, '--output', output])
+stdout = run([sys.executable, root/'tests/fixtures/md-crystal/run.py', '--build-dir', build, '--output', output])
 assert all(marker in stdout for marker in [
     'NVE_steps=300', 'phase_cycle=ice-liquid-flow-ice', 'oracle_steps=40',
     'draws=18280', 'max_cpu_gpu_error=0'])
@@ -45,7 +45,7 @@ for name in ['md_drift', 'md_kick']:
 commands = json.loads((output/'commands.json').read_text())
 compile_device = next(item['argv'] for item in commands if '-DMD_DRIFT=1' in item['argv'] and '-emit-llvm' in item['argv'])
 compiler = build/'tools/vrccl'/('udonclc'+suffix)
-source = (root/'examples/md-crystal/device.cl').read_text()
+source = (root/'tests/fixtures/md-crystal/device.cl').read_text()
 variants = [
     ('output-oob', 'out[word] =', 'out[word + 1u] =', 'buffer index bounds'),
     ('input-oob', 'state[base]', 'state[base + 256u]', 'buffer index bounds'),
@@ -66,7 +66,7 @@ for name, old, new, error in variants:
     path.write_text(source.replace(old, new), encoding='utf-8')
     ir = output/(name+'.ll')
     command = [str(x) for x in compile_device]
-    command[command.index(str(root/'examples/md-crystal/device.cl'))] = str(path)
+    command[command.index(str(root/'tests/fixtures/md-crystal/device.cl'))] = str(path)
     command[-1] = str(ir)
     run(command)
     destination = output/(name+'-rejected')

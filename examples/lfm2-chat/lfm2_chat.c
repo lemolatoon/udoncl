@@ -1,7 +1,7 @@
 /* An LFM2.5-1.2B-JP chat for VRChat in one Host C file.
  *
  * U# calls the exports through the generated binding UdonclLfm2ChatBinding,
- * with the same exports and status semantics as examples/tinyllama-chat:
+ * with the same exports and status semantics as tests/fixtures/tinyllama-chat:
  *
  *   Initialize          create the OpenCL objects and the model session
  *   BeginMessage(text)  start tokenizing the next user message

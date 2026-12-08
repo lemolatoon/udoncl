@@ -17,15 +17,15 @@ def run(command,text=None,error=None):
 
 reports=[]
 for variant in ['square','twice']:
-    source=root/'examples/opencl-host'
+    source=root/'tests/fixtures/opencl-host'
     if variant=='twice':
         source=output/'variant-source'; source.mkdir(exist_ok=True)
-        for file in (root/'examples/opencl-host').iterdir():
+        for file in (root/'tests/fixtures/opencl-host').iterdir():
             if file.is_file(): shutil.copyfile(file,source/file.name)
         path=source/'device.cl'; path.write_text(path.read_text().replace('x * x','x + x'),encoding='utf-8')
     result=output/variant
     if (result/'device-bundle').exists(): shutil.rmtree(result/'device-bundle')
-    run([sys.executable,root/'examples/opencl-host/run.py','--build-dir',build,'--output',result,'--source-dir',source,'--test-runtime'])
+    run([sys.executable,root/'tests/fixtures/opencl-host/run.py','--build-dir',build,'--output',result,'--source-dir',source,'--test-runtime'])
     reports.append(json.loads((result/'report.json').read_text()))
     udonhl=(result/'host.udonhl.mlir').read_text()
     assert 'udonhl.call @clCreateBuffer' in udonhl

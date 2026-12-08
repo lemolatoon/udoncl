@@ -9,7 +9,7 @@ compiler, translate, opt, upstream_opt, upstream_translate, clang, build_dir, ou
 root = Path(__file__).resolve().parents[2]
 output = Path(output).resolve()
 output.mkdir(parents=True, exist_ok=True)
-source = root / 'examples/c-boundary'
+source = root / 'tests/fixtures/c-boundary'
 
 
 def run(args, text=None, error=None):

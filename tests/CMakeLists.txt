@@ -184,7 +184,7 @@ if(TARGET VRCOpenCLRuntime)
 
   add_executable(tinyllama-conversation-input
     runtime/tinyllama_conversation_input.c
-    "${PROJECT_SOURCE_DIR}/examples/onnx-transformer-tiny/conversation_input.c"
+    "${PROJECT_SOURCE_DIR}/tests/fixtures/onnx-transformer-tiny/conversation_input.c"
     "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/src/udontokenizers.c")
   target_compile_features(tinyllama-conversation-input PRIVATE c_std_11)
   set_target_properties(tinyllama-conversation-input PROPERTIES
@@ -192,7 +192,7 @@ if(TARGET VRCOpenCLRuntime)
   target_include_directories(tinyllama-conversation-input PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
     "${PROJECT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/examples/onnx-transformer-tiny"
+    "${PROJECT_SOURCE_DIR}/tests/fixtures/onnx-transformer-tiny"
     "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/include")
   target_compile_definitions(tinyllama-conversation-input PRIVATE
     CL_TARGET_OPENCL_VERSION=120)
@@ -204,13 +204,13 @@ if(TARGET VRCOpenCLRuntime)
   # tensors every run binds.
   add_executable(tinyllama-conversation-host
     runtime/tinyllama_conversation_host.c
-    "${PROJECT_SOURCE_DIR}/examples/onnx-transformer-tiny/conversation_host.c")
+    "${PROJECT_SOURCE_DIR}/tests/fixtures/onnx-transformer-tiny/conversation_host.c")
   target_compile_features(tinyllama-conversation-host PRIVATE c_std_11)
   target_include_directories(tinyllama-conversation-host PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
     "${PROJECT_SOURCE_DIR}/include"
     "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/include"
-    "${PROJECT_SOURCE_DIR}/examples/onnx-transformer-tiny")
+    "${PROJECT_SOURCE_DIR}/tests/fixtures/onnx-transformer-tiny")
   target_compile_definitions(tinyllama-conversation-host PRIVATE
     CL_TARGET_OPENCL_VERSION=120)
   target_link_libraries(tinyllama-conversation-host PRIVATE VRCOpenCLRuntime)
@@ -1079,7 +1079,7 @@ add_test(NAME tinyllama-conversation-text
     "${PROJECT_BINARY_DIR}/tests/tinyllama-conversation-text"
     "${CMAKE_C_COMPILER}"
 )
-# The minimal TinyLlama chat Host (examples/tinyllama-chat) against a fake
+# The minimal TinyLlama chat Host (tests/fixtures/tinyllama-chat) against a fake
 # OpenCL and UdonONNX session, with the real tokenizer tables.
 add_test(NAME tinyllama-chat-host
   COMMAND Python3::Interpreter

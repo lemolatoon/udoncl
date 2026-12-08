@@ -36,7 +36,7 @@ def main():
          '--component', 'UdonCLCompiler'])
     package_root = install / 'lib/cmake'
     run([
-        args.cmake, '-S', root / 'examples/onnx-transpose-component',
+        args.cmake, '-S', root / 'tests/fixtures/onnx-transpose-component',
         '-B', consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',
         f'-DUdonCL_DIR={package_root / "UdonCL"}',

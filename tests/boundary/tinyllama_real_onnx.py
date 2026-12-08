@@ -77,7 +77,7 @@ for index, value in enumerate(results[1:]):
 # sequence row into the next fixed past tensor. Unused left-padding rows are
 # hidden by the ONNX attention mask. The capacity is the Context Capacity of
 # the graph of the conversation and M=1 step artifacts (512 by default in
-# examples/onnx-transformer-tiny, 4096 for its -4k artifacts).
+# tests/fixtures/onnx-transformer-tiny, 4096 for its -4k artifacts).
 capacity = arguments.capacity
 assert capacity >= 16, capacity
 rolling_past = [

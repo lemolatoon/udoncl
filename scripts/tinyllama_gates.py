@@ -52,8 +52,8 @@ LOCK = ".udoncl-gates.lock"
 SCHEMA = 1
 PARALLEL = 4
 
-# Build target name -> examples/onnx-transformer-tiny CMake target, or the
-# examples/tinyllama-chat one for CHAT_EXAMPLE_TARGETS, or the
+# Build target name -> tests/fixtures/onnx-transformer-tiny CMake target, or the
+# tests/fixtures/tinyllama-chat one for CHAT_EXAMPLE_TARGETS, or the
 # examples/lfm2-chat one for LFM2_TARGETS, or the examples/sd one for
 # SD_TARGETS.
 TARGETS = {
@@ -75,7 +75,7 @@ DEFAULT_TARGETS = ("conversation", "chat", "m1-step", "prefill")
 # their own, independent of --capacity, and their own oracles.
 CONTEXT_4K = 4096
 CONTEXT_4K_TARGETS = ("conversation-4k", "chat-4k")
-# The minimal chat example (examples/tinyllama-chat) is a CMake project of
+# The minimal chat example (tests/fixtures/tinyllama-chat) is a CMake project of
 # its own, configured in a second example tree at its default capacity.
 CHAT_EXAMPLE_TARGETS = ("tinyllama-chat",)
 CHAT_EXAMPLE_CAPACITY = 2048
@@ -520,7 +520,7 @@ def example_configure_command(
     return [
         "cmake",
         "-S",
-        str(source / "examples/onnx-transformer-tiny"),
+        str(source / "tests/fixtures/onnx-transformer-tiny"),
         "-B",
         str(example),
         "-G",
@@ -547,12 +547,12 @@ def chat_example_configure_command(
     model: Path,
     tokenizer: Path,
 ) -> list[str]:
-    """Configures examples/tinyllama-chat at its default capacity and reply
+    """Configures tests/fixtures/tinyllama-chat at its default capacity and reply
     limit, the ones its oracle (chat-2k) uses."""
     command = example_configure_command(
         source, example, sdk, llvm, make_program, model, tokenizer, CHAT_EXAMPLE_CAPACITY
     )
-    command[2] = str(source / "examples/tinyllama-chat")
+    command[2] = str(source / "tests/fixtures/tinyllama-chat")
     return [item for item in command if not item.startswith("-DUDONCL_TINYLLAMA_CONTEXT_4K=")]
 
 

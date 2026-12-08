@@ -5,8 +5,8 @@ VRChat world, written as one Host C file (`lfm2_chat.c`) and one OpenCL C
 kernel (`argmax.cl`). UdonCL compiles the ONNX model, the ByteLevel tokenizer
 and the Host into one Unity library whose U# binding is
 `UdonclLfm2ChatBinding`. Its exports and their status semantics are those of
-[`tinyllama-chat`](../tinyllama-chat/README.md), so a U# behaviour drives it
-the same way.
+the [TinyLlama Chat fixture](../../tests/fixtures/tinyllama-chat/README.md),
+so a U# behaviour drives it the same way.
 
 ## Build
 

@@ -27,14 +27,13 @@ ONNX models compile into ordinary UdonCL libraries: a C Host built with
 `udoncl_add_onnx_host_library` and `UdonONNXRuntime` runs the model's
 operators as fragment-shader kernels, and its `UDONCL_EXPORT` functions become
 methods of a generated U# binding like any other library. See
-`examples/onnx-mnist`, `examples/tinyllama-chat` and
-`examples/onnx-transformer-tiny`. The package
+`examples/onnx-mnist` and `examples/lfm2-chat`. The package
 imports these artifacts through **Tools → udoncl → Import Artifacts...**.
 
 The **ONNX MNIST** Package Sample classifies a hand-drawn digit with the
 MNIST binding; the **TinyLlama Chat** and **LFM2 Chat** Package Samples chat
-through the bindings of the user-built chat examples (`examples/tinyllama-chat`
-and `examples/lfm2-chat`). The **Water MD** Package Sample melts an ice block
+through bindings built from `tests/fixtures/tinyllama-chat` and
+`examples/lfm2-chat`, respectively. The **Water MD** Package Sample melts an ice block
 of 4096 water molecules simulated by `examples/water-md` with the players'
 hands, drawing the molecules straight from the binding's Device buffers.
 

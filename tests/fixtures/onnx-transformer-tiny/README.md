@@ -26,7 +26,7 @@ normal package smoke test does not download a 909 MB model.
 
 ## Real TinyLlama conversation and chat (advanced)
 
-[`examples/tinyllama-chat`](../tinyllama-chat/README.md) is the minimal
+[`tests/fixtures/tinyllama-chat`](../tinyllama-chat/README.md) is the minimal
 TinyLlama chat: one Host C file, a 2048-token context and the TinyLlama Chat
 Package Sample. This example is the advanced version of the same model and
 API family, with a token-array Host separate from its text layer, a reset
@@ -54,7 +54,7 @@ capacity (`buffer_dims` `{1, 4, capacity, 64}`), then calls `udononnxRun`.
 The 22 layers' K and V buffers are the arrays `keys[22]` and `values[22]`,
 created, bound and released in loops. The past is the leading block of the
 present, so the run writes only the new row (in-place Concat, see
-[operator-ownership.md](../../docs/architecture/operator-ownership.md#in-place-concat)).
+[operator-ownership.md](../../../docs/architecture/operator-ownership.md#in-place-concat)).
 A reset starts again at `t = 0` without clearing anything, and a later turn
 continues at the position the conversation reached. `dispose` releases
 everything; the Host then stays disposed. The real TinyLlama prefill and M=1
@@ -89,7 +89,7 @@ To build the 4096-token Chat Artifact:
 ```powershell
 $model = python scripts/fetch_tinyllama_onnx.py
 $tokenizer = python scripts/fetch_tinyllama_tokenizer.py
-cmake -S examples/onnx-transformer-tiny -B build/tinyllama-advanced -G Ninja `
+cmake -S tests/fixtures/onnx-transformer-tiny -B build/tinyllama-advanced -G Ninja `
   -DCMAKE_PREFIX_PATH="$PWD" `
   -DUDONCL_TINYLLAMA_ONNX_MODEL="$model" `
   -DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY="$tokenizer"

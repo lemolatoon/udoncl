@@ -59,7 +59,7 @@ def prepare(case: str, root: Path, build: Path) -> dict[str, str]:
         [
             "cmake",
             "-S",
-            root / "examples/onnx-transformer-tiny",
+            root / "tests/fixtures/onnx-transformer-tiny",
             "-B",
             consumer,
             "-G",

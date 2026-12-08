@@ -1,6 +1,6 @@
 """Validate the artifact of the minimal TinyLlama chat example.
 
-examples/tinyllama-chat builds program tinyllama_chat with the binding
+tests/fixtures/tinyllama-chat builds program tinyllama_chat with the binding
 UdonclTinyllamaChatBinding. Its public API is exactly the nine exports of
 tinyllama_chat.c (the conversation sync ones included); only ReadStreamedText
 may run while Generate is pending.

@@ -1,5 +1,5 @@
 """Unit tests of scripts/validate_tinyllama_chat_artifact.py on synthetic
-manifests of the examples/tinyllama-chat artifact, and of the Unity fixture
+manifests of the tests/fixtures/tinyllama-chat artifact, and of the Unity fixture
 that drives it."""
 
 from __future__ import annotations

@@ -275,11 +275,15 @@ def main():
     parser.add_argument('--onnx-frontend', required=True)
     args = parser.parse_args()
 
+    hello_source = args.source.resolve()
+    repository = Path(__file__).resolve().parents[2]
+    fixtures = repository / 'tests/fixtures'
     output = args.output.resolve()
     if output.exists():
         shutil.rmtree(output)
     install = output / 'install'
     consumer = output / 'consumer'
+    hello_fixture_consumer = output / 'hello-fixture-consumer'
     saxpy_consumer = output / 'saxpy-consumer'
     udonblas_consumer = output / 'udonblas-consumer'
     user_kernel_consumer = output / 'opencl-user-kernel-consumer'
@@ -435,7 +439,6 @@ def main():
         '    UdonONNXRuntime::UdonONNXRuntime UdonCL::OpenCLRuntime)\n',
         encoding='utf-8',
     )
-    repository = args.source.resolve().parents[1]
     tokenizer_directory = Path(run([
         sys.executable,
         repository / 'scripts/fetch_tinyllama_tokenizer.py',
@@ -476,7 +479,7 @@ def main():
     onnx_model = onnx_source / 'model.onnx'
     run([
         sys.executable,
-        args.source.resolve().parents[1] / 'examples/onnx-mnist/generate_onnx.py',
+        repository / 'examples/onnx-mnist/generate_onnx.py',
         '-o', onnx_model,
     ])
     (onnx_source / 'CMakeLists.txt').write_text(
@@ -645,7 +648,7 @@ def main():
             diagnostic,
         )
 
-    onnx_mnist_source = args.source.resolve().parents[1] / 'examples/onnx-mnist'
+    onnx_mnist_source = repository / 'examples/onnx-mnist'
     # The Host C names the program and declares the public image and logits
     # buffers it binds to the model; no config describes the library.
     assert not (onnx_mnist_source / 'unity-library.json').exists()
@@ -1169,7 +1172,7 @@ def main():
     assert 'int bufferId = (int)rawBuffer;' not in mnist_binding
     assert 'VRCWrapperGenerator' not in mnist_binding
     mnist_controller = (
-        args.source.resolve().parents[1]
+        repository
         / 'unity/Packages/com.lemolatoon.udoncl/Editor/Examples/'
         'generic-onnx-mnist-test-controller.cs.txt'
     ).read_text(encoding='utf-8')
@@ -1243,7 +1246,7 @@ def main():
     assert udon_heap_slots(onnx_mnist_assembly) <= UDON_HEAP_MAXIMUM_CAPACITY
     assert 'E+' not in onnx_mnist_assembly
     onnx_transformer_source = (
-        args.source.resolve().parents[1] / 'examples/onnx-transformer-tiny'
+        fixtures / 'onnx-transformer-tiny'
     )
     # The synthetic transformer Host names its program and declares one
     # UDONCL_PUBLIC variable per ONNX graph input and output, which it binds
@@ -1521,7 +1524,7 @@ def main():
     assert 'public void _ContinueAsyncCommand()' in transformer_binding
     assert 'VRCWrapperGenerator' not in transformer_binding
     prefill_controller_path = (
-        args.source.resolve().parents[1]
+        repository
         / 'unity/Packages/com.lemolatoon.udoncl/Editor/Examples/'
         'tinyllama-prefill-test-controller.cs.txt'
     )
@@ -1565,7 +1568,7 @@ def main():
     ]:
         assert forbidden not in prefill_controller, forbidden
     prefill_lifecycle_path = (
-        args.source.resolve().parents[1]
+        repository
         / 'unity/Packages/com.lemolatoon.udoncl/Editor/Examples/'
         'tinyllama-prefill-lifecycle-test.cs.txt'
     )
@@ -1749,19 +1752,18 @@ def main():
     )
     assert udon_heap_slots(transformer_assembly) <= UDON_HEAP_MAXIMUM_CAPACITY
     assert not list(onnx_transformer_consumer.rglob('execution-plan.json'))
-    run([
-        args.cmake,
-        '-S', str(args.source.resolve()),
-        '-B', str(consumer),
+    hello_configure_args = [
         '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',
         f'-DUdonCL_DIR={package}',
-        f'-DUdonTokenizers_DIR={udontokenizers_package}',
         f'-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}',
         f'-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}',
-        f'-DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY={tokenizer_directory}',
+    ]
+    run([
+        args.cmake, '-S', hello_source, '-B', consumer,
+        *hello_configure_args,
+        '-DCMAKE_DISABLE_FIND_PACKAGE_UdonTokenizers=TRUE',
     ])
-    run([args.cmake, '--build', str(consumer), '--target', 'hello-artifact'])
     unity_target = [args.cmake, '--build', str(consumer), '--target', 'hello-unity-library']
     run(unity_target)
     unity_stamp = consumer / 'udoncl/hello-unity-library/artifact.stamp'
@@ -1769,16 +1771,15 @@ def main():
     run(unity_target)
     assert unity_stamp.stat().st_mtime_ns == unity_stamp_time
     run([
-        args.cmake, '--build', str(consumer),
-        '--target', 'hello-tokenizer-unity-library',
+        args.cmake, '-S', fixtures / 'hello-kernel', '-B', hello_fixture_consumer,
+        *hello_configure_args,
+        f'-DUdonTokenizers_DIR={udontokenizers_package}',
+        f'-DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY={tokenizer_directory}',
     ])
     run([
-        args.cmake, '--build', str(consumer),
-        '--target', 'hello-tokenizer-raw-unity-library',
-    ])
-    run([
-        args.cmake, '--build', str(consumer),
-        '--target', 'tinyllama-tokenizer-unity-library',
+        args.cmake, '--build', hello_fixture_consumer, '--target',
+        'hello-artifact', 'hello-tokenizer-unity-library',
+        'hello-tokenizer-raw-unity-library', 'tinyllama-tokenizer-unity-library',
     ])
 
     # A Host C on the standard OpenCL API with OpenCL C kernels of its own
@@ -1880,7 +1881,7 @@ def main():
         'or global work size that is not a compile-time constant; launch it '
         'with a constant work dimension and global work size'
     ) in dynamic_diagnostic, dynamic_diagnostic
-    udonblas_source = args.source.resolve().parents[1] / 'examples/udonblas-sgemm'
+    udonblas_source = fixtures / 'udonblas-sgemm'
     run([
         args.cmake,
         '-S', str(udonblas_source),
@@ -2265,7 +2266,7 @@ def main():
     assert '__udoncl_kernel_material_' not in udonblas_assembly
     assert 'dispatch_alias_match_' not in udonblas_assembly
 
-    build_root = consumer / 'udoncl/hello-artifact'
+    build_root = hello_fixture_consumer / 'udoncl/hello-artifact'
     artifact = build_root / 'artifact'
     manifest = json.loads((artifact / 'manifest.json').read_text(encoding='utf-8'))
     assert manifest['artifact_stage'] == 'boundary-prototype', manifest
@@ -2299,7 +2300,8 @@ def main():
     for config in ['unity-library.json', 'tokenizer-library.json',
                    'tokenizer-raw-library.json',
                    'tinyllama-tokenizer-library.json']:
-        assert not (args.source.resolve() / config).exists(), config
+        assert not (hello_source / config).exists(), config
+        assert not (fixtures / 'hello-kernel' / config).exists(), config
     assert unity_manifest['exports'][0]['public_name'] == 'SquarePlusOne'
     assert unity_manifest['exports'][0]['c_symbol'] == 'square_plus_one'
     assert [
@@ -2348,7 +2350,7 @@ def main():
     assert (echo_export['result']['heap_slot'] + ': %SystemString, null') in assembly
 
     tokenizer_artifact = (
-        consumer / 'udoncl/hello-tokenizer-unity-library/artifact'
+        hello_fixture_consumer / 'udoncl/hello-tokenizer-unity-library/artifact'
     )
     tokenizer_manifest = json.loads(
         (tokenizer_artifact / 'manifest.json').read_text(encoding='utf-8')
@@ -2384,7 +2386,7 @@ def main():
     assert 'SystemInt32Array.__Get__SystemInt32__SystemInt32' in tokenizer_assembly
 
     raw_tokenizer_artifact = (
-        consumer / 'udoncl/hello-tokenizer-raw-unity-library/artifact'
+        hello_fixture_consumer / 'udoncl/hello-tokenizer-raw-unity-library/artifact'
     )
     raw_tokenizer_manifest = json.loads(
         (raw_tokenizer_artifact / 'manifest.json').read_text(encoding='utf-8')
@@ -2413,7 +2415,7 @@ def main():
     )
 
     tinyllama_tokenizer_artifact = (
-        consumer / 'udoncl/tinyllama-tokenizer-unity-library/artifact'
+        hello_fixture_consumer / 'udoncl/tinyllama-tokenizer-unity-library/artifact'
     )
     tinyllama_tokenizer_manifest = json.loads(
         (tinyllama_tokenizer_artifact / 'manifest.json').read_text(
@@ -2436,7 +2438,7 @@ def main():
     )
     generated_tokenizer_manifest = json.loads(
         (
-            consumer
+            hello_fixture_consumer
             / 'udontokenizers/tinyllama_tokenizer_model/manifest.json'
         ).read_text(encoding='utf-8')
     )
@@ -2518,7 +2520,7 @@ def main():
         'udoncl_add_unity_library no longer takes a CONFIG file '
         '(unity-library.json). Name the program with UDONCL_PROGRAM("name")'
     ) in removed_diagnostic, removed_diagnostic
-    saxpy_source = args.source.resolve().parent / 'saxpy'
+    saxpy_source = fixtures / 'saxpy'
     run([
         args.cmake,
         '-S', str(saxpy_source),

@@ -1,7 +1,7 @@
 # C and OpenCL SAXPY
 
 `SaxpyCaller` calls the `initialize`, `run` and `dispose` C exports of
-[`examples/saxpy`](https://github.com/lemolatoon/udoncl/tree/master/examples/saxpy)
+[SAXPY fixture](https://github.com/lemolatoon/udoncl/tree/master/tests/fixtures/saxpy)
 through its generated U# binding, `UdonclSaxpyDemoBinding`. The Host C launches
 the `saxpy` OpenCL C kernel, which computes `result[i] = alpha * x[i] + y[i]` on
 the GPU. `OnEnable` initializes the library one frame later, `Interact` writes
@@ -9,7 +9,7 @@ the GPU. `OnEnable` initializes the library one frame later, `Interact` writes
 library.
 
 1. Import the SAXPY artifact: choose **Tools → udoncl → Examples → Import C and
-   OpenCL SAXPY**, or build `examples/saxpy` and import its `artifact`
+   OpenCL SAXPY**, or build `tests/fixtures/saxpy` and import its `artifact`
    directory with **Tools → udoncl → Import Artifacts...**. Choose **Add after
    Compile** to place the `UdonclSaxpyDemoBinding` prefab in the scene.
 2. Add `SaxpyCaller` to a GameObject and assign the `UdonclSaxpyDemoBinding`

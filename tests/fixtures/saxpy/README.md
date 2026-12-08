@@ -27,7 +27,7 @@ From the repository root, build the compiler and then the consumer project:
 ```powershell
 cmake --preset udoncl
 python scripts/build.py
-cmake -S examples/saxpy -B build/saxpy-cmake -G Ninja `
+cmake -S tests/fixtures/saxpy -B build/saxpy-cmake -G Ninja `
   -DUdonCL_DIR="$PWD/cmake"
 cmake --build build/saxpy-cmake --target saxpy-unity-library
 ```
