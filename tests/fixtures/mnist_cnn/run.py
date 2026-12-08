@@ -21,7 +21,7 @@ def run(command, *, capture=False):
 
 
 def main():
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     source = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=root / "build/udoncl")
@@ -45,6 +45,7 @@ def main():
     opt = build / "tools/vrc-opt" / ("udoncl-opt" + suffix)
     mlir_translate = sdk / "bin" / ("mlir-translate" + suffix)
     runtime_flags = ["-fms-runtime-lib=dll"] if sys.platform == "win32" else []
+    weights_include = ["-I", root / "examples/onnx-mnist"]
 
     host_ir = output / "mnist-cnn.ll"
     imported = output / "mnist-cnn.imported.mlir"
@@ -59,6 +60,7 @@ def main():
         [
             clang,
             *runtime_flags,
+            *weights_include,
             "-std=c11",
             "-O0",
             "-Xclang",
@@ -83,6 +85,7 @@ def main():
         [
             clang,
             *runtime_flags,
+            *weights_include,
             "-std=c11",
             source / "main.c",
             source / "mnist_cnn.c",

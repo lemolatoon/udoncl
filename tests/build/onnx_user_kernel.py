@@ -44,7 +44,7 @@ def main():
         f'-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}',
         f'-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}',
         f'-DUDONCL_ONNX_FRONTEND_EXECUTABLE={Path(args.onnx_frontend).resolve()}',
-        f'-DUDONCL_MNIST_ONNX_GENERATOR={root / "examples/mnist-cnn/generate_onnx.py"}',
+        f'-DUDONCL_MNIST_ONNX_GENERATOR={root / "examples/onnx-mnist/generate_onnx.py"}',
     ])
     run([args.cmake, '--build', consumer, '--target', 'onnx-user-kernel'])
 

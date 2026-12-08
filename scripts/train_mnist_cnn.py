@@ -191,7 +191,9 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=root / "build/mnist-data")
-    parser.add_argument("--output", type=Path, default=root / "examples/mnist-cnn")
+    parser.add_argument(
+        "--output", type=Path, help="write all generated files to this directory"
+    )
     parser.add_argument("--epochs", type=int, default=3)
     args = parser.parse_args()
     train_images = load_images(download(args.cache, "train-images"))
@@ -201,11 +203,14 @@ def main():
     parameters = train(
         train_images, train_labels, test_images, test_labels, args.epochs
     )
-    args.output.mkdir(parents=True, exist_ok=True)
-    emit_weights(args.output / "weights.h", parameters)
-    emit_samples(args.output / "samples.h", test_images, test_labels, parameters)
+    model_output = args.output or root / "examples/onnx-mnist"
+    fixture_output = args.output or root / "tests/fixtures/mnist_cnn"
+    model_output.mkdir(parents=True, exist_ok=True)
+    fixture_output.mkdir(parents=True, exist_ok=True)
+    emit_weights(model_output / "weights.h", parameters)
+    emit_samples(fixture_output / "samples.h", test_images, test_labels, parameters)
     score = accuracy(test_images, test_labels, parameters)
-    (args.output / "training.txt").write_text(
+    (model_output / "training.txt").write_text(
         f"architecture=conv5x5x16-relu-avgpool8x8-dense10\n"
         f"epochs={args.epochs}\nseed=0x55444f4e\ntest_accuracy={score:.6f}\n",
         encoding="utf-8",

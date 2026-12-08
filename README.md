@@ -775,8 +775,8 @@ session and becomes the U# API. Build the compiler first as described in
 An ONNX project has three inputs: the `.onnx` model, Host C that drives it
 and describes the U# API, and a `CMakeLists.txt`.
 
-**The model.** [`examples/mnist-cnn/generate_onnx.py`](examples/mnist-cnn/generate_onnx.py)
-writes the trained network of the [MNIST CNN reference](examples/mnist-cnn/README.md)
+**The model.** [`examples/onnx-mnist/generate_onnx.py`](examples/onnx-mnist/generate_onnx.py)
+writes the trained network of the [MNIST CNN reference](tests/fixtures/mnist_cnn/mnist_cnn.c)
 as a standard ONNX model, `Conv → Add → Relu → AveragePool → Flatten → Gemm →
 Add`, with the input `image` (`1x1x28x28` float) and the output `logits`
 (`1x10` float). The CMake project below runs it at configure time; any other
@@ -861,7 +861,7 @@ find_package(UdonONNXRuntime 0.1 CONFIG REQUIRED)
 set(model "${CMAKE_CURRENT_BINARY_DIR}/mnist.onnx")
 execute_process(
   COMMAND "${Python3_EXECUTABLE}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../mnist-cnn/generate_onnx.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/generate_onnx.py"
           -o "${model}"
   RESULT_VARIABLE result
   OUTPUT_VARIABLE stdout

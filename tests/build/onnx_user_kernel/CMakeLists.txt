@@ -17,7 +17,7 @@ find_package(UdonONNXOperators 0.1 CONFIG REQUIRED)
 find_package(UdonONNXRuntime 0.1 CONFIG REQUIRED)
 
 set(UDONCL_MNIST_ONNX_GENERATOR "" CACHE FILEPATH
-  "examples/mnist-cnn/generate_onnx.py of the source tree")
+  "examples/onnx-mnist/generate_onnx.py of the source tree")
 set(model "${CMAKE_CURRENT_BINARY_DIR}/mnist.onnx")
 execute_process(
   COMMAND "${Python3_EXECUTABLE}" "${UDONCL_MNIST_ONNX_GENERATOR}"

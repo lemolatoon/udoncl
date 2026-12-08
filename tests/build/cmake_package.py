@@ -476,7 +476,7 @@ def main():
     onnx_model = onnx_source / 'model.onnx'
     run([
         sys.executable,
-        args.source.resolve().parents[1] / 'examples/mnist-cnn/generate_onnx.py',
+        args.source.resolve().parents[1] / 'examples/onnx-mnist/generate_onnx.py',
         '-o', onnx_model,
     ])
     (onnx_source / 'CMakeLists.txt').write_text(

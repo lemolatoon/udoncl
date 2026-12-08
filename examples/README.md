@@ -25,6 +25,7 @@ are imported with **Tools → udoncl → Import Artifacts...**.
 | Example | User path | Result | Current boundary |
 | --- | --- | --- | --- |
 | [`hello-kernel`](hello-kernel/README.md) | User CMake Host C + OpenCL C | Generated U# bindings for the importable scalar and tokenizer libraries; a Host/Device boundary artifact for inspection | Scalar Host exports; the boundary artifact is not importable |
+| [`udonlibc`](udonlibc/README.md) | Host C calling UdonLibC's `qsort` | Synchronous `MedianOfThree` binding | Three signed 32-bit inputs |
 | [`saxpy`](saxpy/README.md) | Standard OpenCL Host API + OpenCL C kernel on `UdonCL::OpenCLRuntime` | Asynchronous `UDONCL_EXPORT` method, buffers `x`, `y` and `result`, public Write/Read API; **Import C and OpenCL SAXPY** and the **C and OpenCL SAXPY** Package Sample | Fixed buffers; constant NDRange derived from the Host C |
 | [`udonblas-sgemm`](udonblas-sgemm/README.md) | Host C calling the cuBLAS-shaped UdonBLAS API | Asynchronous `RunUdonBlasSgemm` export and per-column result getter | MNIST Dense dimensions (`m=1, n=10, k=144`) |
 | [`cartpole`](cartpole/README.md) | Reward-trained ONNX policy + C Host on `UdonONNXRuntime` | Generated U# binding and a synced U# exhibit, `CartPoleExhibit`, that balances a pole players push | One four-value observation and two action logits per call; the exhibit is copied into `Assets` by hand, not a Package Sample |
@@ -34,7 +35,6 @@ are imported with **Tools → udoncl → Import Artifacts...**.
 | [`sd`](sd/README.md) | The real Stable Diffusion 1.5 VAE decoder, written as ONNX from the downloaded weights, + one Host C file on `UdonONNXRuntime` | Generated U# binding that decodes a fixed latent into a 512 x 512 image, and a display shader for the image buffer | One latent per run, built from user-downloaded files |
 | [`onnx-transformer-tiny`](onnx-transformer-tiny/README.md) | Synthetic transformer, or the real TinyLlama-1.1B with its tokenizer | Generated U# bindings; the advanced 512- and 4096-token Conversation and Chat Artifacts | The real model is built from user-downloaded files |
 | [`water-md`](water-md/README.md) | Host C on the standard OpenCL API + eight OpenCL C kernels of mW water molecular dynamics on `UdonCL::OpenCLRuntime` | **Import Water MD** and the **Water MD** Package Sample: an exhibit players start, stop and heat with their hands, with particle rendering and shared temperature and liquid-fraction state | 4096 molecules in a fixed box; each client integrates its own particles |
-| [`mnist-cnn`](mnist-cnn/README.md) | Trained CNN | Native C reference and the ONNX model of `onnx-mnist` | Reference only |
 
 `onnx-q4-component`, `onnx-rms-component`, and `onnx-transpose-component` are
 not tutorials: each compiles one TinyLlama-sized ONNX operator (Q4
@@ -193,11 +193,13 @@ the Host/Device paths, dependencies, and controls.
 
 ### MNIST CNN reference
 
-The [MNIST CNN reference](mnist-cnn/README.md) lives in `examples/mnist-cnn`. Its compact
-conv/ReLU/pooling/dense model reaches 95.49% on the MNIST test set. The C oracle
-is executed directly and after a native UdonHL round trip by `mnist-cnn-native`.
-Its `generate_onnx.py` writes the same trained model as ONNX for
-`examples/onnx-mnist`.
+The [MNIST CNN reference](../tests/fixtures/mnist_cnn/mnist_cnn.c) is executed
+directly and after a native UdonHL round trip by `mnist-cnn-native`. The
+[ONNX generator](onnx-mnist/generate_onnx.py) in `examples/onnx-mnist` uses the
+same [trained weights](onnx-mnist/weights.h). See the
+[training receipt](onnx-mnist/training.txt) for the architecture, seed, and
+test accuracy. To regenerate the weights and native test images, run
+`python scripts/train_mnist_cnn.py --epochs 10` from the repository root.
 
 ## Verification
 

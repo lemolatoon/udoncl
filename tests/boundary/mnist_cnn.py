@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[2]
 result = subprocess.run(
     [
         sys.executable,
-        root / "examples/mnist-cnn/run.py",
+        root / "tests/fixtures/mnist_cnn/run.py",
         "--build-dir",
         build,
         "--output",

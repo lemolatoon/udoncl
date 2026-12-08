@@ -2,7 +2,7 @@
 
 The generic MNIST U# test (PublicMnistOnnxRuntimeLifecycleTests) runs the
 examples/onnx-mnist artifact on this input and compares its logits with the
-reference computed here from the trained weights in examples/mnist-cnn.
+reference computed here from the trained weights in that example.
 Both files are little-endian float32 arrays.
 """
 
@@ -15,12 +15,13 @@ import sys
 def main():
     root, output = (Path(value).resolve() for value in sys.argv[1:])
     output.mkdir(parents=True, exist_ok=True)
+    example = root / "examples/onnx-mnist"
     spec = importlib.util.spec_from_file_location(
-        "mnist_onnx_generator", root / "examples/mnist-cnn/generate_onnx.py"
+        "mnist_onnx_generator", example / "generate_onnx.py"
     )
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
-    header = (root / "examples/mnist-cnn/weights.h").read_text(encoding="utf-8")
+    header = (example / "weights.h").read_text(encoding="utf-8")
     conv_weight = generator.read_weight_array(header, "kMnistConvWeight", 400)
     conv_bias = generator.read_weight_array(header, "kMnistConvBias", 16)
     dense_weight = generator.read_weight_array(header, "kMnistDenseWeight", 1440)

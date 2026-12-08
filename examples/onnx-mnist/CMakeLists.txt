@@ -12,7 +12,7 @@ find_package(UdonONNXRuntime 0.1 CONFIG REQUIRED)
 set(model "${CMAKE_CURRENT_BINARY_DIR}/mnist.onnx")
 execute_process(
   COMMAND "${Python3_EXECUTABLE}"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../mnist-cnn/generate_onnx.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/generate_onnx.py"
           -o "${model}"
   RESULT_VARIABLE result
   OUTPUT_VARIABLE stdout
