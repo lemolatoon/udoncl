@@ -1,3 +1,24 @@
+// RUN: %vrc-opt --vrc-resolve-static-transfer-bindings %s > %t
+// RUN: %vrc-opt --vrc-resolve-static-transfer-bindings %s > %t.repeat
+// RUN: diff %t %t.repeat
+// RUN: %FileCheck %s --check-prefix=CHECK < %t
+// RUN: %FileCheck %s --check-prefix=COUNT1 < %t
+
+// CHECK-DAG: candidate_count = 6 : i32
+// CHECK-DAG: resolved_count = 5 : i32
+// CHECK-DAG: unresolved_count = 1 : i32
+// CHECK-DAG: requires_context_specialization_count = 1 : i32
+// CHECK-DAG: transfer_kind = "write"
+// CHECK-DAG: transfer_kind = "read"
+// CHECK-DAG: transfer_kind = "copy"
+// CHECK-DAG: access = "read", operand_index = 1 : i32
+// CHECK-DAG: access = "write", operand_index = 2 : i32
+// CHECK-DAG: resource_id = 9 : i32
+// CHECK-DAG: resource_id = 2 : i32
+// CHECK-DAG: requires_context_specialization = true
+// COUNT1-COUNT-5: vrc.static_transfer_binding_snapshot
+// COUNT1-NOT: vrc.static_transfer_binding_snapshot
+
 module attributes {
   vrc.static_device_resource_discovery = {contexts = [{context_id = 9 : i32}, {context_id = 2 : i32}], schema_version = 1 : i32},
   vrc.static_device_resource_provenance = {discovery_schema_version = 1 : i32, schema_version = 1 : i32}

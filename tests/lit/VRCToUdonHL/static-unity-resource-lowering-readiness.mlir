@@ -1,3 +1,26 @@
+// RUN: %vrc-opt --vrc-assess-static-unity-resource-lowering --split-input-file %s > %t
+// RUN: %vrc-opt --vrc-assess-static-unity-resource-lowering --split-input-file %s > %t.repeat
+// RUN: diff %t %t.repeat
+// RUN: %FileCheck %s --check-prefix=CHECK < %t
+// RUN: %FileCheck %s --check-prefix=COUNT1 < %t
+// RUN: %FileCheck %s --check-prefix=COUNT2 < %t
+// RUN: %FileCheck %s --check-prefix=COUNT3 < %t
+// RUN: %FileCheck %s --check-prefix=COUNT4 < %t
+
+// CHECK-DAG: dynamic_allocation_count = 1 : i32
+// CHECK-DAG: dynamic_allocation_count = 2 : i32
+// CHECK-DAG: dynamic_release_count = 1 : i32
+// CHECK-DAG: typed_copy_count = 1 : i32
+// CHECK-DAG: unresolved_typed_transfer_operand_count = 2 : i32
+// COUNT1-COUNT-3: vrc.static_unity_resource_lowering_readiness
+// COUNT1-NOT: vrc.static_unity_resource_lowering_readiness
+// COUNT2-COUNT-2: resource_operands_ready = true
+// COUNT2-NOT: resource_operands_ready = true
+// COUNT3-COUNT-1: pool_replacement_ready = true
+// COUNT3-NOT: pool_replacement_ready = true
+// COUNT4-COUNT-2: pool_replacement_ready = false
+// COUNT4-NOT: pool_replacement_ready = false
+
 module attributes {
   vrc.static_kernel_bindings = {candidate_count = 1 : i32, schema_version = 1 : i32, snapshot_count = 1 : i32, unresolved_count = 0 : i32},
   vrc.static_dispatch_resource_materialization = {candidate_dispatch_count = 1 : i32, materialized_operand_count = 1 : i32, schema_version = 1 : i32, snapshotted_dispatch_count = 1 : i32, unresolved_dispatch_count = 0 : i32, unresolved_operand_count = 0 : i32},

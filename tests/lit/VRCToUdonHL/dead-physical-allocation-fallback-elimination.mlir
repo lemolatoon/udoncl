@@ -1,3 +1,18 @@
+// RUN: %vrc-opt --pass-pipeline=builtin.module(vrc-eliminate-dead-physical-allocation-fallbacks,vrc-eliminate-dead-physical-allocation-fallbacks) %s > %t
+// RUN: %vrc-opt --pass-pipeline=builtin.module(vrc-eliminate-dead-physical-allocation-fallbacks,vrc-eliminate-dead-physical-allocation-fallbacks) %s > %t.repeat
+// RUN: diff %t %t.repeat
+// RUN: %FileCheck %s --check-prefix=CHECK < %t
+// RUN: %FileCheck %s --check-prefix=ABSENT < %t
+// RUN: %FileCheck %s --check-prefix=COUNT1 < %t
+
+// CHECK-DAG: @dead_dispatch
+// CHECK-DAG: vrc.static_kernel_binding_snapshot
+// CHECK-DAG: vrc.static_kernel_bindings
+// ABSENT-NOT: @allocator_sink
+// ABSENT-NOT: @allocator_wrapper
+// ABSENT-NOT: vrc.buffer_alloc
+// COUNT1-COUNT-1: vrc.dispatch
+
 module attributes {
   vrc.static_kernel_bindings = {candidate_count = 1 : i32, schema_version = 1 : i32, snapshot_count = 1 : i32, unresolved_count = 0 : i32}
 } {

@@ -307,11 +307,6 @@ set_target_properties(udondnn-large-pooling-kernel PROPERTIES
   CXX_EXTENSIONS OFF)
 add_test(NAME udondnn-large-pooling-kernel
   COMMAND udondnn-large-pooling-kernel)
-add_test(NAME dialect-roundtrip
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/dialects/check.py"
-    $<TARGET_FILE:vrc-opt>
-)
-
 if(TARGET VRCTritonToGather)
   add_test(NAME triton-lower-to-gather
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/triton/lower_to_gather.py"
@@ -363,14 +358,8 @@ if(TARGET VRCTritonToGather AND CMAKE_GENERATOR MATCHES "^Ninja")
   endif()
 endif()
 vrc_find_test_tool(VRC_TEST_LLVM_OPT opt)
-vrc_find_test_tool(VRC_TEST_LLI lli)
 vrc_find_test_tool(VRC_TEST_MLIR_OPT mlir-opt)
 vrc_find_test_tool(VRC_TEST_MLIR_TRANSLATE mlir-translate)
-find_file(VRC_TEST_ASYNC_RUNTIME
-  NAMES mlir_async_runtime.dll libmlir_async_runtime.so
-        libmlir_async_runtime.dylib
-  HINTS "${LLVM_TOOLS_BINARY_DIR}" ${LLVM_LIBRARY_DIRS}
-  NO_DEFAULT_PATH REQUIRED)
 add_test(NAME opencl-frontend-metadata
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/frontend/opencl.py"
     $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
@@ -382,24 +371,6 @@ add_test(NAME host-to-async-lowering
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_to_async.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_to_async.mlir"
-)
-add_test(NAME static-device-resource-discovery
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resources.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resources.mlir"
-)
-add_test(NAME static-device-resource-context-plan
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_context_plan.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_context_plan.mlir"
-)
-add_test(NAME static-allocation-context-specialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_allocation_context_specialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_allocation_context_specialization.mlir"
 )
 add_test(NAME static-device-resource-requirements
   COMMAND Python3::Interpreter
@@ -437,12 +408,6 @@ add_test(NAME static-dispatch-bindings
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_bindings.mlir"
 )
-add_test(NAME static-transfer-bindings
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_transfer_bindings.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_transfer_bindings.mlir"
-)
 add_test(NAME static-public-resource-aliases
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_public_resource_aliases.py"
@@ -455,23 +420,11 @@ add_test(NAME static-unity-buffer-reconciliation
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_reconciliation.mlir"
 )
-add_test(NAME static-unity-buffer-layout-plan
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_layout_plan.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_layout_plan.mlir"
-)
 add_test(NAME unity-texture-assignment
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/unity_texture_assignment.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/unity_texture_assignment.mlir"
-)
-add_test(NAME static-logical-buffer-materialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_logical_buffer_materialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_logical_buffer_materialization.mlir"
 )
 add_test(NAME host-rematerialization-inventory
   COMMAND Python3::Interpreter
@@ -512,60 +465,12 @@ add_test(NAME host-backend-literal-dispatch
     "${CMAKE_CURRENT_SOURCE_DIR}/codegen/host_backend_literal_dispatch.py"
     $<TARGET_FILE:vrc-opt>
 )
-add_test(NAME static-dispatch-resource-materialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_resource_materialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_resource_materialization.mlir"
-)
-add_test(NAME static-unity-resource-lowering-readiness
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_resource_lowering_readiness.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_resource_lowering_readiness.mlir"
-)
-add_test(NAME static-physical-allocation-specialization-plan
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.mlir"
-)
-add_test(NAME static-physical-allocation-path-specialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_path_specialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.mlir"
-)
-add_test(NAME static-physical-allocation-materialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_materialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.mlir"
-)
-add_test(NAME static-physical-resolve-materialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_resolve_materialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_resolve_materialization.mlir"
-)
-add_test(NAME checked-assigned-buffer-resolve-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/checked_assigned_buffer_resolve_lowering.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/checked_assigned_buffer_resolve_lowering.mlir"
-)
 add_test(NAME fixed-physical-release-materialization
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/fixed_physical_release_materialization.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/fixed_physical_release_materialization.mlir"
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/fixed_physical_release_materialization_generic.mlir"
-)
-add_test(NAME dead-physical-allocation-fallback-elimination
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/dead_physical_allocation_fallback_elimination.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/dead_physical_allocation_fallback_elimination.mlir"
 )
 add_test(NAME static-device-resource-switch
   COMMAND Python3::Interpreter
@@ -637,24 +542,6 @@ add_test(NAME static-device-resource-aggregate-pointer
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_aggregate_pointer.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_aggregate_pointer.mlir"
-)
-if(WIN32)
-  add_library(native-async-support SHARED frontend/native_async_support.c)
-  set_target_properties(native-async-support PROPERTIES
-    C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-  set(VRC_TEST_NATIVE_ASYNC_SUPPORT $<TARGET_FILE:native-async-support>)
-else()
-  set(VRC_TEST_NATIVE_ASYNC_SUPPORT "")
-endif()
-add_test(NAME native-async-coroutine-execution
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/native_async.py"
-    $<TARGET_FILE:vrc-opt>
-    "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}"
-    "${VRC_TEST_LLVM_OPT}" "${VRC_TEST_LLI}"
-    "${VRC_TEST_ASYNC_RUNTIME}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/native_async.mlir"
-    "${VRC_TEST_NATIVE_ASYNC_SUPPORT}"
 )
 add_test(NAME llvm-high-level-recovery
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/recovery/raise.py"

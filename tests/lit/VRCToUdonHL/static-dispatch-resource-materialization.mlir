@@ -1,3 +1,27 @@
+// RUN: %vrc-opt --vrc-materialize-static-dispatch-resources %s > %t
+// RUN: %vrc-opt --vrc-materialize-static-dispatch-resources %s > %t.repeat
+// RUN: diff %t %t.repeat
+// RUN: %FileCheck %s --check-prefix=CHECK < %t
+// RUN: %FileCheck %s --check-prefix=COUNT1 < %t
+// RUN: %FileCheck %s --check-prefix=COUNT2 < %t
+// RUN: %FileCheck %s --check-prefix=COUNT3 < %t
+// RUN: %FileCheck %s --check-prefix=COUNT4 < %t
+
+// CHECK-DAG: candidate_dispatch_count = 3 : i32
+// CHECK-DAG: snapshotted_dispatch_count = 2 : i32
+// CHECK-DAG: unresolved_dispatch_count = 1 : i32
+// CHECK-DAG: materialized_operand_count = 4 : i32
+// CHECK-DAG: unresolved_operand_count = 0 : i32
+// CHECK-DAG: kernel_id = 10 : i32
+// COUNT1-COUNT-4: "vrc.assigned_buffer"
+// COUNT1-NOT: "vrc.assigned_buffer"
+// COUNT2-COUNT-2: resource_id = 9 : i32, texture_id = 1 : i32
+// COUNT2-NOT: resource_id = 9 : i32, texture_id = 1 : i32
+// COUNT3-COUNT-2: resource_id = 2 : i32, texture_id = 2 : i32
+// COUNT3-NOT: resource_id = 2 : i32, texture_id = 2 : i32
+// COUNT4-COUNT-1: "vrc.static_buffer"
+// COUNT4-NOT: "vrc.static_buffer"
+
 module attributes {
   vrc.static_device_resource_inventory = {schema_version = 1 : i32, resources = [
     {capacity_bytes = 32 : i64, format = "rgba8_unorm", resource_id = 9 : i32, resource_kind = "allocation"},

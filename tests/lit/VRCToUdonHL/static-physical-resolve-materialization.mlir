@@ -1,3 +1,25 @@
+// RUN: %vrc-opt --pass-pipeline=builtin.module(vrc-materialize-static-physical-resolves,vrc-materialize-static-physical-resolves) %s > %t
+// RUN: %vrc-opt --pass-pipeline=builtin.module(vrc-materialize-static-physical-resolves,vrc-materialize-static-physical-resolves) %s > %t.repeat
+// RUN: diff %t %t.repeat
+// RUN: %FileCheck %s --check-prefix=CHECK < %t
+// RUN: %FileCheck %s --check-prefix=ABSENT < %t
+// RUN: %FileCheck %s --check-prefix=COUNT1 < %t
+
+// CHECK-DAG: vrc.static_physical_resolve_materialization
+// CHECK-DAG: materialized_count = 2 : i32
+// CHECK-DAG: checked_count = 1 : i32
+// CHECK-DAG: unresolved_count = 0 : i32
+// CHECK-DAG: resource_id = 7 : i32
+// CHECK-DAG: texture_id = 2 : i32
+// CHECK-DAG: texture_id = 1 : i32
+// CHECK-DAG: udonhl.checked_assigned_buffer_resolve
+// CHECK-DAG: builtin.unrealized_conversion_cast
+// CHECK-DAG: "udonhl.store"
+// CHECK-DAG: arith.constant 0 : i32
+// ABSENT-NOT: call @udonclResolvePhysicalBuffer
+// COUNT1-COUNT-2: "vrc.assigned_buffer"
+// COUNT1-NOT: "vrc.assigned_buffer"
+
 module attributes {
   vrc.static_device_resource_inventory = {resources = [
     {capacity_bytes = 64 : i64, format = "rgba8_unorm", persistent = true, resource_id = 7 : i32, resource_kind = "allocation"},
