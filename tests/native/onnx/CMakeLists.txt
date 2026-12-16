@@ -22,3 +22,13 @@ set_tests_properties(CartPoleTest.MatchesTrainedPolicy PROPERTIES
   FIXTURES_REQUIRED cartpole-policy TIMEOUT 900)
 set_tests_properties(SdVaeTest.DecodesTheFullPinnedImage PROPERTIES
   SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]" RUN_SERIAL TRUE TIMEOUT 3600)
+set_tests_properties(OnnxTest.MatMulBeyondLibraryAttentionScores PROPERTIES
+  RUN_SERIAL TRUE TIMEOUT 1500)
+if(WIN32)
+  # Cold WARP shader compilation for these cases uses substantial memory.
+  set_tests_properties(
+    OnnxTest.ContribBoundedGroupedAttentionEmptyPast
+    OnnxTest.ContribBoundedGroupedAttentionInteriorPast
+    OnnxTest.ContribBoundedGroupedAttentionMaximumPast
+    PROPERTIES RUN_SERIAL TRUE)
+endif()

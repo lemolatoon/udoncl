@@ -591,6 +591,23 @@ LogicalResult addNativeGatherInputPitches(ModuleOp module,
       pitches.push_back(pitch ? pitch : *defaultWidth * texelWords);
     }
     (*entry)["input_pitches"] = std::move(pitches);
+    if (auto bounds =
+            kernel->getAttrOfType<ArrayAttr>("vrc.pitched_input_bounds")) {
+      llvm::json::Array footprint;
+      for (auto attribute : bounds) {
+        auto bound = dyn_cast<DictionaryAttr>(attribute);
+        llvm::json::Object record;
+        for (StringRef field :
+             {"buffer_arg", "extent_arg", "pitch_arg", "words_per_pitch"}) {
+          auto number = bound ? bound.getAs<IntegerAttr>(field) : IntegerAttr();
+          if (!number || number.getInt() < 0)
+            return kernel.emitError("invalid Native pitched input bounds");
+          record[field] = number.getInt();
+        }
+        footprint.push_back(std::move(record));
+      }
+      (*entry)["pitched_input_bounds"] = std::move(footprint);
+    }
   }
   return success();
 }

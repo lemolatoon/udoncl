@@ -33,10 +33,16 @@ struct OutputBinding {
   }
 };
 
+struct BoundedPorts {
+  std::vector<std::string> frontendOptions;
+  std::vector<size_t> inputCapacityWords;
+  std::vector<size_t> outputCapacityWords;
+};
+
 template <typename Size>
 void WriteBinding(std::ostream &header, std::string_view slot,
                   const std::string &name, std::span<const Size> shape,
-                  size_t words) {
+                  size_t words, size_t capacityWords) {
   header << "static const char " << slot << "_name[] = " << std::quoted(name)
          << ";\nstatic const int " << slot << "_rank = " << shape.size()
          << ";\nstatic const int64_t " << slot << "_dims[] = {";
@@ -44,7 +50,8 @@ void WriteBinding(std::ostream &header, std::string_view slot,
     header << dimension << ", ";
   if (shape.empty())
     header << "0";
-  header << "};\nstatic uint32_t " << slot << "_words[" << words << "];\n";
+  header << "};\nenum { " << slot << "_capacity_words = " << capacityWords
+         << " };\nstatic uint32_t " << slot << "_words[" << words << "];\n";
 }
 
 void WritePortList(std::ostream &header, const char *macro,
@@ -76,13 +83,18 @@ protected:
                   unsigned runtimeTimeout = 180,
                   const std::string &variant = {},
                   const std::string &texelFormat = "rgba32_float",
-                  bool omitIntermediateIR = false) {
+                  bool omitIntermediateIR = false,
+                  const BoundedPorts &bounds = {}) {
     const auto source = sourceDirectory();
     const auto directory = outputForFormat(texelFormat);
     std::filesystem::create_directories(directory);
     const auto fixtures = source / "tests/native/onnx";
     ASSERT_FALSE(inputs.empty());
     ASSERT_FALSE(outputs.empty());
+    if (!bounds.inputCapacityWords.empty())
+      ASSERT_EQ(bounds.inputCapacityWords.size(), inputs.size());
+    if (!bounds.outputCapacityWords.empty())
+      ASSERT_EQ(bounds.outputCapacityWords.size(), outputs.size());
     std::ofstream header(directory / "fixture-model.h");
     std::vector<std::filesystem::path> inputFiles;
     for (size_t index = 0; index < inputs.size(); ++index) {
@@ -98,18 +110,33 @@ protected:
             return data.size_bytes();
           },
           input.data);
-      ASSERT_GT(bytes, 0u);
       ASSERT_EQ(bytes % sizeof(uint32_t), 0u);
+      size_t words = bytes / sizeof(uint32_t);
+      // OpenCL needs storage even for an empty tensor. Keep its logical shape
+      // unchanged for the ONNX binding and the reference.
+      if (words == 0) {
+        Tensor<uint32_t>({1}, {0}).Write(file);
+        words = 1;
+      }
+      const size_t capacity = bounds.inputCapacityWords.empty()
+                                  ? words
+                                  : bounds.inputCapacityWords[index];
+      ASSERT_GE(capacity, words) << input.name;
       WriteBinding(header, "input_" + std::to_string(index), input.name,
-                   input.shape, bytes / sizeof(uint32_t));
+                   input.shape, words, capacity);
       inputFiles.push_back(file);
     }
     size_t outputWords = 0;
     for (size_t index = 0; index < outputs.size(); ++index) {
       const auto &output = outputs[index];
+      const size_t words = output.words();
+      const size_t capacity = bounds.outputCapacityWords.empty()
+                                  ? words
+                                  : bounds.outputCapacityWords[index];
+      ASSERT_GE(capacity, words) << output.name;
       WriteBinding(header, "output_" + std::to_string(index), output.name,
-                   std::span<const size_t>(output.shape), output.words());
-      outputWords += output.words();
+                   std::span<const size_t>(output.shape), words, capacity);
+      outputWords += words;
     }
     WritePortList(header, "UDONCL_TEST_INPUTS", "input_", inputs.size());
     WritePortList(header, "UDONCL_TEST_OUTPUTS", "output_", outputs.size());
@@ -127,13 +154,22 @@ protected:
     const auto hostMlir = directory / "model-host.mlirbc";
     const auto metadata = directory / "model-host.json";
     const auto staticData = directory / "static-tensors";
-    result =
-        Run(python(),
-            {(source / "scripts/compile_onnx_mlir.py").string(), model.string(),
-             "-o", hostMlir.string(), "--frontend", onnxFrontend().string(),
-             "--lower-to-host", "--static-data-directory", staticData.string(),
-             "--host-metadata", metadata.string(),
-             "--device-texel-format=" + texelFormat});
+    std::vector<std::string> compile = {
+        (source / "scripts/compile_onnx_mlir.py").string(),
+        model.string(),
+        "-o",
+        hostMlir.string(),
+        "--frontend",
+        onnxFrontend().string(),
+        "--lower-to-host",
+        "--static-data-directory",
+        staticData.string(),
+        "--host-metadata",
+        metadata.string(),
+        "--device-texel-format=" + texelFormat};
+    compile.insert(compile.end(), bounds.frontendOptions.begin(),
+                   bounds.frontendOptions.end());
+    result = Run(python(), compile);
     ASSERT_EQ(result.exitCode, 0) << result;
 
     const auto file = llvm::MemoryBuffer::getFile(metadata.string());
@@ -272,6 +308,34 @@ protected:
          sourceDirectory() / "libraries/udononnxoperators/device/reindex.cl",
          OpTensorDeviceSource()},
         variant == "linear" ? 480 : 240, variant, texelFormat);
+  }
+
+  void CheckLargeMatMul(const std::string &variant,
+                        const std::vector<int64_t> &leftShape,
+                        const std::vector<int64_t> &rightShape,
+                        const std::vector<size_t> &outputShape,
+                        float tolerance) {
+    const auto words = [](const std::vector<int64_t> &shape) {
+      return std::accumulate(shape.begin(), shape.end(), size_t{1},
+                             std::multiplies{});
+    };
+    std::normal_distribution<float> distribution;
+    std::vector<float> left(words(leftShape));
+    const float scale = 1.0f / std::sqrt(static_cast<float>(leftShape.back()));
+    for (float &value : left)
+      value = distribution(random()) * scale;
+    std::vector<OnnxInput> inputs{{"a", leftShape, std::span<float>(left)}};
+    std::vector<float> right;
+    if (!rightShape.empty()) {
+      right.resize(words(rightShape));
+      for (float &value : right)
+        value = distribution(random());
+      inputs.push_back({"b", rightShape, std::span<float>(right)});
+    }
+    const OutputBinding outputs[] = {
+        {"return_val", outputShape, tolerance, tolerance}};
+    CheckPorts("large_matmul", inputs, outputs, {}, 600, variant,
+               "rgba32_float", true);
   }
 
   void CheckConvolution(const std::string &variant,
@@ -471,6 +535,20 @@ protected:
         180, variant);
   }
 
+  void CheckImplicitQ4Projection(int64_t depth, int64_t columns,
+                                 const std::string &variant) {
+    WriteQ4Weights("weight", columns, depth, false);
+    std::vector<float> input(depth);
+    FillNormal(input);
+    const int64_t shape[] = {1, 1, depth};
+    const OnnxInput inputs[] = {{"x", shape, std::span<float>(input)}};
+    const OutputBinding outputs[] = {
+        {"y", {1, 1, static_cast<size_t>(columns)}, 1e-4f, 1e-5f}};
+    const auto device = sourceDirectory() /
+                        "libraries/udononnxoperators/device/matmul_nbits.cl";
+    CheckPorts("quantized", inputs, outputs, {device}, 300, variant);
+  }
+
   void CheckFusedSoftmax(size_t rows, size_t columns,
                          const std::string &variant) {
     std::vector<float> data(rows * columns), mask(columns);
@@ -486,6 +564,48 @@ protected:
     const OutputBinding outputs[] = {
         {"masked", {1, rows, 1, columns}, 3e-7f, 2e-6f}};
     CheckPorts("fusion", inputs, outputs, {}, 180, variant);
+  }
+
+  void CheckBoundedGroupedAttention(int64_t past) {
+    constexpr int64_t queryHeads = 32, kvHeads = 8, headSize = 64;
+    constexpr int64_t queryWidth = queryHeads * headSize;
+    constexpr int64_t kvWidth = kvHeads * headSize;
+    constexpr int64_t maxPast = 8;
+    const int64_t total = past + 1;
+    std::vector<float> query(queryWidth), key(kvWidth), value(kvWidth);
+    std::vector<float> pastKey(kvWidth * past), pastValue(kvWidth * past);
+    FillNormal(query);
+    FillNormal(key);
+    FillNormal(value);
+    FillNormal(pastKey);
+    FillNormal(pastValue);
+    std::vector<int64_t> mask(total, 1);
+    constexpr int64_t qShape[] = {1, 1, queryWidth};
+    constexpr int64_t kvShape[] = {1, 1, kvWidth};
+    const int64_t maskShape[] = {1, total};
+    const int64_t pastShape[] = {1, kvHeads, past, headSize};
+    const OnnxInput inputs[] = {
+        {"q", qShape, std::span<float>(query)},
+        {"k", kvShape, std::span<float>(key)},
+        {"v", kvShape, std::span<float>(value)},
+        {"attention_mask", maskShape, std::span<int64_t>(mask)},
+        {"past_key", pastShape, std::span<float>(pastKey)},
+        {"past_value", pastShape, std::span<float>(pastValue)}};
+    const std::vector<size_t> presentShape = {
+        1, kvHeads, static_cast<size_t>(total), headSize};
+    const OutputBinding outputs[] = {
+        {"attention", {1, 1, queryWidth}, 1e-5f, 0.0f},
+        {"present_key", presentShape, 0.0f, 0.0f},
+        {"present_value", presentShape, 0.0f, 0.0f}};
+    const BoundedPorts bounds{
+        {"--dimension", "batch_size=1", "--dimension-bound",
+         "past_sequence_length=" + std::to_string(maxPast), "--dimension-alias",
+         "total_sequence_length=past_sequence_length+1"},
+        {queryWidth, kvWidth, kvWidth, (maxPast + 1) * 2, kvWidth * maxPast,
+         kvWidth * maxPast},
+        {queryWidth, kvWidth * (maxPast + 1), kvWidth * (maxPast + 1)}};
+    CheckPorts("bounded_gqa", inputs, outputs, {ArenaSgemmDeviceSource()}, 360,
+               {}, "rgba8_unorm", false, bounds);
   }
 
   void WriteQ4Weights(std::string_view name, size_t columns, size_t depth,
@@ -734,6 +854,24 @@ TEST_F(OnnxTest, MatMulBatchedLibraryTexelFormats) {
                {sourceDirectory() / "libraries/udonblas/device/arena_sgemm.cl"},
                240, "constant", format);
   });
+}
+
+TEST_F(OnnxTest, MatMulBeyondLibraryOutput) {
+  CheckLargeMatMul("wide_output", {1, 4096, 512}, {}, {1, 4096, 512}, 1e-4f);
+}
+
+TEST_F(OnnxTest, MatMulBeyondLibraryAttentionScores) {
+  CheckLargeMatMul("attention_scores", {1, 1, 4096, 64}, {1, 1, 64, 4096},
+                   {1, 1, 4096, 4096}, 1e-4f);
+}
+
+TEST_F(OnnxTest, MatMulBeyondLibraryReduction) {
+  CheckLargeMatMul("long_reduction", {1, 3, 40000}, {}, {1, 3, 5}, 1e-3f);
+}
+
+TEST_F(OnnxTest, MatMulBroadcastsBothBatchOperands) {
+  CheckLargeMatMul("broadcast_batches", {2, 1, 512, 64}, {3, 64, 512},
+                   {2, 3, 512, 512}, 1e-4f);
 }
 
 TEST_F(OnnxTest, ConvolutionStridedTwoBatches) {
@@ -1131,6 +1269,30 @@ TEST_F(OnnxTest, FusionMaskedSoftmaxTwoPasses) {
   CheckFusedSoftmax(32, 512, "masked_two_pass");
 }
 
+TEST_F(OnnxTest, ContribMatMulNBitsDeepSplitK) {
+  CheckImplicitQ4Projection(8192, 64, "deep_projection");
+}
+
+TEST_F(OnnxTest, ContribMatMulNBitsWideOutput) {
+  CheckImplicitQ4Projection(64, 65536, "wide_projection");
+}
+
+TEST_F(OnnxTest, ContribQuantizedGatedMlp) {
+  constexpr int64_t hidden = 256, intermediate = 8192;
+  WriteQ4Weights("gate", intermediate, hidden, false);
+  WriteQ4Weights("up", intermediate, hidden, false);
+  WriteQ4Weights("down", hidden, intermediate, false);
+  std::vector<float> input(hidden);
+  FillNormal(input);
+  constexpr int64_t shape[] = {1, 1, hidden};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(input)}};
+  const OutputBinding outputs[] = {{"h", {1, 1, intermediate}, 1e-4f, 1e-4f},
+                                   {"y", {1, 1, hidden}, 1e-4f, 1e-4f}};
+  const auto device =
+      sourceDirectory() / "libraries/udononnxoperators/device/matmul_nbits.cl";
+  CheckPorts("quantized_mlp", inputs, outputs, {device}, 300);
+}
+
 TEST_F(OnnxTest, ContribMatMulNBitsPackedOddZeroPointBlock) {
   constexpr int64_t depth = 96, columns = 40;
   WriteQ4Weights("weight", columns, depth, true);
@@ -1155,6 +1317,18 @@ TEST_F(OnnxTest, ContribMatMulNBitsPartialWeightBlock) {
   const auto device =
       sourceDirectory() / "libraries/udononnxoperators/device/matmul_nbits.cl";
   CheckPorts("quantized", inputs, outputs, {device}, 240, "partial_weight");
+}
+
+TEST_F(OnnxTest, ContribBoundedGroupedAttentionEmptyPast) {
+  CheckBoundedGroupedAttention(0);
+}
+
+TEST_F(OnnxTest, ContribBoundedGroupedAttentionInteriorPast) {
+  CheckBoundedGroupedAttention(3);
+}
+
+TEST_F(OnnxTest, ContribBoundedGroupedAttentionMaximumPast) {
+  CheckBoundedGroupedAttention(8);
 }
 
 TEST_F(OnnxTest, ContribGatherBlockQuantizedThenRms) {

@@ -25,10 +25,17 @@ struct BufferWordLimit {
   uint32_t finalConstantDivisor = 1;
 };
 
+struct PitchedInputBounds {
+  uint32_t extentArgument;
+  uint32_t pitchArgument;
+  uint32_t wordsPerPitch;
+};
+
 struct KernelArgument {
   enum Kind { Input, Output, Scalar } kind;
   uint32_t requiredBytes;
   std::optional<BufferWordLimit> wordLimit;
+  std::optional<PitchedInputBounds> pitchedBounds = std::nullopt;
 };
 
 struct DeviceKernel {

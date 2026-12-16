@@ -302,6 +302,9 @@ struct LowerGatherDevicePass
               b.getNamedAttr("vrc.texel_format", b.getStringAttr(texelFormat)));
         if (auto bounds = source->getAttr("vrc.argument_bounds"))
           kernelAttrs.push_back(b.getNamedAttr("vrc.argument_bounds", bounds));
+        if (auto bounds = source->getAttr("vrc.pitched_input_bounds"))
+          kernelAttrs.push_back(
+              b.getNamedAttr("vrc.pitched_input_bounds", bounds));
         auto *kernel = make(b, loc, fragment::KernelOp::getOperationName(), {},
                             {}, kernelAttrs, 1);
         auto *body = new Block;

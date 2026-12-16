@@ -90,7 +90,8 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
     return release(status);
 
 #define CREATE_BUFFER(port, flags)                                             \
-  port = clCreateBuffer(context, flags, sizeof(port##_words), 0, &status);     \
+  port = clCreateBuffer(context, flags,                                        \
+                        port##_capacity_words * sizeof(uint32_t), 0, &status); \
   if (status != CL_SUCCESS)                                                    \
     return release(status);
 #define CREATE_INPUT(port, index) CREATE_BUFFER(port, CL_MEM_READ_ONLY)

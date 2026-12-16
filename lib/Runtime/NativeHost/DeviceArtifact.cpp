@@ -264,6 +264,22 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
     }
   }
   if (kernel.isGather) {
+    if (const auto *bounds = value.get("pitched_input_bounds")) {
+      for (const auto &entry : array(bounds->getAsArray())) {
+        const auto &record = object(entry.getAsObject());
+        const uint32_t index = u32(record.getInteger("buffer_arg"));
+        const uint32_t words = u32(record.getInteger("words_per_pitch"));
+        require(index < kernel.args.size() &&
+                    kernel.args[index].kind == KernelArgument::Input &&
+                    !kernel.args[index].wordLimit &&
+                    !kernel.args[index].pitchedBounds && words &&
+                    words <= kernel.args[index].requiredBytes / 4,
+                "Invalid Native Device pitched input bounds");
+        kernel.args[index].pitchedBounds = PitchedInputBounds{
+            scalarIndex(record.getInteger("extent_arg")),
+            scalarIndex(record.getInteger("pitch_arg")), words};
+      }
+    }
     if (const auto *pitches = value.get("input_pitches")) {
       const auto &values = array(pitches->getAsArray());
       require(values.size() == gather.inputCount,
@@ -336,6 +352,22 @@ DeviceArtifact readDeviceArtifact(const std::filesystem::path &directory) {
 std::optional<uint32_t>
 requiredBufferBytes(const KernelArgument &argument,
                     const std::vector<uint32_t> &packet) {
+  const auto signedWord = [&](uint32_t index) -> std::optional<uint32_t> {
+    if (index >= packet.size() || packet[index] > INT32_MAX)
+      return std::nullopt;
+    return packet[index];
+  };
+  if (argument.pitchedBounds) {
+    const auto &limit = *argument.pitchedBounds;
+    const auto extent = signedWord(limit.extentArgument);
+    const auto pitch = signedWord(limit.pitchArgument);
+    if (!extent || !pitch || *extent > *pitch)
+      return std::nullopt;
+    const uint64_t words = uint64_t(*pitch) * limit.wordsPerPitch;
+    if (words > argument.requiredBytes / 4)
+      return std::nullopt;
+    return uint32_t(words * 4);
+  }
   if (!argument.wordLimit)
     return argument.requiredBytes;
   const auto &limit = *argument.wordLimit;
@@ -347,11 +379,6 @@ requiredBufferBytes(const KernelArgument &argument,
     if ((packet[index] & 0x7fffffffu) == 0)
       return 0;
   }
-  const auto signedWord = [&](uint32_t index) -> std::optional<uint32_t> {
-    if (index >= packet.size() || packet[index] > INT32_MAX)
-      return std::nullopt;
-    return packet[index];
-  };
   const auto product = [&](const std::vector<uint32_t> &factors, uint64_t words,
                            bool allowZero) -> std::optional<uint64_t> {
     bool zero = words == 0;

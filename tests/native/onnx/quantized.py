@@ -116,6 +116,10 @@ if __name__ == "__main__":
         result = model(destination, 96, 40, has_zero_point=True)
     elif case == "partial_weight":
         result = model(destination, 65, 37, has_zero_point=False)
+    elif case == "deep_projection":
+        result = model(destination, 8192, 64, has_zero_point=False)
+    elif case == "wide_projection":
+        result = model(destination, 64, 65536, has_zero_point=False)
     elif case == "gather_normalized":
         result = gather_normalized(destination)
     elif case == "tied_embedding":

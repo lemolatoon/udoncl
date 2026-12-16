@@ -2028,16 +2028,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
   set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
-  # MatMuls beyond the arena SGEMM kernels (outputs, K, broadcast batches)
-  # against ONNX Runtime.
-  add_test(NAME onnx-matmul-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_matmul.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-matmul")
-  set_tests_properties(onnx-matmul-execution PROPERTIES TIMEOUT 900)
   # Attention scores beyond one Device buffer, computed in head chunks by
   # udoncl-split-onnx-oversized-batched-products, against ONNX Runtime.
   add_test(NAME onnx-attention-split-execution

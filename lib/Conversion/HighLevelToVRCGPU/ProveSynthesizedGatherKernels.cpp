@@ -391,6 +391,86 @@ InFlightDiagnostic reject(Operation *op, const Twine &message) {
 
 /// Checks the contract of one synthesized kernel and proves its buffer
 /// accesses. Emits a diagnostic on the offending operation on failure.
+struct PitchedInputBounds {
+  unsigned extentArgument;
+  unsigned pitchArgument;
+  int64_t wordsPerPitch;
+
+  bool operator!=(const PitchedInputBounds &other) const {
+    return extentArgument != other.extentArgument ||
+           pitchArgument != other.pitchArgument ||
+           wordsPerPitch != other.wordsPerPitch;
+  }
+};
+
+// A clamp by a constant can only decrease an unsigned coordinate.
+Value unclampedCoordinate(Value value) {
+  auto minimum = value.getDefiningOp<arith::MinUIOp>();
+  return minimum && constantValue(minimum.getRhs()) ? minimum.getLhs() : value;
+}
+
+BlockArgument clampedScalar(Value value, Block &entry) {
+  auto argument = dyn_cast<BlockArgument>(unclampedCoordinate(value));
+  if (!argument || argument.getOwner() != &entry ||
+      !argument.getType().isInteger(32))
+    return {};
+  return argument;
+}
+
+// Recognize an input addressed by ((outer * max(pitch, 1) + slot) * rowWords
+// + lane) under slot < extent. The Native dispatch validates extent <= pitch;
+// each live word is then inside (maxOuter + 1) * pitch * rowWords. At zero
+// pitch, the extent is also zero and the condition excludes every load.
+std::optional<PitchedInputBounds> provePitchedInput(memref::LoadOp load,
+                                                    gpu::GPUFuncOp kernel,
+                                                    RangeAnalysis &analysis) {
+  auto word = unclampedCoordinate(stripIndexCasts(load.getIndices()[0]))
+                  .getDefiningOp<arith::AddIOp>();
+  auto firstWord =
+      word ? word.getLhs().getDefiningOp<arith::MulIOp>() : arith::MulIOp();
+  auto row = firstWord ? firstWord.getLhs().getDefiningOp<arith::AddIOp>()
+                       : arith::AddIOp();
+  auto group =
+      row ? row.getLhs().getDefiningOp<arith::MulIOp>() : arith::MulIOp();
+  if (!group)
+    return std::nullopt;
+  auto rowWords = constantValue(firstWord.getRhs());
+  auto lane = analysis.range(word.getRhs(), load);
+  auto outer = analysis.range(group.getLhs(), load);
+  if (!rowWords || !lane || !outer || lane->max >= *rowWords ||
+      (outer->max + 1) * *rowWords > load.getMemRefType().getNumElements())
+    return std::nullopt;
+
+  auto select = group.getRhs().getDefiningOp<arith::SelectOp>();
+  auto positive = select ? select.getCondition().getDefiningOp<arith::CmpIOp>()
+                         : arith::CmpIOp();
+  if (!positive || positive.getPredicate() != arith::CmpIPredicate::ugt ||
+      positive.getLhs() != select.getTrueValue() ||
+      constantValue(positive.getRhs()) != 0 ||
+      constantValue(select.getFalseValue()) != 1)
+    return std::nullopt;
+  Block &entry = kernel.getBody().front();
+  auto pitch = clampedScalar(select.getTrueValue(), entry);
+  if (!pitch)
+    return std::nullopt;
+
+  Value slot = unclampedCoordinate(row.getRhs());
+  for (Operation *inside = load; inside != kernel.getOperation();
+       inside = inside->getParentOp()) {
+    auto branch = dyn_cast<scf::IfOp>(inside->getParentOp());
+    if (!branch || inside->getParentRegion() != &branch.getThenRegion())
+      continue;
+    auto guard = branch.getCondition().getDefiningOp<arith::CmpIOp>();
+    if (!guard || guard.getPredicate() != arith::CmpIPredicate::ult ||
+        guard.getLhs() != slot)
+      continue;
+    if (auto extent = clampedScalar(guard.getRhs(), entry))
+      return PitchedInputBounds{extent.getArgNumber(), pitch.getArgNumber(),
+                                (outer->max + 1) * *rowWords};
+  }
+  return std::nullopt;
+}
+
 LogicalResult proveKernel(gpu::GPUFuncOp kernel) {
   Operation *function = kernel.getOperation();
   auto grid = kernel->getAttrOfType<DenseI32ArrayAttr>("known_grid_size");
@@ -492,6 +572,10 @@ LogicalResult proveKernel(gpu::GPUFuncOp kernel) {
   }
 
   RangeAnalysis analysis(kernel, width, height, std::move(argumentRanges));
+  // The Native footprint must hold for every packet that meets its pitch
+  // relation, independently of the other dispatch arguments' declared ranges.
+  RangeAnalysis packetAnalysis(kernel, width, height,
+                               llvm::DenseMap<Value, Range>());
   auto globalId = [](Value value, gpu::Dimension dimension) {
     auto id = stripIndexCasts(value).getDefiningOp<gpu::GlobalIdOp>();
     return id && id.getDimension() == dimension;
@@ -540,6 +624,7 @@ LogicalResult proveKernel(gpu::GPUFuncOp kernel) {
            candidate->getNextNode() == branch.thenBlock()->getTerminator();
   };
   memref::StoreOp store;
+  llvm::DenseMap<unsigned, std::optional<PitchedInputBounds>> pitchedInputs;
   LogicalResult result = success();
   kernel.getBody().walk<WalkOrder::PreOrder>([&](Operation *op) {
     auto fail = [&](LogicalResult diagnostic) {
@@ -568,6 +653,11 @@ LogicalResult proveKernel(gpu::GPUFuncOp kernel) {
                     << argument.getArgNumber() << " is not proven in bounds: "
                     << "inferred [" << index->min << ", " << index->max
                     << "] but capacity is " << capacity);
+      auto pitched = provePitchedInput(load, kernel, packetAnalysis);
+      auto [existing, inserted] =
+          pitchedInputs.try_emplace(argument.getArgNumber(), pitched);
+      if (!inserted && existing->second != pitched)
+        existing->second.reset();
       return WalkResult::advance();
     }
     if (auto candidate = dyn_cast<memref::StoreOp>(op)) {
@@ -612,6 +702,24 @@ LogicalResult proveKernel(gpu::GPUFuncOp kernel) {
     return failure();
   if (!store)
     return reject(function, "requires exactly one output store");
+  Builder builder(kernel.getContext());
+  SmallVector<Attribute> bounds;
+  for (unsigned index = 0; index < outputIndex; ++index) {
+    auto pitched = pitchedInputs.lookup(index);
+    if (!pitched)
+      continue;
+    bounds.push_back(builder.getDictionaryAttr(
+        {builder.getNamedAttr("buffer_arg", builder.getI64IntegerAttr(index)),
+         builder.getNamedAttr(
+             "extent_arg", builder.getI64IntegerAttr(pitched->extentArgument)),
+         builder.getNamedAttr(
+             "pitch_arg", builder.getI64IntegerAttr(pitched->pitchArgument)),
+         builder.getNamedAttr(
+             "words_per_pitch",
+             builder.getI64IntegerAttr(pitched->wordsPerPitch))}));
+  }
+  if (!bounds.empty())
+    kernel->setAttr("vrc.pitched_input_bounds", builder.getArrayAttr(bounds));
   return success();
 }
 
@@ -621,8 +729,10 @@ struct ProveSynthesizedGatherKernelsPass
   void runOnOperation() override {
     SmallVector<gpu::GPUFuncOp> kernels;
     getOperation().walk([&](gpu::GPUFuncOp kernel) {
+      const bool hadPitchedBounds =
+          bool(kernel->removeAttr("vrc.pitched_input_bounds"));
       if (kernel->hasAttr("vrc.synthesized_kernel") &&
-          !kernel->hasAttr("vrc.gather_proven"))
+          (!kernel->hasAttr("vrc.gather_proven") || hadPitchedBounds))
         kernels.push_back(kernel);
     });
     for (gpu::GPUFuncOp kernel : kernels) {
