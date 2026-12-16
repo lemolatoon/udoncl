@@ -4,6 +4,9 @@ config.udoncl_obj_root = r"@CMAKE_BINARY_DIR@"
 config.vrc_opt = os.environ["UDONCL_LIT_VRC_OPT"]
 config.vrc_translate = os.environ["UDONCL_LIT_VRC_TRANSLATE"]
 config.filecheck = os.environ["UDONCL_LIT_FILECHECK"]
+config.clang = os.environ["UDONCL_LIT_CLANG"]
+config.mlir_opt = os.environ["UDONCL_LIT_MLIR_OPT"]
+config.mlir_translate = os.environ["UDONCL_LIT_MLIR_TRANSLATE"]
 
 lit_config.load_config(
     config,

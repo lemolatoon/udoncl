@@ -107,15 +107,21 @@ def prepare_fixtures(root: Path, build: Path, output: Path) -> dict[str, str]:
     host_semantics = Path(
         (build / "tests/host-semantics/artifact-path.txt").read_text(encoding="utf-8")
     )
-    run(
-        [
-            sys.executable,
-            root / "tests/codegen/udon.py",
-            executable(build / "tools/vrc-opt/udoncl-opt"),
-            executable(build / "tools/vrc-translate/udoncl-translate"),
-            lowering,
-        ]
-    )
+    lowering.mkdir(parents=True, exist_ok=True)
+    optimizer = executable(build / "tools/vrc-opt/udoncl-opt")
+    translator = executable(build / "tools/vrc-translate/udoncl-translate")
+    fixtures = root / "tests/unity/Inputs"
+    for name, pipeline in (
+        ("scalar", "--vrc-lower-udonhl-to-udonasm"),
+        (
+            "continuation",
+            "--pass-pipeline=builtin.module("
+            "vrc-lower-await-to-continuations,vrc-lower-udonhl-to-udonasm)",
+        ),
+    ):
+        lowered = lowering / f"{name}.udonasm.mlir"
+        run([optimizer, pipeline, "--verify-each", fixtures / f"{name}.mlir", "-o", lowered])
+        run([translator, "--emit-udon-assembly", lowered, "-o", lowering / f"{name}.uasm"])
     artifact_commands = [
         (
             root / "libraries/udonblas/run_device.py",

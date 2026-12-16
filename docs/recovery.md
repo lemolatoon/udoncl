@@ -104,15 +104,12 @@ promoted or proven by local-memory recovery is rejected.
 
 ## Verification
 
-`llvm-high-level-recovery` checks PassManager invocation, CFG/PHI edges,
-`scf.while`/`scf.if`, overflow flags, promotion of initialized nonescaping local
-storage, source locations and 14 rejection cases. Split-input `.mlir` tests also use the
-upstream `--verify-diagnostics` / `expected-error` convention. It lowers recovered IR back to
-LLVM with upstream conversions, then builds both the original and recovered
-versions against the same independent C oracle. Each executable checks dynamic
-loop bounds, unsigned wrap/comparisons, integer casts, exact binary f32 values,
-valid overflow-flag inputs and promoted local storage. Native execution does not
-prove Udon VM, GPU or the final ILP32 host ABI.
+The [LLVM recovery lit tests](../tests/lit/LLVMToHighLevel) cover CFG/PHI
+edges, structured control flow, integer overflow flags, local-storage promotion,
+source locations, and legality diagnostics. The scalar roundtrip converts the
+recovered MLIR to LLVM and uses the pinned Clang to execute the original and
+recovered functions against a C oracle for loop bounds, integer operations and
+casts, exact f32 values, and local-storage promotion.
 
 Upstream references used for the implementation:
 
@@ -184,15 +181,12 @@ pointers, pointer phi/select merges, ptrtoint, volatile/atomic access, lifetime
 intrinsics, memcpy and unmodelled access attributes are rejected. Supporting
 these cases later still requires the complete C byte-memory model.
 
-`llvm-memory-recovery` checks counted-loop initialization/update/sum, widened
-indices, masked indices, multiple allocation types, chained GEP aliases, a
-one-past-and-back address, and legal cross-subarray addressing. Both original
-LLVM and re-lowered recovery execute against an independent C oracle (1,309
-checks each). Conversion is additionally verified for 32-bit pointers,
-64-bit pointers with 32-bit indices and aggregate alignment. Twenty-nine
-negative cases and split-input expected diagnostics test proof failures and
-layout consistency. GPU memory, general alias analysis and the final C ABI
-remain unvalidated. Artifacts are under `build/udoncl/tests/memory`.
+The [array memory lit tests](../tests/lit/LLVMToHighLevel/recover-local-array-memory.mlir)
+cover counted loops, aliases, multiple element types, allocation proofs, and
+LLVM data layouts with 32-bit pointers, narrower pointer indices, and aggregate
+alignment. Separate legality fixtures check initialization, bounds, alignment,
+and escape errors. The array roundtrip uses its C oracle on the original and
+recovered programs to verify indexed reads, updates, and alias behavior.
 
 Additional upstream references: https://llvm.org/docs/GetElementPtr.html and
 https://mlir.llvm.org/docs/Dialects/MemRef/ .

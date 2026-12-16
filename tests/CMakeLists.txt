@@ -34,13 +34,6 @@ if(NOT TARGET FileCheck)
   target_link_libraries(FileCheck PRIVATE LLVMFileCheck LLVMSupport)
   vrc_configure_target(FileCheck)
 endif()
-add_test(NAME mlir-lit
-  COMMAND "${CMAKE_COMMAND}" -E env
-    "UDONCL_LIT_VRC_OPT=$<TARGET_FILE:vrc-opt>"
-    "UDONCL_LIT_VRC_TRANSLATE=$<TARGET_FILE:vrc-translate>"
-    "UDONCL_LIT_FILECHECK=$<TARGET_FILE:FileCheck>"
-    "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/run_lit.py" -sv
-    "${CMAKE_CURRENT_BINARY_DIR}/lit")
 add_executable(host-storage-allocation-test
   analysis/host_storage_allocation.cpp)
 target_link_libraries(host-storage-allocation-test PRIVATE
@@ -312,19 +305,9 @@ if(TARGET VRCTritonToGather)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/triton/lower_to_gather.py"
       "$<TARGET_FILE:vrc-opt>")
 endif()
-add_test(NAME udon-scalar-codegen
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/codegen/udon.py"
-    $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrc-translate>
-    "${PROJECT_BINARY_DIR}/tests/udon-scalar"
-)
 add_test(NAME onnx-rms-norm-device-variant
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/rms_norm_import.py"
     $<TARGET_FILE:vrc-opt>)
-add_test(NAME llvm-import
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/recovery/check.py"
-    $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
-)
-
 # Use tools from the exact SDK that provided the linked libraries, never PATH.
 function(vrc_find_test_tool variable tool)
   # Do not retain a tool path from an SDK selected by an earlier configure.
@@ -360,6 +343,16 @@ endif()
 vrc_find_test_tool(VRC_TEST_LLVM_OPT opt)
 vrc_find_test_tool(VRC_TEST_MLIR_OPT mlir-opt)
 vrc_find_test_tool(VRC_TEST_MLIR_TRANSLATE mlir-translate)
+add_test(NAME mlir-lit
+  COMMAND "${CMAKE_COMMAND}" -E env
+    "UDONCL_LIT_VRC_OPT=$<TARGET_FILE:vrc-opt>"
+    "UDONCL_LIT_VRC_TRANSLATE=$<TARGET_FILE:vrc-translate>"
+    "UDONCL_LIT_FILECHECK=$<TARGET_FILE:FileCheck>"
+    "UDONCL_LIT_CLANG=${VRC_TEST_CLANG}"
+    "UDONCL_LIT_MLIR_OPT=${VRC_TEST_MLIR_OPT}"
+    "UDONCL_LIT_MLIR_TRANSLATE=${VRC_TEST_MLIR_TRANSLATE}"
+    "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/run_lit.py" -sv
+    "${CMAKE_CURRENT_BINARY_DIR}/lit")
 add_test(NAME opencl-frontend-metadata
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/frontend/opencl.py"
     $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
@@ -411,30 +404,6 @@ add_test(NAME host-backend-literal-dispatch
     "${CMAKE_CURRENT_SOURCE_DIR}/codegen/host_backend_literal_dispatch.py"
     $<TARGET_FILE:vrc-opt>
 )
-add_test(NAME llvm-high-level-recovery
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/recovery/raise.py"
-    $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
-    "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/recovery"
-)
-add_test(NAME llvm-memory-recovery
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/recovery/memory.py"
-    $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
-    "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/memory"
-)
-# One recovered LLVM fixture each, run natively against its original.
-foreach(fixture IN ITEMS byte-offset-table two-dimensional-table
-                        equality-latch start-latch)
-  add_test(NAME llvm-recovery-${fixture}
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/recovery/differential.py"
-      $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
-      "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
-      "${PROJECT_BINARY_DIR}/tests/recovery-${fixture}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}.ll"
-      "${CMAKE_CURRENT_SOURCE_DIR}/recovery/${fixture}-harness.c")
-endforeach()
 add_test(NAME host-runtime-lowering
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
     $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>

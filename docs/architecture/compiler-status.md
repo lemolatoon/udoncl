@@ -150,7 +150,7 @@ Import an LLVM IR loop and recover high-level MLIR (add `.exe` to tool names
 on Windows):
 
 ```text
-build/udoncl/tools/vrc-translate/udoncl-translate --import-llvm tests/recovery/loop.ll --metadata-output build/loop.frontend.json -o build/loop.llvm.mlir
+build/udoncl/tools/vrc-translate/udoncl-translate --import-llvm tests/lit/LLVMToHighLevel/Inputs/loop.ll --metadata-output build/loop.frontend.json -o build/loop.llvm.mlir
 build/udoncl/tools/vrc-opt/udoncl-opt --pass-pipeline="builtin.module(vrc-recover-high-level)" --verify-each build/loop.llvm.mlir -o build/loop.high.mlir
 ```
 
@@ -166,7 +166,7 @@ See [recovery.md](../recovery.md) for scope, sidecar schema and P0 findings.
 Try fixed-array recovery (initialization, update and sum):
 
 ```text
-build/udoncl/tools/vrc-translate/udoncl-translate --import-llvm tests/recovery/array-loop.ll -o build/array.llvm.mlir
+build/udoncl/tools/vrc-translate/udoncl-translate --import-llvm tests/lit/LLVMToHighLevel/Inputs/array-loop.ll -o build/array.llvm.mlir
 build/udoncl/tools/vrc-opt/udoncl-opt --pass-pipeline="builtin.module(vrc-recover-high-level)" --verify-each build/array.llvm.mlir -o build/array.high.mlir
 ```
 
