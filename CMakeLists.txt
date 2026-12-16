@@ -19,6 +19,7 @@ list(APPEND CMAKE_MODULE_PATH "${MLIR_CMAKE_DIR}" "${LLVM_CMAKE_DIR}")
 include(TableGen)
 include(AddLLVM)
 include(AddMLIR)
+include(cmake/VRCTritonIR.cmake)
 include(CTest)
 find_package(ONNXMLIR CONFIG REQUIRED
   PATHS "${PROJECT_SOURCE_DIR}/.deps/onnx-mlir/lib/cmake/ONNXMLIR"
@@ -37,6 +38,9 @@ add_subdirectory(lib/Conversion/ONNXHostMetadata)
 add_subdirectory(lib/Conversion/HighLevelToUdonHL)
 add_subdirectory(lib/Conversion/VRCToUdonHL)
 add_subdirectory(lib/Conversion/HighLevelToVRCGPU)
+if(TARGET TritonIR)
+  add_subdirectory(lib/Conversion/TritonToGather)
+endif()
 add_subdirectory(lib/Conversion/UdonHLToNativeTest)
 add_subdirectory(lib/Conversion/UdonHLToUdonAsm)
 add_subdirectory(lib/Conversion/HostStoragePipeline)
@@ -58,9 +62,20 @@ add_subdirectory(libraries/udonhostutils)
 install(TARGETS vrccl vrc-opt udoncl-onnx-frontend
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT UdonCLCompiler)
+if(TARGET TritonIR)
+  install(FILES "${UDONCL_TRITON_SOURCE_DIR}/LICENSE"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/UdonCL"
+    RENAME Triton.LICENSE
+    COMPONENT UdonCLCompiler)
+endif()
+install(FILES scripts/triton/export_ttir.py
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/udoncl/triton"
+  COMPONENT UdonCLCompiler)
 install(FILES
   cmake/UdonCLConfig.cmake
   cmake/UdonCLConfigVersion.cmake
+  cmake/UdonCLLowerTriton.cmake
+  cmake/UdonCLTriton.cmake
   cmake/UdonCLCompileArtifact.cmake
   cmake/UdonCLCompileUnityLibrary.cmake
   DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/UdonCL"

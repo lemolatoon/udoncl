@@ -1,8 +1,9 @@
 # LFM2 chat
 
 A chat with LiquidAI's LFM2.5-1.2B-JP-202606 (the q4 ONNX export) in a
-VRChat world, written as one Host C file (`lfm2_chat.c`) and one OpenCL C
-kernel (`argmax.cl`). UdonCL compiles the ONNX model, the ByteLevel tokenizer
+VRChat world, with one Host C file (`lfm2_chat.c`) and a greedy token selector
+in either OpenCL C (`argmax.cl`) or Triton (`argmax.py`). UdonCL compiles the
+ONNX model, the ByteLevel tokenizer
 and the Host into one Unity library whose U# binding is
 `UdonclLfm2ChatBinding`. Its exports and their status semantics are those of
 the [TinyLlama Chat fixture](../../tests/fixtures/tinyllama-chat/README.md),
@@ -43,6 +44,111 @@ total_sequence_length=past_sequence_length+1` for the attention mask and the
 presents) and is compiled into the Host as `LFM2_CAPACITY`. LFM2.5-1.2B was
 trained on 32768 positions. At the full capacity the KV cache takes 768 MiB
 of VRAM (6 attention layers, K and V, 64 MiB each).
+
+### Triton device kernels
+
+The build uses a [Triton-enabled UdonCL SDK](../../scripts/triton/README.md)
+and Ninja. Set `UDONCL_SDK` to the installed compiler component and
+`UDONCL_LLVM` to the pinned LLVM SDK directory. The Host and ONNX build
+requires Python 3.12 or later. The Triton frontend uses a separate Python
+environment with Triton 3.9.0. Run these commands from the repository root.
+
+```sh
+python3 -m venv "$PWD/.deps/lfm2-triton-python"
+triton_python="$PWD/.deps/lfm2-triton-python/bin/python"
+"$triton_python" -m pip install triton==3.9.0
+model=$(python3 scripts/fetch_lfm2_onnx.py)
+tokenizer=$(python3 scripts/fetch_lfm2_tokenizer.py)
+cmake -S examples/lfm2-chat -B build-lfm2-triton -G Ninja \
+  -DCMAKE_PREFIX_PATH="$UDONCL_SDK" \
+  -DUDONCL_CLANG_EXECUTABLE="$UDONCL_LLVM/bin/clang" \
+  -DUDONCL_LLVM_LINK_EXECUTABLE="$UDONCL_LLVM/bin/llvm-link" \
+  -DUDONCL_LFM2_ONNX_MODEL="$model" \
+  -DUDONCL_LFM2_TOKENIZER_DIRECTORY="$tokenizer" \
+  -DUDONCL_TRITON_PYTHON_EXECUTABLE="$triton_python" \
+  -DUDONCL_LFM2_TRITON=ON
+cmake --build build-lfm2-triton --target lfm2-chat
+python3 scripts/validate_lfm2_chat_artifact.py \
+  build-lfm2-triton/udoncl/lfm2-chat/artifact --triton-argmax --triton-rms-norm
+```
+
+For a Windows SDK, create the Triton Python environment in WSL. In PowerShell,
+set `UDONCL_SDK` and `UDONCL_LLVM` as environment variables with Windows paths
+and set `$tritonPython` to the interpreter's absolute path in WSL. This
+example uses an Ubuntu distribution and already cached model assets.
+
+```powershell
+$model = python scripts/fetch_lfm2_onnx.py --offline
+$tokenizer = python scripts/fetch_lfm2_tokenizer.py --offline
+cmake -S examples/lfm2-chat -B build-lfm2-triton -G Ninja `
+  "-DCMAKE_PREFIX_PATH=$env:UDONCL_SDK" `
+  "-DUDONCL_CLANG_EXECUTABLE=$env:UDONCL_LLVM/bin/clang.exe" `
+  "-DUDONCL_LLVM_LINK_EXECUTABLE=$env:UDONCL_LLVM/bin/llvm-link.exe" `
+  "-DUDONCL_LFM2_ONNX_MODEL=$model" `
+  "-DUDONCL_LFM2_TOKENIZER_DIRECTORY=$tokenizer" `
+  '-DUDONCL_TRITON_WSL_DISTRIBUTION=Ubuntu' `
+  "-DUDONCL_TRITON_PYTHON_EXECUTABLE=$tritonPython" `
+  '-DUDONCL_LFM2_TRITON=ON'
+cmake --build build-lfm2-triton --target lfm2-chat
+```
+
+CMake exports and lowers the two RMSNorm kernels while configuring the model
+and builds the greedy token selector with the chat artifact.
+
+#### Pre-lowered device MLIR
+
+The Host runs ArgMax on the model's current logits to select every reply token.
+The Triton kernel scans the tokenizer's 64,400 scores, skips the model's padding,
+and keeps the lowest token ID on a tie. To supply pre-lowered kernels, export
+TTIR with the pinned Triton Python frontend and lower it with the SDK.
+
+```sh
+python scripts/triton/export_ttir.py examples/lfm2-chat/argmax.py \
+  --kernel-name lfm2_argmax_triton --signature '*fp32,*i32' \
+  --num-warps 1 --output argmax.ttir
+udoncl-opt argmax.ttir \
+  '--vrc-lower-triton-to-gather=buffer-sizes=65536,1 program-grid=1,1,1' \
+  --canonicalize -o argmax.mlir
+```
+
+Add `-DUDONCL_LFM2_TRITON_ARGMAX_MLIR=<absolute path to argmax.mlir>` to the
+example's CMake configure command. The existing Host dispatch uses that compiled
+kernel on the same Device buffers as the model.
+
+For the pinned two-turn Unity gate, pass `--lfm2-triton-argmax-mlir argmax.mlir`
+to `scripts/tinyllama_gates.py build --targets lfm2-chat`, then run the usual
+`lfm2chat` gate with the resulting build directory.
+
+To validate all three Python-built kernels with the same two-turn gate, reuse
+the generated Device MLIR from `build-lfm2-triton`. The gate builds the
+committed example and validates it against the pinned conversation oracle.
+Use separate output directories for the build and isolated Unity run.
+
+```sh
+python scripts/tinyllama_gates.py build --commit HEAD \
+  --out build/lfm2-triton-gate --targets lfm2-chat \
+  --lfm2-triton-argmax-mlir build-lfm2-triton/udoncl-triton/lfm2_argmax/device.mlir \
+  --lfm2-triton-rms-norm-mlir \
+    build-lfm2-triton/udoncl-triton/lfm2_rms_norm_reduce/device.mlir \
+    build-lfm2-triton/udoncl-triton/lfm2_rms_norm_finalize/device.mlir
+python scripts/tinyllama_gates.py run --artifacts build/lfm2-triton-gate \
+  --gates lfm2chat --out build/lfm2-triton-gate-run
+```
+
+The optional Triton RMSNorm variant implements the weighted, 2,048-element
+hidden-state normalization inside the model. Its reduction writes 32 partial
+sums of squares, and its finalization writes the normalized row using the
+model's weights and epsilon. Build both kernels from `rms_norm.py` using the
+same export and lowering commands as above with these arguments.
+
+| Kernel | Triton signature | Buffer sizes | Program grid |
+| --- | --- | --- | --- |
+| `rms_norm_square_sum` | `*fp32,*fp32,64` | `2048,32` | `32,1,1` |
+| `rms_norm_weighted` | `*fp32,*fp32,*fp32,*fp32,fp32,2048,32` | `2048,32,2048,2048` | `2048,1,1` |
+
+Set `UDONCL_LFM2_TRITON_RMS_NORM_REDUCE_MLIR` and
+`UDONCL_LFM2_TRITON_RMS_NORM_FINALIZE_MLIR` to the resulting MLIR files. The
+compiler selects this pair for compatible private single-row normalizations.
 
 ## Exports
 

@@ -1,3 +1,5 @@
+#include "VRC/Conversion/DeviceTextureLayout.h"
+#include "DeviceTextureTranspose.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/VRCGPU/VRCGPUDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -8,6 +10,8 @@
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/CSE.h"
+#include "mlir/Transforms/RegionUtils.h"
+#include "llvm/Support/MathExtras.h"
 #include <algorithm>
 using namespace mlir;
 namespace vrc {
@@ -26,6 +30,22 @@ Operation *make(OpBuilder &builder, Location loc, StringRef name,
     state.addRegion();
   return builder.create(state);
 }
+/// Map a row-major word ordinal to the transposed ordinal. Swapping the
+/// dimensions supplies its inverse when a physical fragment owns the word.
+Value transposeWords(OpBuilder &builder, Location loc, Value ordinal,
+                     int32_t rows, int32_t columns) {
+  Value width = arith::ConstantIntOp::create(builder, loc, columns, 32);
+  Value height = arith::ConstantIntOp::create(builder, loc, rows, 32);
+  Value row = arith::DivUIOp::create(builder, loc, ordinal, width);
+  Value column = arith::RemUIOp::create(builder, loc, ordinal, width);
+  return arith::AddIOp::create(
+      builder, loc, arith::MulIOp::create(builder, loc, column, height), row);
+}
+
+int64_t elements(fragment::TextureTransposeAttr layout) {
+  return int64_t{layout.getRows()} * layout.getColumns();
+}
+
 struct LowerGatherDevicePass
     : impl::LowerGatherDevicePassBase<LowerGatherDevicePass> {
   void runOnOperation() override {
@@ -144,27 +164,69 @@ struct LowerGatherDevicePass
           signalPassFailure();
           return;
         }
-        if (partitionShape) {
+        auto plannedShape = source->getAttrOfType<DenseI32ArrayAttr>(
+            "vrc.planned_output_texture_shape");
+        auto plannedPitches = source->getAttrOfType<DenseI32ArrayAttr>(
+            "vrc.planned_input_texture_pitches");
+        if ((plannedShape || plannedPitches) &&
+            (partitionShape || !plannedShape || plannedShape.size() != 2 ||
+             plannedShape[0] <= 0 || plannedShape[0] > 8192 ||
+             plannedShape[1] <= 0 || plannedShape[1] > 8192 ||
+             int64_t{plannedShape[0]} * plannedShape[1] < wordCount ||
+             !plannedPitches ||
+             plannedPitches.size() != inputArguments.size() ||
+             llvm::any_of(
+                 plannedPitches.asArrayRef(),
+                 [](int32_t pitch) { return pitch < 1 || pitch > 8192; }))) {
+          source.emitError("invalid planned texture shape or input pitches");
+          signalPassFailure();
+          return;
+        }
+        Attribute outputLayout =
+            source->getAttr("vrc.planned_output_texture_transpose");
+        Attribute inputLayouts =
+            source->getAttr("vrc.planned_input_texture_transposes");
+        auto outputTranspose =
+            dyn_cast_or_null<fragment::TextureTransposeAttr>(outputLayout);
+        auto inputTransposes = dyn_cast_or_null<ArrayAttr>(inputLayouts);
+        SmallVector<fragment::TextureTransposeAttr> transposedArguments(
+            source.getNumArguments());
+        if ((outputLayout && (!outputTranspose || !plannedShape || keepBranch ||
+                              elements(outputTranspose) != wordCount)) ||
+            (inputLayouts &&
+             (!inputTransposes || !plannedShape ||
+              inputTransposes.size() != inputArguments.size()))) {
+          source.emitError("invalid planned texture transpose");
+          return signalPassFailure();
+        }
+        if (inputTransposes)
+          for (auto [argument, raw] :
+               llvm::zip_equal(inputArguments, inputTransposes)) {
+            if (isa<UnitAttr>(raw))
+              continue;
+            auto transpose = dyn_cast<fragment::TextureTransposeAttr>(raw);
+            auto type =
+                cast<MemRefType>(source.getArgument(argument).getType());
+            if (!transpose || elements(transpose) != type.getNumElements()) {
+              source.emitError(
+                  "planned texture transpose disagrees with input capacity");
+              return signalPassFailure();
+            }
+            transposedArguments[argument] = transpose;
+          }
+        if (plannedShape) {
+          physicalWidth = plannedShape[0];
+          physicalHeight = plannedShape[1];
+        } else if (partitionShape) {
           physicalWidth = partitionShape[0];
           physicalHeight = partitionShape[1];
-        } else if (textureShape) {
-          physicalWidth = textureShape.asArrayRef()[0];
-          physicalHeight = textureShape.asArrayRef()[1];
-        } else if (textureRowPitch) {
-          physicalWidth = static_cast<int32_t>(textureRowPitch.getInt());
-          physicalHeight = static_cast<int32_t>(
-              llvm::divideCeil(wordCount, int64_t{physicalWidth}));
-        } else if (grid.asArrayRef()[0] <= 8192 &&
-                   grid.asArrayRef()[1] <= 8192 &&
-                   int64_t{grid.asArrayRef()[0]} * grid.asArrayRef()[1] >=
-                       wordCount) {
-          physicalWidth = grid.asArrayRef()[0];
-          physicalHeight = grid.asArrayRef()[1];
         } else {
-          physicalWidth =
-              static_cast<int32_t>(std::min<int64_t>(wordCount, int64_t{8192}));
-          physicalHeight = static_cast<int32_t>(
-              llvm::divideCeil(wordCount, int64_t{physicalWidth}));
+          auto fallback = defaultGatherTextureShape(
+              wordCount, grid.asArrayRef(),
+              textureShape ? textureShape.asArrayRef() : ArrayRef<int32_t>(),
+              textureRowPitch ? textureRowPitch.getInt() : 0);
+          physicalWidth = fallback.first;
+          physicalHeight = fallback.second;
         }
         StringRef texelFormat = "rgba8_unorm";
         if (rootTexelFormat)
@@ -231,7 +293,7 @@ struct LowerGatherDevicePass
                 "vrc.texture_shape",
                 b.getDenseI32ArrayAttr({physicalWidth, physicalHeight})),
             b.getNamedAttr("vrc.gather_proven", b.getUnitAttr())};
-        if (textureRowPitch && !partitionShape)
+        if (textureRowPitch && !partitionShape && !plannedShape)
           kernelAttrs.push_back(
               b.getNamedAttr("vrc.texture_row_pitch",
                              b.getI32IntegerAttr(textureRowPitch.getInt())));
@@ -246,9 +308,10 @@ struct LowerGatherDevicePass
         kernel->getRegion(0).push_back(body);
         b.setInsertionPointToEnd(body);
         SmallVector<int32_t> inputPitches(source.getNumArguments(), 0);
-        if (partitionShape)
+        auto physicalPitches = plannedShape ? plannedPitches : partitionPitches;
+        if (physicalPitches)
           for (auto [argument, pitch] :
-               llvm::zip_equal(inputArguments, partitionPitches.asArrayRef()))
+               llvm::zip_equal(inputArguments, physicalPitches.asArrayRef()))
             inputPitches[argument] = pitch;
         SmallVector<Value> inputVersions;
         for (unsigned i : inputArguments)
@@ -275,6 +338,9 @@ struct LowerGatherDevicePass
           if (buffer)
             attrs.push_back(
                 b.getNamedAttr("format", b.getStringAttr(texelFormat)));
+          if (auto transpose =
+                  output ? outputTranspose : transposedArguments[i])
+            attrs.push_back(b.getNamedAttr("vrc.texture_transpose", transpose));
           if (int32_t pitch = inputPitches[i])
             attrs.push_back(b.getNamedAttr("vrc.texture_row_pitch",
                                            b.getI32IntegerAttr(pitch)));
@@ -316,12 +382,17 @@ struct LowerGatherDevicePass
             arith::MulIOp::create(b, loc, coord->getResult(1),
                                   physicalWidthValue),
             coord->getResult(0));
+        Value logicalLinear = physicalLinear;
+        if (outputTranspose)
+          logicalLinear = transposeWords(b, loc, physicalLinear,
+                                         outputTranspose.getColumns(),
+                                         outputTranspose.getRows());
         auto logicalWidth =
             arith::ConstantIntOp::create(b, loc, grid.asArrayRef()[0], 32);
         Value logicalX =
-            arith::RemUIOp::create(b, loc, physicalLinear, logicalWidth);
+            arith::RemUIOp::create(b, loc, logicalLinear, logicalWidth);
         Value logicalY =
-            arith::DivUIOp::create(b, loc, physicalLinear, logicalWidth);
+            arith::DivUIOp::create(b, loc, logicalLinear, logicalWidth);
         for (auto &op : source.getBody().front()) {
           if (&op == keepBranch.getOperation()) {
             // The word a partial output stores is computed in its branch:
@@ -351,6 +422,22 @@ struct LowerGatherDevicePass
             b.clone(op, mapping);
         }
         SmallVector<gpu::GlobalIdOp> globals;
+        SmallVector<memref::LoadOp> loads;
+        llvm::DenseSet<Operation *> contiguousReads;
+        pass->walk([&](memref::LoadOp load) {
+          loads.push_back(load);
+          // A planned full transpose can cancel the logical transpose in
+          // this exact read. Match before replacing the logical GPU IDs.
+          auto argument = dyn_cast<BlockArgument>(load.getMemref());
+          if (argument && argument.getOwner() == &source.getBody().front() &&
+              !outputTranspose &&
+              transposedArguments[argument.getArgNumber()] &&
+              load.getIndices().size() == 1 &&
+              texturelayout::matchTransposedRead(load.getIndices().front(),
+                                                 grid.asArrayRef()) ==
+                  transposedArguments[argument.getArgNumber()])
+            contiguousReads.insert(load.getOperation());
+        });
         pass->walk([&](gpu::GlobalIdOp op) { globals.push_back(op); });
         for (auto op : globals) {
           unsigned coordinate = op.getDimension() == gpu::Dimension::x   ? 0
@@ -365,8 +452,6 @@ struct LowerGatherDevicePass
           b.replaceOpWithNewOp<arith::IndexCastOp>(
               op, b.getIndexType(), coordinate == 0 ? logicalX : logicalY);
         }
-        SmallVector<memref::LoadOp> loads;
-        pass->walk([&](memref::LoadOp op) { loads.push_back(op); });
         for (auto op : loads) {
           std::optional<unsigned> inputArgument;
           for (unsigned i : inputArguments)
@@ -378,12 +463,18 @@ struct LowerGatherDevicePass
             return;
           }
           b.setInsertionPoint(op);
-          Value x = arith::IndexCastOp::create(b, op.getLoc(), b.getI32Type(),
-                                               op.getIndices()[0]);
+          Value x = physicalLinear;
+          if (!contiguousReads.contains(op.getOperation())) {
+            x = arith::IndexCastOp::create(b, op.getLoc(), b.getI32Type(),
+                                           op.getIndices()[0]);
+            if (auto transpose = transposedArguments[*inputArgument])
+              x = transposeWords(b, op.getLoc(), x, transpose.getRows(),
+                                 transpose.getColumns());
+          }
           int64_t inputElements =
               cast<MemRefType>(op.getMemref().getType()).getNumElements();
           int32_t inputWidth =
-              partitionShape    ? inputPitches[*inputArgument]
+              physicalPitches   ? inputPitches[*inputArgument]
               : textureRowPitch ? static_cast<int32_t>(textureRowPitch.getInt())
               : inputElements == wordCount
                   ? physicalWidth
@@ -442,11 +533,25 @@ struct LowerGatherDevicePass
         }
         b.setInsertionPointToEnd(block);
         SmallVector<Value> outputs{mapping.lookup(store.getValue())};
+        Value keep;
         if (keepBranch)
-          outputs.push_back(mapping.lookup(keepBranch.getCondition()));
+          keep = mapping.lookup(keepBranch.getCondition());
+        int64_t outputWords = llvm::alignTo(wordCount, texelWords);
+        if (plannedShape &&
+            int64_t{physicalWidth} * physicalHeight > outputWords) {
+          Value limit = arith::ConstantIntOp::create(b, loc, outputWords, 32);
+          Value inside = arith::CmpIOp::create(
+              b, loc, arith::CmpIPredicate::ult, physicalLinear, limit);
+          keep = keep ? arith::AndIOp::create(b, loc, keep, inside).getResult()
+                      : inside;
+        }
+        if (keep)
+          outputs.push_back(keep);
         if (wordTexels) {
           make(b, store.getLoc(), fragment::OutputWordOp::getOperationName(),
                {}, outputs, {});
+          if (outputTranspose || inputTransposes)
+            (void)runRegionDCE(b, pass->getRegions());
           // Equal index expressions become one value, so the emitter sees
           // the Loads that share texels (the Device sources recompute
           // offsets per access). Only pure operations merge, so every value
@@ -463,6 +568,8 @@ struct LowerGatherDevicePass
                   b.getNamedAttr("format", b.getStringAttr("rgba8_unorm"))});
         outputs[0] = packed->getResult(0);
         make(b, loc, fragment::OutputOp::getOperationName(), {}, outputs, {});
+        if (outputTranspose || inputTransposes)
+          (void)runRegionDCE(b, pass->getRegions());
       }
     }
     for (auto module : modules)

@@ -1,0 +1,24 @@
+module {
+  tt.func public @dual_output(%source: !tt.ptr<f32>, %plus: !tt.ptr<f32>, %twice: !tt.ptr<f32>) {
+    %c16 = arith.constant 16 : i32
+    %id = tt.get_program_id x : i32
+    %base = arith.muli %id, %c16 : i32
+    %lane = tt.make_range {start = 0 : i32, end = 16 : i32} : tensor<16xi32>
+    %base_tile = tt.splat %base : i32 -> tensor<16xi32>
+    %offset = arith.addi %base_tile, %lane : tensor<16xi32>
+    %input = tt.splat %source : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>>
+    %input_lane = tt.addptr %input, %offset : tensor<16x!tt.ptr<f32>>, tensor<16xi32>
+    %value = tt.load %input_lane : tensor<16x!tt.ptr<f32>>
+    %one = arith.constant dense<1.0> : tensor<16xf32>
+    %two = arith.constant dense<2.0> : tensor<16xf32>
+    %addition = arith.addf %value, %one : tensor<16xf32>
+    %multiplication = arith.mulf %value, %two : tensor<16xf32>
+    %first = tt.splat %plus : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>>
+    %first_lane = tt.addptr %first, %offset : tensor<16x!tt.ptr<f32>>, tensor<16xi32>
+    %second = tt.splat %twice : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>>
+    %second_lane = tt.addptr %second, %offset : tensor<16x!tt.ptr<f32>>, tensor<16xi32>
+    tt.store %first_lane, %addition : tensor<16x!tt.ptr<f32>>
+    tt.store %second_lane, %multiplication : tensor<16x!tt.ptr<f32>>
+    tt.return
+  }
+}

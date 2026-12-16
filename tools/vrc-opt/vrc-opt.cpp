@@ -2,7 +2,11 @@
 #include "VRC/Conversion/HostStoragePipeline.h"
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Conversion/RmsNormDeviceVariant.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
+#ifdef VRC_HAS_TRITON_IR
+#include "VRC/Conversion/TritonToGather.h"
+#endif
 #include "VRC/Dialect/Artifact/ArtifactDialect.h"
 #include "VRC/Dialect/UdonAsm/UdonAsmDialect.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
@@ -36,6 +40,9 @@
 #include "mlir/InitAllExtensions.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/FileUtilities.h"
+#ifdef VRC_HAS_TRITON_IR
+#include "triton/Dialect/Triton/IR/Dialect.h"
+#endif
 
 static llvm::cl::opt<bool> emitBytecode("emit-bytecode",
                                         llvm::cl::desc("Emit MLIR bytecode"),
@@ -52,6 +59,10 @@ int main(int argc, char **argv) {
   vrc::registerHostDeviceHandlePlanPipeline();
   vrc::registerStaticUnityResourceReadinessPipeline();
   vrc::registerVRCBoundaryPasses();
+  vrc::registerImportRmsNormDeviceVariantPass();
+#ifdef VRC_HAS_TRITON_IR
+  vrc::registerTritonToGatherPass();
+#endif
   mlir::registerPass([] { return onnx_mlir::createShapeInferencePass(); });
   mlir::registerPass([] { return onnx_mlir::createConstPropONNXToONNXPass(); });
   mlir::registerPass(
@@ -70,6 +81,9 @@ int main(int argc, char **argv) {
               mlir::cf::ControlFlowDialect, mlir::scf::SCFDialect,
               mlir::memref::MemRefDialect, mlir::LLVM::LLVMDialect>();
   registry.insert<mlir::ONNXDialect>();
+#ifdef VRC_HAS_TRITON_IR
+  registry.insert<mlir::triton::TritonDialect>();
+#endif
 
   mlir::registerAsmPrinterCLOptions();
   mlir::registerMLIRContextCLOptions();

@@ -464,6 +464,33 @@ LogicalResult verifyUserKernelOutput(ModuleOp module, int64_t id,
   return success();
 }
 
+LogicalResult verifyNamedDeviceBufferSizes(ModuleOp module, int64_t id,
+                                           StringRef kernel,
+                                           ArrayRef<Attribute> kinds) {
+  auto layouts =
+      module->getAttrOfType<DictionaryAttr>("vrc.named_device_buffer_sizes");
+  auto sizes = layouts ? layouts.getAs<DenseI64ArrayAttr>(kernel) : nullptr;
+  if (!sizes)
+    return success();
+  SmallVector<unsigned> buffers = bufferArguments(kinds);
+  if (buffers.size() != sizes.size())
+    return module.emitError(
+               "invalid buffer size contract for named Device kernel '")
+           << kernel << "'";
+  auto capacities = allocationCapacities(module);
+  for (func::CallOp call : userKernelLaunches(module, id))
+    for (auto [argument, required] :
+         llvm::zip_equal(buffers, sizes.asArrayRef()))
+      if (auto passed = launchedCapacities(call, argument, capacities))
+        for (int64_t capacity : *passed)
+          if (capacity < required)
+            return call.emitError("named Device kernel ")
+                   << kernel << " requires " << required
+                   << " bytes in buffer argument " << argument
+                   << ", but a launch passes " << capacity << " bytes";
+  return success();
+}
+
 /// The dispatch sites of one kernel id, which must agree on its launch.
 struct KernelSites {
   SmallVector<runtime::DispatchOp> dispatches;
@@ -585,6 +612,10 @@ struct DescribeUnityDeviceKernelsPass
       if (userContract && failed(verifyUserKernelOutput(
                               module, id, contract->kernel,
                               first.getArgumentKinds().getValue(), words)))
+        return failure();
+      if (userContract && failed(verifyNamedDeviceBufferSizes(
+                              module, id, contract->kernel,
+                              first.getArgumentKinds().getValue())))
         return failure();
       SmallVector<NamedAttribute> entry{
           builder.getNamedAttr("schema_version", integer(1)),

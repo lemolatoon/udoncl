@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "kernel": "add_kernel",
+  "num_warps": 4,
+  "grid": [
+    "arg3 / 256 + (arg3 % 256 != 0)",
+    "1",
+    "1"
+  ],
+  "arguments": [
+    {
+      "name": "x",
+      "type": "*fp32"
+    },
+    {
+      "name": "y",
+      "type": "*fp32"
+    },
+    {
+      "name": "output",
+      "type": "*fp32"
+    },
+    {
+      "name": "n_elements",
+      "type": "i32"
+    }
+  ]
+}

@@ -11,6 +11,8 @@ if(EXISTS "${_UDONCL_INSTALL_PREFIX}/include/udoncl/export.h")
       "${_UDONCL_INSTALL_PREFIX}/share/udoncl/runtime")
   set(_UDONCL_ONNX_MLIR_COMPILER
       "${_UDONCL_INSTALL_PREFIX}/share/udoncl/onnx/compile_onnx_mlir.py")
+  set(_UDONCL_TRITON_EXPORTER
+      "${_UDONCL_INSTALL_PREFIX}/share/udoncl/triton/export_ttir.py")
 else()
   set(_UDONCL_INCLUDE_DIR "${_UDONCL_SOURCE_HINT}/include")
   set(_UDONCL_OPENCL_INCLUDE_DIR
@@ -18,6 +20,7 @@ else()
   set(_UDONCL_RUNTIME_DIR "${_UDONCL_SOURCE_HINT}/lib/Runtime/OpenCL")
   set(_UDONCL_ONNX_MLIR_COMPILER
       "${_UDONCL_SOURCE_HINT}/scripts/compile_onnx_mlir.py")
+  set(_UDONCL_TRITON_EXPORTER "${_UDONCL_SOURCE_HINT}/scripts/triton/export_ttir.py")
 endif()
 
 set(UDONCLC_EXECUTABLE "${UDONCLC_EXECUTABLE}" CACHE FILEPATH
@@ -121,6 +124,8 @@ function(udoncl_add_device_library target)
   _udoncl_add_source_library("${target}" DEVICE ${ARGN})
 endfunction()
 
+include("${CMAKE_CURRENT_LIST_DIR}/UdonCLTriton.cmake")
+
 function(udoncl_add_onnx_mlir target)
   set(_options)
   set(_one_value MODEL)
@@ -175,7 +180,7 @@ endfunction()
 # and <out>_CAPACITY in the caller.
 function(_udoncl_compile_onnx_model out generated_dir model_name model_path)
   cmake_parse_arguments(PARSE_ARGV 4 _ARG "" "DEVICE_WORK_BUDGET;DEVICE_TEXEL_FORMAT"
-    "DIMENSIONS;DIMENSION_BOUNDS;DIMENSION_ALIASES;INPUT_SHAPES")
+    "DIMENSIONS;DIMENSION_BOUNDS;DIMENSION_ALIASES;INPUT_SHAPES;RMS_NORM_DEVICE_VARIANT")
   if(_ARG_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
       "udoncl_add_onnx_host_library received unknown arguments: ${_ARG_UNPARSED_ARGUMENTS}")
@@ -276,6 +281,18 @@ function(_udoncl_compile_onnx_model out generated_dir model_name model_path)
   if(_ARG_DEVICE_TEXEL_FORMAT)
     list(APPEND _compile_command --device-texel-format "${_ARG_DEVICE_TEXEL_FORMAT}")
   endif()
+  if(_ARG_RMS_NORM_DEVICE_VARIANT)
+    list(LENGTH _ARG_RMS_NORM_DEVICE_VARIANT _variant_count)
+    if(NOT _variant_count EQUAL 2)
+      message(FATAL_ERROR "RMS_NORM_DEVICE_VARIANT requires reduce and finalize MLIR files")
+    endif()
+    list(APPEND _compile_command --rms-norm-device-variant)
+    foreach(_kernel IN LISTS _ARG_RMS_NORM_DEVICE_VARIANT)
+      cmake_path(ABSOLUTE_PATH _kernel NORMALIZE OUTPUT_VARIABLE _kernel_path)
+      list(APPEND _compile_command "${_kernel_path}")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_kernel_path}")
+    endforeach()
+  endif()
   foreach(_dimension IN LISTS _ARG_DIMENSIONS)
     list(APPEND _compile_command --dimension "${_dimension}")
   endforeach()
@@ -327,7 +344,7 @@ endfunction()
 # INPUT_SHAPES after a MODEL are that model's.
 function(udoncl_add_onnx_host_library target)
   set(_option_keywords DIMENSIONS DIMENSION_BOUNDS DIMENSION_ALIASES
-      INPUT_SHAPES)
+      INPUT_SHAPES RMS_NORM_DEVICE_VARIANT)
   set(_model_count 0)
   foreach(_argument IN LISTS ARGN)
     if(_argument STREQUAL "MODEL")
@@ -589,7 +606,7 @@ function(_udoncl_append_target_usage target expected_kind sources_var
                NORMALIZE OUTPUT_VARIABLE _absolute_source)
     get_filename_component(_extension "${_absolute_source}" LAST_EXT)
     if((expected_kind STREQUAL "HOST" AND _extension STREQUAL ".c") OR
-       (expected_kind STREQUAL "DEVICE" AND _extension STREQUAL ".cl"))
+       (expected_kind STREQUAL "DEVICE" AND _extension MATCHES "^\\.(cl|mlir)$"))
       list(APPEND _compiled_sources "${_absolute_source}")
     elseif(_extension MATCHES "^\\.(h|hh|hpp|inc)$")
       list(APPEND _dependencies "${_absolute_source}")
@@ -705,6 +722,9 @@ function(_udoncl_compile_source_target artifact kind unit sources dependencies
       # are kept so udonclc can name U# export parameters after the C ones.
       set(_optimization_flags -O1 -fno-inline -fno-discard-value-names)
     else()
+      if(_source MATCHES "\\.mlir$")
+        message(FATAL_ERROR "Named Device MLIR requires udoncl_add_unity_library: ${_source}")
+      endif()
       set(_language_flags -target spir-unknown-unknown -x cl -cl-std=CL1.2
           -cl-kernel-arg-info)
       set(_optimization_flags -O0 -Xclang -disable-O0-optnone)
@@ -1077,6 +1097,7 @@ function(udoncl_add_unity_library target)
          "${_static_tensor_directory}")
 
   set(_device_module)
+  set(_user_device_mlir)
   if(ARG_DEVICE_LIBRARIES)
     set(_device_modules)
     set(_device_seen_sources)
@@ -1096,14 +1117,39 @@ function(udoncl_add_unity_library target)
         continue()
       endif()
       list(APPEND _device_seen_sources ${_sources})
+      foreach(_source IN LISTS _sources)
+        if(_source MATCHES "\\.mlir$")
+          cmake_path(NORMAL_PATH _source OUTPUT_VARIABLE _device_mlir)
+          get_target_property(_triton_inputs "${_library}" UDONCL_TRITON_LOWER_INPUTS)
+          if(_triton_inputs AND _device_work_budget MATCHES "(^|,)device_cost=")
+            _udoncl_compile_triton_budget_variant(_device_mlir "${target}" "${_library}"
+              "${_device_work_budget}")
+          endif()
+          list(APPEND _user_device_mlir "${_device_mlir}")
+          list(REMOVE_ITEM _sources "${_source}")
+        endif()
+      endforeach()
+      if(NOT _sources)
+        continue()
+      endif()
       _udoncl_compile_source_target("${target}" DEVICE "${_library}"
                                     "${_sources}" "${_dependencies}" "${_flags}"
                                     _library_module)
       list(APPEND _device_modules "${_library_module}")
     endforeach()
-    _udoncl_link_module_set("${target}" DEVICE "${_device_modules}"
-                            _device_module)
+    if(_device_modules)
+      _udoncl_link_module_set("${target}" DEVICE "${_device_modules}"
+                              _device_module)
+    endif()
   endif()
+  set(_device_arguments)
+  list(REMOVE_DUPLICATES _user_device_mlir)
+  if(_device_module)
+    list(APPEND _device_arguments --device-llvm "${_device_module}")
+  endif()
+  foreach(_source IN LISTS _user_device_mlir)
+    list(APPEND _device_arguments --user-device-mlir "${_source}")
+  endforeach()
 
   set(_host_buffer_plan)
   if(_runtime_sources)
@@ -1126,10 +1172,6 @@ function(udoncl_add_unity_library target)
           "${CMAKE_CURRENT_BINARY_DIR}/udoncl/${target}/host-buffer-capacity.h")
       # The plan recovers the C Host as the main compile does, user kernel
       # launches included, and counts its allocation contexts.
-      set(_plan_device_argument)
-      if(_device_module)
-        set(_plan_device_argument --device-llvm "${_device_module}")
-      endif()
       add_custom_command(
         OUTPUT "${_host_buffer_plan}" "${_capacity_header}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory
@@ -1138,9 +1180,10 @@ function(udoncl_add_unity_library target)
                 "${_host_plan_module}"
                 --base-mutable-handle-capacity "${_base_handle_capacity}"
                 --capacity-header "${_capacity_header}"
-                ${_plan_device_argument} ${_host_link_arguments}
+                 ${_device_arguments} ${_host_link_arguments}
                 -o "${_host_buffer_plan}"
-        DEPENDS "${UDONCLC_EXECUTABLE}" "${_host_plan_module}" ${_device_module}
+         DEPENDS "${UDONCLC_EXECUTABLE}" "${_host_plan_module}" ${_device_module}
+                 ${_user_device_mlir}
                 ${_host_link_libraries}
         COMMENT "Planning final Host cl_mem capacity for ${target}"
         VERBATIM)
@@ -1154,7 +1197,7 @@ function(udoncl_add_unity_library target)
     # The OpenCL C kernels of the Device libraries that the Host creates by
     # name and no UdonCL library provides: the runtime dispatches them
     # through the declarations udonclc writes (an empty header without any).
-    if(_host_module AND _device_module)
+    if(_host_module AND _device_arguments)
       set(_user_kernel_directory
           "${CMAKE_CURRENT_BINARY_DIR}/udoncl/${target}/opencl-user-kernels")
       set(_user_kernel_header
@@ -1163,9 +1206,10 @@ function(udoncl_add_unity_library target)
         OUTPUT "${_user_kernel_header}"
                "${_user_kernel_directory}/udoncl_aot_user_dispatch.h"
         COMMAND "${UDONCLC_EXECUTABLE}" --emit-opencl-user-kernels
-                "${_host_module}" --device-llvm "${_device_module}"
+                 "${_host_module}" ${_device_arguments} ${_host_link_arguments}
                 -o "${_user_kernel_directory}"
-        DEPENDS "${UDONCLC_EXECUTABLE}" "${_host_module}" "${_device_module}"
+         DEPENDS "${UDONCLC_EXECUTABLE}" "${_host_module}" ${_device_module}
+                 ${_user_device_mlir} ${_host_link_libraries}
         COMMENT "Declaring the OpenCL user kernels of ${target}"
         VERBATIM)
       list(APPEND _runtime_dependencies "${_user_kernel_header}")
@@ -1228,6 +1272,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_HOST_BUFFER_PLAN=${_host_buffer_plan}"
             "-DUDONCL_STATIC_TENSOR_DIRECTORY=${_static_tensor_list}"
             "-DUDONCL_DEVICE_MODULE=${_device_module}"
+            "-DUDONCL_USER_DEVICE_MLIR=${_user_device_mlir}"
             "-DUDONCL_OUTPUT_DIRECTORY=${_artifact_directory}"
             "-DUDONCL_FINALIZED_ARTIFACT_DIRECTORY=${_finalized_directory}"
             "-DUDONCL_BUILD_ROOT=${CMAKE_BINARY_DIR}"
@@ -1246,7 +1291,7 @@ function(udoncl_add_unity_library target)
             "${_UDONCL_CONFIG_DIR}/UdonCLCompileUnityLibrary.cmake" ${_host_module}
             ${_runtime_module} ${_host_link_libraries}
             ${_host_mlir} ${_host_buffer_plan} ${_static_tensor_directory}
-            ${_device_module}
+            ${_device_module} ${_user_device_mlir}
     BYPRODUCTS "${_artifact_directory}/manifest.json"
                "${_artifact_directory}/host.uasm"
                "${_artifact_directory}/display.shader"

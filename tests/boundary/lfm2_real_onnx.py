@@ -1,7 +1,7 @@
 """Decode the pinned LFM2.5-1.2B-JP q4 model natively against ONNX Runtime.
 
 usage: lfm2_real_onnx.py COMPILER OPTIMIZER FRONTEND RUNNER CLANG LLVM_LINK
-                         CMAKE MAKE_PROGRAM OUTPUT
+                         CMAKE MAKE_PROGRAM OUTPUT [--triton-argmax-mlir MLIR]
 
 The model compiles through udoncl_add_onnx_host_library (a CMake project of
 one call) with batch_size = 1, sequence_length = 1, past_sequence_length
@@ -34,11 +34,21 @@ test requires:
   times that and is still a thousandth of the smallest top-2 margin of the
   reply (about 1.0), so it can neither hide a wrong operator (those give
   errors of order 1) nor be what keeps the argmax.
+
+On Windows, `--triton-argmax-mlir` runs the lowered Triton LFM2 selector against
+the graph's logits on the same native Device. A Device copy feeds each selected
+token back to the next model run. The test checks these consumed tokens against
+the same reference reply and still compares the full logits to ONNX Runtime.
+`--rms-norm-device-variant` additionally checks the two lowered Triton kernels
+on the graph's single-row weighted RMSNorm dispatches. The multirow Q/K norms
+continue to use the arena kernels.
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import struct
@@ -49,9 +59,18 @@ import numpy as np
 import onnx
 import onnxruntime as ort
 
-(compiler, optimizer, frontend, runner, clang, llvm_link, cmake, make_program,
- output) = sys.argv[1:10]
-output = Path(output).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+for argument in ("compiler", "optimizer", "frontend", "runner", "clang", "llvm_link",
+                 "cmake", "make_program", "output"):
+    parser.add_argument(argument)
+parser.add_argument("--triton-argmax-mlir", type=Path)
+parser.add_argument("--rms-norm-device-variant", type=Path, nargs=2)
+args = parser.parse_args()
+compiler, optimizer, frontend, runner = args.compiler, args.optimizer, args.frontend, args.runner
+clang, llvm_link, cmake, make_program = args.clang, args.llvm_link, args.cmake, args.make_program
+output = Path(args.output).resolve()
+if args.triton_argmax_mlir and sys.platform != "win32":
+    parser.error("Triton ArgMax integration requires the Windows resident renderer")
 if output.exists():
     shutil.rmtree(output)
 output.mkdir(parents=True)
@@ -85,7 +104,11 @@ project.mkdir()
     f'  MODEL "{model_path.as_posix()}"\n'
     "  DIMENSIONS batch_size=1 sequence_length=1\n"
     f"  DIMENSION_BOUNDS past_sequence_length={BOUND}\n"
-    "  DIMENSION_ALIASES total_sequence_length=past_sequence_length+1)\n",
+    "  DIMENSION_ALIASES total_sequence_length=past_sequence_length+1\n"
+    + ('  RMS_NORM_DEVICE_VARIANT ' + ' '.join(
+        f'"{path.resolve().as_posix()}"' for path in args.rms_norm_device_variant) + '\n'
+       if args.rms_norm_device_variant else '')
+    + ')\n',
     encoding="utf-8",
 )
 harness = Harness(compiler, optimizer, frontend, runner, output)
@@ -109,7 +132,26 @@ assert "udoncl.onnx_device_graph = true" in pretty
 # a partial-output kernel.
 assert pretty.count("{axis = 2 : i32, input = ") == 12, "in-place Concat pairs"
 assert partial, "no partial-output kernel"
+if args.rms_norm_device_variant:
+    assert pretty.count("call @__vrc_opencl_dispatch_rms_norm_square_sum(") == 33
+    assert pretty.count("call @__vrc_opencl_dispatch_rms_norm_weighted(") == 33
+    assert pretty.count("call @__vrc_opencl_dispatch_udonaten_arena_rms_norm_reduce(") == 12
+    assert pretty.count("call @__vrc_opencl_dispatch_udonaten_arena_rms_norm_finalize(") == 12
 print(f"compiled in {time.perf_counter() - started:.0f} s: {len(kernels)} synthesized kernels")
+
+if args.triton_argmax_mlir:
+    config = output / "triton-argmax.json"
+    config.write_text(json.dumps({
+        "schema_version": 1, "profile": "gather-f32", "words": 1,
+        "kernel": "lfm2_argmax_triton", "kernel_id": 1000,
+        "global_size": [1, 1, 1], "local_size": [1, 1, 1], "global_offset": [0, 0, 0],
+        "input_words": [VOCAB], "texel_format": "rgba32_float",
+    }), encoding="utf-8")
+    bundle = output / "triton-argmax"
+    harness.run([compiler, "--emit-native-device-bundle", config, "--device-mlir",
+                 args.triton_argmax_mlir.resolve(), "-o", bundle])
+    fragment = bundle / "kernels/kernel_1000.hlsl"
+    kernels.append(f"fused lfm2_argmax_triton {fragment.as_posix()} 4 4 1 1 0 {VOCAB} 4 8192")
 
 graph = onnx.load(str(model_path), load_external_data=False).graph
 inputs = [item.name for item in graph.input]
@@ -127,6 +169,7 @@ positions = session.buffer(2)
 mask = session.buffer(2 * PITCH)
 words_line(mask, [1, 0] * PITCH)
 logits = session.buffer(VOCAB)
+selected = session.buffer(4) if args.triton_argmax_mlir else None
 conv = {}
 caches = {}
 for name in inputs:
@@ -141,9 +184,13 @@ assert len(conv) == 10 and len(caches) == 12, (len(conv), len(caches))
 
 sequence = PROMPT + REPLY[:-1]
 saved = []
+selected_files = []
 for step, token in enumerate(sequence):
     past = step
-    words_line(ids, [token, 0])
+    if selected and step >= len(PROMPT):
+        session.lines.append(f"copy {selected.key:x} {ids.key:x} 0 0 4")
+    else:
+        words_line(ids, [token, 0])
     words_line(positions, [step, 0])
     statuses = []
     for index, name in enumerate(inputs):
@@ -167,14 +214,27 @@ for step, token in enumerate(sequence):
     assert statuses == [0] * len(statuses), statuses
     assert session.run() == 0, step
     saved.append(session.save(logits, VOCAB, f"logits{step}"))
+    if selected and step >= len(PROMPT) - 1:
+        session.lines.append(f"dispatch lfm2_argmax_triton 2 {logits.key:x} {selected.key:x}")
+        selected_files.append(session.save(selected, 1, f"selected{step}"))
     # The Host feeds every conv state back with one buffer copy.
     for past_conv, present_conv in conv.values():
         session.lines.append(f"copy {present_conv.key:x} {past_conv.key:x} 0 0 {2048 * 3 * 4}")
 print(f"interpreted {len(sequence)} runs in {time.perf_counter() - started:.0f} s")
+if args.rms_norm_device_variant:
+    for kernel in ("rms_norm_square_sum", "rms_norm_weighted"):
+        count = sum(line.startswith(f"dispatch {kernel} ") for line in session.lines)
+        assert count == 33 * len(sequence), (kernel, count)
+        print(f"triton_rms_norm kernel={kernel} dispatches={count}")
 session.execute()
 print(f"executed in {time.perf_counter() - started:.0f} s")
 native = np.stack([np.frombuffer(path.read_bytes(), np.float32) for path in saved])
 assert np.isfinite(native).all()
+if selected:
+    actual = [struct.unpack("<I", selected_file.read_bytes())[0]
+              for selected_file in selected_files]
+    assert actual == REPLY, ("triton_argmax", actual)
+    print(f"triton_argmax_tokens={actual}")
 
 
 def ort_logits(model):

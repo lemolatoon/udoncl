@@ -1166,6 +1166,33 @@ standard `clCreateKernel`, `clSetKernelArg` and `clEnqueueNDRangeKernel`:
   NDRange alike. The input words of a user kernel are bounded by the buffers
   its launches pass.
 
+#### Named Device MLIR kernels
+
+`udoncl_add_device_library` accepts `.mlir` Device sources when used by
+`udoncl_add_unity_library`. Each source is a `builtin.module` containing one or
+more `gpu.module` operations, each with one `gpu.func` gather kernel. The
+kernel signature uses static rank-one buffer arguments, with one final output
+buffer, followed by any `i32` or `f32` scalars. Specify `vrc.synthesized_kernel`,
+`vrc.profile = "gather-f32"`, unit block size, known grid size and `vrc.words`.
+The compiler proves the accesses and assigns the ID. Host C uses the kernel
+function's literal name in `clCreateKernel` and passes the same static grid to
+`clEnqueueNDRangeKernel`. The registry and enqueue entries are shared with
+OpenCL C kernels, which may be built into the same Device library.
+
+The corresponding compiler input is `--user-device-mlir`, which may be
+repeated. Inputs and the output must refer to different physical textures.
+Masked stores use `vrc.output_granule = 1` and require a compatible single-word
+texel format.
+
+`udonclc --emit-user-kernel-launcher launch.json --user-device-mlir kernel.mlir
+-o launcher.mlir` writes a Host link library. Its `<kernel>_launch` symbol takes
+`cl_program`, `cl_command_queue`, and the kernel arguments in signature order.
+Pass it to `--host-link-library` and declare the symbol in Host C. The wrapper
+owns its kernel handle for the duration of the call and returns the OpenCL
+status. The JSON grid describes the Triton programs, and the Device MLIR
+supplies the verified logical grid and the separate OpenCL NDRange used by the
+wrapper.
+
 #### Generated kernel channel
 
 Library kernels are hand-written OpenCL C with a fixed id, dispatched through

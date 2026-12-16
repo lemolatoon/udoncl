@@ -1,5 +1,6 @@
 """Orchestrate the locked C++ ONNX import and MLIR pass pipeline."""
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -40,6 +41,7 @@ def canonicalize(
     model_name='model',
     device_work_budget='',
     device_texel_format='rgba8_unorm',
+    rms_norm_device_variant=None,
 ):
     model = model.resolve()
     output = output.resolve()
@@ -47,6 +49,16 @@ def canonicalize(
         raise RuntimeError(f'ONNX model does not exist: {model}')
     if not frontend.is_file():
         raise RuntimeError(f'UdonCL ONNX frontend does not exist: {frontend}')
+    rms_norm_pass = []
+    if rms_norm_device_variant:
+        if not lower_to_host:
+            raise RuntimeError('RMSNorm device variant requires --lower-to-host')
+        reduce, finalize = (path.resolve() for path in rms_norm_device_variant)
+        if not reduce.is_file() or not finalize.is_file():
+            raise RuntimeError('RMSNorm device variant requires two existing MLIR files')
+        rms_norm_pass.append('--udoncl-import-rms-norm-device-variant='
+                             f'reduce={json.dumps(reduce.as_posix())} '
+                             f'finalize={json.dumps(finalize.as_posix())}')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
             prefix=output.name + '.onnx-mlir-', dir=output.parent) as temporary:
@@ -117,6 +129,7 @@ def canonicalize(
                 f'--udoncl-materialize-onnx-host-globals=model-name={model_name}',
                 '--udoncl-materialize-onnx-host-model-registry',
                 '--udoncl-attach-onnx-host-metadata',
+                *rms_norm_pass,
                 '--udoncl-finalize-onnx-host',
                 '--udoncl-cleanup-onnx-host-source',
                 '--canonicalize',
@@ -159,6 +172,8 @@ def main():
     parser.add_argument('--static-data-directory', type=Path)
     parser.add_argument('--host-metadata', type=Path)
     parser.add_argument('--device-work-budget', default='')
+    parser.add_argument('--rms-norm-device-variant', type=Path, nargs=2,
+                        metavar=('REDUCE_MLIR', 'FINALIZE_MLIR'))
     parser.add_argument('--device-texel-format', default='rgba8_unorm',
                         choices=('rgba8_unorm', 'rgba32_float'))
     parser.add_argument('--model-name', default='model',
@@ -174,7 +189,8 @@ def main():
                      dimension_aliases=args.dimension_alias,
                      model_name=args.model_name,
                      device_work_budget=args.device_work_budget,
-                     device_texel_format=args.device_texel_format)
+                     device_texel_format=args.device_texel_format,
+                     rms_norm_device_variant=args.rms_norm_device_variant)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

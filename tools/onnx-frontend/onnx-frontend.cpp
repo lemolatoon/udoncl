@@ -1,4 +1,5 @@
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Conversion/RmsNormDeviceVariant.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -68,6 +69,7 @@ int main(int argc, char **argv) {
   vrc::registerMaterializeONNXHostGlobalsPass();
   vrc::registerMaterializeONNXHostModelRegistryPass();
   vrc::registerAttachONNXHostMetadataPass();
+  vrc::registerImportRmsNormDeviceVariantPass();
   vrc::registerFinalizeONNXHostPass();
   vrc::registerCleanupONNXHostSourcePass();
   vrc::registerEmitONNXHostMetadataPass();

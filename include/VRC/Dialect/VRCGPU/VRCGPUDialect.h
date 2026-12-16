@@ -10,6 +10,8 @@
 
 #include "VRC/Dialect/VRCGPU/VRCGPUDialect.h.inc"
 
+#define GET_ATTRDEF_CLASSES
+#include "VRC/Dialect/VRCGPU/VRCGPUAttrs.h.inc"
 #define GET_TYPEDEF_CLASSES
 #include "VRC/Dialect/VRCGPU/VRCGPUTypes.h.inc"
 #define GET_OP_CLASSES

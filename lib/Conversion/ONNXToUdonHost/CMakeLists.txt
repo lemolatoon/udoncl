@@ -2,6 +2,7 @@ add_mlir_library(VRCONNXToUdonHost DISABLE_INSTALL
   AttachONNXHostMetadata.cpp
   CleanupONNXHostSource.cpp
   FinalizeONNXHost.cpp
+  ImportRmsNormDeviceVariant.cpp
   MaterializeONNXHostGlobals.cpp
   MaterializeONNXHostModelRegistry.cpp
   ONNXAttentionTileLowering.cpp
@@ -27,6 +28,7 @@ add_mlir_library(VRCONNXToUdonHost DISABLE_INSTALL
     MLIRMathDialect
     MLIRMemRefDialect
     MLIRPass
+    MLIRParser
     MLIRSCFDialect
     VRCDialectUdonHL
 )

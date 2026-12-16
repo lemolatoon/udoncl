@@ -8,6 +8,7 @@
 #include "TiledAttentionDevice.h"
 #include "ONNXHostSymbols.h"
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Conversion/RmsNormDeviceVariant.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "udoncl/udon_abi_layout.h"
 
@@ -1745,6 +1746,24 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
                                           builder.getF32Type(), APFloat(value));
   };
   ArrayRef<unsigned> storage = plan.deviceStorage;
+  auto rmsNormVariant =
+      module->getAttrOfType<DictionaryAttr>(rmsNormDeviceVariantAttr);
+  auto rmsWidth = rmsNormVariant ? rmsNormVariant.getAs<IntegerAttr>("width")
+                                 : IntegerAttr();
+  auto rmsPartials = rmsNormVariant
+                         ? rmsNormVariant.getAs<IntegerAttr>("partials")
+                         : IntegerAttr();
+  auto rmsReduce = rmsNormVariant ? rmsNormVariant.getAs<StringAttr>("reduce")
+                                  : StringAttr();
+  auto rmsFinalize = rmsNormVariant
+                         ? rmsNormVariant.getAs<StringAttr>("finalize")
+                         : StringAttr();
+  if (module->hasAttr(rmsNormDeviceVariantAttr) &&
+      (!rmsWidth || !rmsPartials || !rmsReduce || !rmsFinalize ||
+       rmsWidth.getInt() < 1 || rmsWidth.getInt() > 4096 ||
+       rmsPartials.getInt() != (rmsWidth.getInt() + 63) / 64))
+    return module.emitError("malformed imported RMSNorm device variant");
+  unsigned rmsNormDispatches = 0;
   SmallVector<Value> buffers(graph.tensors.size());
   // The buffer bound to each graph output, by output index: an output that
   // is a graph input, or the same tensor as an earlier output, is copied
@@ -2525,6 +2544,28 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
       int64_t normalizedWords =
           graph.tensors[node.inputs[1]].type.getNumElements();
       float epsilon = *scalarF32(graph.tensors[node.inputs[2]]);
+      if (rmsNormVariant && words == normalizedWords &&
+          rmsWidth.getInt() == words && operatorScratch &&
+          rmsPartials.getInt() * 4 <= plan.operatorScratchBytes) {
+        unsigned inputStorage = storage[node.inputs[0]];
+        unsigned outputStorage = storage[node.output];
+        auto isBound = [&](unsigned tensor) {
+          return llvm::is_contained(graph.inputs, tensor) ||
+                 llvm::is_contained(graph.outputs, tensor);
+        };
+        // The session owns both buffers for this dispatch, so a caller cannot
+        // alias them through the public tensor bindings.
+        if (inputStorage != outputStorage && !isBound(inputStorage) &&
+            !isBound(outputStorage)) {
+          Value input = buffer(node.inputs[0]);
+          dispatch(rmsReduce.getValue(), ValueRange{input, operatorScratch});
+          dispatch(rmsFinalize.getValue(),
+                   ValueRange{input, operatorScratch, buffer(node.inputs[1]),
+                              output, floating(epsilon)});
+          ++rmsNormDispatches;
+          return success();
+        }
+      }
       dispatch("__vrc_opencl_dispatch_udonaten_arena_rms_norm_reduce",
                ValueRange{buffer(node.inputs[0]), operatorScratch,
                           constant(words), constant(normalizedWords)});
@@ -2828,6 +2869,9 @@ LogicalResult createRuntimeDispatchers(ModuleOp module,
   declarations.require("udonclCreateBufferForQueue",
                        {pointer, builder.getI64Type(), i32, pointer},
                        {pointer});
+  if (rmsNormVariant && !rmsNormDispatches)
+    return module.emitError("imported RMSNorm variant matches no private "
+                            "single-row operator in the ONNX graph");
   return declarations.result();
 }
 

@@ -4,11 +4,13 @@
 #include "VRC/ABI/Manifest/UdonSharpABI.h"
 #include "VRC/Conversion/BoundaryFrontend/Frontend.h"
 #include "VRC/Conversion/DevicePartition.h"
+#include "VRC/Conversion/DeviceTextureLayout.h"
 #include "VRC/Conversion/HostStoragePipeline.h"
 #include "VRC/Conversion/LLVMToHighLevel/Import.h"
 #include "VRC/Conversion/LLVMToHighLevel/LinkHostLibraries.h"
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
 #include "VRC/Conversion/Passes.h"
+#include "VRC/Conversion/OpenCLDispatchSequence.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
 #include "VRC/Dialect/Artifact/ArtifactDialect.h"
 #include "VRC/Dialect/Artifact/ArtifactPasses.h"
@@ -22,6 +24,7 @@
 #include "HostAnnotations.h"
 #include "HostBufferPlan.h"
 #include "OpenCLUserKernels.h"
+#include "OpenCLUserLauncher.h"
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Conversion/ControlFlowToSCF/ControlFlowToSCF.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -347,6 +350,10 @@ cl::opt<bool> emitOpenCLUserKernels(
     cl::desc("Write the OpenCL AOT runtime declarations of the user OpenCL C "
              "kernels the Host LLVM input creates (--device-llvm, -o "
              "directory)"));
+cl::opt<bool> emitUserKernelLauncher(
+    "emit-user-kernel-launcher",
+    cl::desc("Emit a C-callable Host MLIR launcher from Triton launch JSON and "
+             "--user-device-mlir"));
 cl::opt<bool> emitHostLinkLibrary(
     "emit-host-link-library",
     cl::desc("Import the LLVM IR of a C library (--host-llvm) as a Host link "
@@ -412,6 +419,9 @@ cl::list<std::string> staticTensorDirectory(
              "one per --host-mlir, in the same order"));
 cl::opt<std::string> deviceLLVM("device-llvm",
                                 cl::desc("Device LLVM IR from OpenCL C"));
+cl::list<std::string> userDeviceMLIR(
+    "user-device-mlir",
+    cl::desc("Named gather Device kernels in MLIR, callable by Host C"));
 cl::opt<std::string> deviceMLIR(
     "device-mlir",
     cl::desc("Device MLIR holding compiler-synthesized gather kernels"));
@@ -668,6 +678,7 @@ struct UnityBuffer {
   std::string elementType;
   std::string publicAccess;
   std::optional<int64_t> publicIndex;
+  bool fixedGeometry;
   /// Where a public buffer comes from (vrc-describe-canonical-unity-buffers);
   /// copied into the manifest as is.
   std::optional<json::Value> source;
@@ -764,6 +775,7 @@ parseUnityBuffers(const json::Object &config) {
                       name->str(), "__udoncl_buffer_" + std::to_string(*id),
                       elementType ? elementType->str() : "",
                       publicAccess ? publicAccess->str() : "", publicIndex,
+                      semanticBinding || compact,
                       entry->get("source")
                           ? std::optional<json::Value>(*entry->get("source"))
                           : std::nullopt});
@@ -1953,10 +1965,10 @@ LogicalResult emitUnityHostLinkLibrary(StringRef input, StringRef output,
 /// Recovers a Unity Host LLVM module. For a runtime-free Host C it binds the
 /// launches of its OpenCL user kernels (vrc-bind-opencl-user-kernel-launches)
 /// and hands the global work sizes they pass to `launchSizes`.
-FailureOr<OwningOpRef<ModuleOp>>
-recoverUnityHostLLVM(StringRef filename, MLIRContext &context,
-                     bool linkedRuntime,
-                     DictionaryAttr *launchSizes = nullptr) {
+FailureOr<OwningOpRef<ModuleOp>> recoverUnityHostLLVM(
+    StringRef filename, MLIRContext &context, bool linkedRuntime,
+    DictionaryAttr *launchSizes = nullptr,
+    const udoncl::NamedUserDeviceLibraries &namedDevices = {}) {
   LLVMContext llvmContext;
   SMDiagnostic diagnostic;
   auto inputModule = parseIRFile(filename, diagnostic, llvmContext);
@@ -1976,19 +1988,20 @@ recoverUnityHostLLVM(StringRef filename, MLIRContext &context,
     return failure();
   bool hasRuntime =
       inputModule->getFunction("__vrc_opencl_buffer_alloc") != nullptr;
-  // The user OpenCL C kernels the Host C launches through the runtime.
-  std::optional<udoncl::OpenCLUserKernelSet> userKernels;
-  if (!linkedRuntime && !hasRuntime && !deviceLLVM.empty()) {
-    auto deviceModule = parseIRFile(deviceLLVM, diagnostic, llvmContext);
-    if (!deviceModule) {
+  // The user kernels the Host C and its link libraries launch through OpenCL.
+  bool discoverUserKernels =
+      !linkedRuntime && !hasRuntime &&
+      (!deviceLLVM.empty() || !namedDevices.kernels.empty());
+  std::unique_ptr<llvm::Module> deviceModule;
+  std::set<std::string> created;
+  if (discoverUserKernels) {
+    if (!deviceLLVM.empty())
+      deviceModule = parseIRFile(deviceLLVM, diagnostic, llvmContext);
+    if (!deviceLLVM.empty() && !deviceModule) {
       diagnostic.print("udonclc", errs());
       return failure();
     }
-    auto kernels =
-        udoncl::discoverOpenCLUserKernels(*inputModule, *deviceModule, errs());
-    if (failed(kernels))
-      return failure();
-    userKernels = std::move(*kernels);
+    created = udoncl::collectOpenCLUserKernelNames(*inputModule);
   }
   if (linkedRuntime && !hasRuntime) {
     errs() << "--host-library-llvm requires the linked OpenCL AOT runtime\n";
@@ -2018,7 +2031,12 @@ recoverUnityHostLLVM(StringRef filename, MLIRContext &context,
     }
     function->setAttr("udoncl.export", UnitAttr::get(&context));
   }
-  if (userKernels) {
+  if (discoverUserKernels) {
+    udoncl::collectOpenCLUserKernelNames(*library, created);
+    auto userKernels = udoncl::discoverOpenCLUserKernels(
+        created, deviceModule.get(), namedDevices, errs());
+    if (failed(userKernels))
+      return failure();
     (*library)->setAttr(
         "udoncl.opencl_user_kernels",
         udoncl::describeOpenCLUserKernels(&context, userKernels->kernels,
@@ -2078,10 +2096,12 @@ recoverLinkedUnityHostLibrary(StringRef filename, MLIRContext &context) {
   return recoverUnityHostLLVM(filename, context, true);
 }
 
-FailureOr<OwningOpRef<ModuleOp>>
-recoverRuntimeFreeUnityHost(StringRef filename, MLIRContext &context,
-                            DictionaryAttr *launchSizes = nullptr) {
-  return recoverUnityHostLLVM(filename, context, false, launchSizes);
+FailureOr<OwningOpRef<ModuleOp>> recoverRuntimeFreeUnityHost(
+    StringRef filename, MLIRContext &context,
+    DictionaryAttr *launchSizes = nullptr,
+    const udoncl::NamedUserDeviceLibraries &namedDevices = {}) {
+  return recoverUnityHostLLVM(filename, context, false, launchSizes,
+                              namedDevices);
 }
 
 /// Copies each configured kernel's optional `fragment_cost` declaration onto
@@ -3590,7 +3610,8 @@ int main(int argc, char **argv) {
           int(emitNativeDevice) + int(emitLinkedArtifact) +
           int(finalizeArtifact) + int(configureArtifact) +
           int(exportUnityArtifact) + int(planHostBufferCapacity) +
-          int(emitOpenCLUserKernels) + int(emitHostLinkLibrary) !=
+          int(emitOpenCLUserKernels) + int(emitUserKernelLauncher) +
+          int(emitHostLinkLibrary) !=
       1) {
     errs() << "select exactly one boundary mode\n";
     return 1;
@@ -3629,30 +3650,13 @@ int main(int argc, char **argv) {
               "exclusive\n";
     return 1;
   }
-  if (emitOpenCLUserKernels) {
-    if (outputDirectory.empty() || deviceLLVM.empty()) {
-      errs() << "OpenCL user kernel declarations require a Host LLVM input, "
-                "--device-llvm and -o directory\n";
-      return 1;
-    }
-    LLVMContext llvmContext;
-    SMDiagnostic diagnostic;
-    auto hostModule = parseIRFile(inputFilename, diagnostic, llvmContext);
-    if (!hostModule) {
-      diagnostic.print(argv[0], errs());
-      return 1;
-    }
-    auto deviceModule = parseIRFile(deviceLLVM, diagnostic, llvmContext);
-    if (!deviceModule) {
-      diagnostic.print(argv[0], errs());
-      return 1;
-    }
-    auto kernels =
-        udoncl::discoverOpenCLUserKernels(*hostModule, *deviceModule, errs());
-    return failed(kernels) || failed(udoncl::writeOpenCLUserKernelHeaders(
-                                  *kernels, outputDirectory, errs()))
-               ? 1
-               : 0;
+  if (!userDeviceMLIR.empty() && !emitOpenCLUserKernels &&
+      !emitUserKernelLauncher && !planHostBufferCapacity &&
+      !emitLinkedArtifact) {
+    errs() << "--user-device-mlir requires --emit-opencl-user-kernels, "
+              "--emit-user-kernel-launcher, --plan-host-buffer-capacity, or "
+              "--emit-linked-artifact\n";
+    return 1;
   }
   if (checkRequest) {
     auto manifest = MemoryBuffer::getFile(inputFilename),
@@ -3694,6 +3698,57 @@ int main(int argc, char **argv) {
       cf::ControlFlowDialect, DLTIDialect, func::FuncDialect, gpu::GPUDialect,
       math::MathDialect, memref::MemRefDialect, scf::SCFDialect>();
   MLIRContext context(registry);
+  auto namedDevices =
+      udoncl::loadNamedUserDeviceLibraries(userDeviceMLIR, context);
+  if (failed(namedDevices))
+    return 1;
+  if (emitUserKernelLauncher) {
+    if (inputFilename.empty() || namedDevices->kernels.empty()) {
+      errs() << "--emit-user-kernel-launcher requires launch metadata and "
+                "--user-device-mlir\n";
+      return 1;
+    }
+    return failed(udoncl::emitOpenCLUserKernelLauncher(
+        inputFilename, outputDirectory, *namedDevices));
+  }
+  if (emitOpenCLUserKernels) {
+    if (inputFilename.empty() ||
+        (deviceLLVM.empty() && namedDevices->kernels.empty())) {
+      errs() << "OpenCL user kernel declarations require a Host LLVM input, "
+                "a Device library and -o directory\n";
+      return 1;
+    }
+    LLVMContext llvmContext;
+    SMDiagnostic diagnostic;
+    auto hostModule = parseIRFile(inputFilename, diagnostic, llvmContext);
+    if (!hostModule) {
+      diagnostic.print(argv[0], errs());
+      return 1;
+    }
+    auto deviceModule = deviceLLVM.empty()
+                            ? nullptr
+                            : parseIRFile(deviceLLVM, diagnostic, llvmContext);
+    if (!deviceLLVM.empty() && !deviceModule) {
+      diagnostic.print(argv[0], errs());
+      return 1;
+    }
+    auto created = udoncl::collectOpenCLUserKernelNames(*hostModule);
+    if (!hostLinkLibraries.empty()) {
+      normalizeUnityHostCallingConventions(*hostModule);
+      auto host = ::vrc::importLLVM(std::move(hostModule), context);
+      if (!host || failed(verify(*host)) ||
+          failed(rewriteUnityHostLibcallIntrinsics(*host, context)) ||
+          failed(linkUnityHostLinkLibraries(*host, context)))
+        return 1;
+      udoncl::collectOpenCLUserKernelNames(*host, created);
+    }
+    auto kernels = udoncl::discoverOpenCLUserKernels(
+        created, deviceModule.get(), *namedDevices, errs());
+    return failed(kernels) || failed(udoncl::writeOpenCLUserKernelHeaders(
+                                  *kernels, outputDirectory, errs()))
+               ? 1
+               : 0;
+  }
   if ((!externalStaticModels.empty() || !externalStaticTensors.empty() ||
        staticDataShardBytes.getNumOccurrences() ||
        !externalStaticDataOutput.empty()) &&
@@ -3745,7 +3800,8 @@ int main(int argc, char **argv) {
     // runtime are linked: one handle per allocation context
     // (vrc-plan-host-device-handle-pipeline). A generated ONNX Host can be
     // used without a C export layer; its plan is the base capacity alone.
-    auto program = recoverRuntimeFreeUnityHost(inputFilename, context);
+    auto program = recoverRuntimeFreeUnityHost(inputFilename, context, nullptr,
+                                               *namedDevices);
     if (failed(program))
       return 1;
     ModuleOp host = **program;
@@ -3824,6 +3880,12 @@ int main(int argc, char **argv) {
                 "linked OpenCL AOT runtime\n";
       return 1;
     }
+    if (!namedDevices->kernels.empty() &&
+        (hostLLVM.empty() || hostLibraryLLVM.empty())) {
+      errs() << "--user-device-mlir requires Host C and the separately linked "
+                "OpenCL AOT runtime (--host-llvm and --host-library-llvm)\n";
+      return 1;
+    }
     // The link libraries resolve the C Host only, not the Host MLIR.
     if (!hostLinkLibraries.empty() && hostLLVM.empty()) {
       errs() << "--host-link-library requires --host-llvm: the Host link "
@@ -3872,8 +3934,8 @@ int main(int argc, char **argv) {
     DictionaryAttr userLaunchSizes;
     if (!hostMLIR.empty()) {
       if (!hostLLVM.empty()) {
-        auto program =
-            recoverRuntimeFreeUnityHost(hostLLVM, context, &userLaunchSizes);
+        auto program = recoverRuntimeFreeUnityHost(
+            hostLLVM, context, &userLaunchSizes, *namedDevices);
         if (failed(program) ||
             failed(linkUnityHostLibrary(*module, std::move(*program))))
           return 1;
@@ -3890,7 +3952,7 @@ int main(int argc, char **argv) {
       }
       {
         auto described = udoncl::describeOpenCLUserDispatches(
-            *module, userLaunchSizes, errs());
+            *module, userLaunchSizes, *namedDevices, errs());
         if (failed(described))
           return 1;
         unityUserKernels = std::move(*described);
@@ -3898,6 +3960,8 @@ int main(int argc, char **argv) {
       {
         PassManager linkedHostRecovery(&context);
         linkedHostRecovery.enableVerifier(false);
+        linkedHostRecovery.addPass(
+            ::vrc::createExpandOpenCLDispatchSequencesPass());
         linkedHostRecovery.addPass(::vrc::createLowerOpenCLAOTIntrinsicsPass());
         if (failed(linkedHostRecovery.run(*module)) || failed(verify(*module)))
           return 1;
@@ -3906,8 +3970,8 @@ int main(int argc, char **argv) {
           !configureUnityExports(*module, *unityConfig))
         return 1;
     } else if (!hostLibraryLLVM.empty()) {
-      auto program =
-          recoverRuntimeFreeUnityHost(hostLLVM, context, &userLaunchSizes);
+      auto program = recoverRuntimeFreeUnityHost(
+          hostLLVM, context, &userLaunchSizes, *namedDevices);
       if (failed(program))
         return 1;
       module = std::move(*program);
@@ -3921,7 +3985,7 @@ int main(int argc, char **argv) {
         return 1;
       {
         auto described = udoncl::describeOpenCLUserDispatches(
-            *module, userLaunchSizes, errs());
+            *module, userLaunchSizes, *namedDevices, errs());
         if (failed(described))
           return 1;
         unityUserKernels = std::move(*described);
@@ -3929,6 +3993,8 @@ int main(int argc, char **argv) {
       {
         PassManager linkedHostRecovery(&context);
         linkedHostRecovery.enableVerifier(false);
+        linkedHostRecovery.addPass(
+            ::vrc::createExpandOpenCLDispatchSequencesPass());
         linkedHostRecovery.addPass(::vrc::createLowerOpenCLAOTIntrinsicsPass());
         if (failed(linkedHostRecovery.run(*module)) || failed(verify(*module)))
           return 1;
@@ -4023,7 +4089,11 @@ int main(int argc, char **argv) {
                                                 unityUserKernels);
       if (failed(derived))
         return 1;
-      if (!derived->empty() && deviceLLVM.empty()) {
+      if (deviceLLVM.empty() &&
+          llvm::any_of(*derived, [&](const json::Value &kernel) {
+            return !namedDevices->kernels.count(
+                kernel.getAsObject()->getString("kernel")->str());
+          })) {
         errs() << "the Unity Host dispatches the Device library kernels";
         for (const json::Value &kernel : *derived)
           errs() << " " << *kernel.getAsObject()->getString("kernel");
@@ -4067,7 +4137,7 @@ int main(int argc, char **argv) {
     if (failed(parsedBuffers))
       return 1;
     unityBuffers = std::move(*parsedBuffers);
-    if (!deviceLLVM.empty()) {
+    if (!unityDeviceConfigs.empty()) {
       unityDeviceModule = ModuleOp::create(UnknownLoc::get(&context));
       unityGatherProfile = true;
       for (const json::Object *deviceConfig : unityDeviceConfigs) {
@@ -4078,6 +4148,15 @@ int main(int argc, char **argv) {
           return 1;
         }
         unityGatherProfile &= gather;
+        int64_t kernelId = *deviceConfig->getInteger("kernel_id");
+        auto named = namedDevices->kernels.find(
+            deviceConfig->getString("kernel")->str());
+        if (named != namedDevices->kernels.end()) {
+          auto gpuModule =
+              udoncl::cloneNamedUserDeviceKernel(named->second, kernelId);
+          unityDeviceModule->getBody()->push_back(gpuModule.release());
+          continue;
+        }
         auto recovered =
             ::vrc::importCBoundary({}, deviceLLVM, *deviceConfig, context);
         if (!recovered || failed(verify(*recovered)))
@@ -4109,7 +4188,6 @@ int main(int argc, char **argv) {
           return 1;
         }
         auto gpuModule = *modules.begin();
-        int64_t kernelId = *deviceConfig->getInteger("kernel_id");
         gpuModule->setAttr(
             SymbolTable::getSymbolAttrName(),
             StringAttr::get(&context,
@@ -4210,7 +4288,10 @@ int main(int argc, char **argv) {
       if (failed(assignedBuffers.run(*module)))
         return 1;
     }
-    if (failed(materializeCanonicalUnityBufferConfig(*module, *unityConfig)))
+    PassManager stageInPlace(&context);
+    stageInPlace.addPass(::vrc::createStageInPlaceOpenCLDispatchesPass());
+    if (failed(stageInPlace.run(*module)) ||
+        failed(materializeCanonicalUnityBufferConfig(*module, *unityConfig)))
       return 1;
     if (reportStaticResources) {
       ScopedDiagnosticHandler report(&context, [](Diagnostic &diagnostic) {
@@ -4473,6 +4554,23 @@ int main(int argc, char **argv) {
           if (id && !llvm::is_contained(configuredKernelIds, id.getInt()))
             configuredKernelIds.push_back(id.getInt());
         });
+      }
+      if (unityDeviceModule && unityGatherProfile) {
+        phase("plan-device-texture-layouts");
+        SmallVector<::vrc::DeviceTextureSurface> surfaces;
+        for (const UnityBuffer &buffer : unityBuffers)
+          surfaces.push_back({static_cast<int32_t>(buffer.id),
+                              static_cast<int32_t>(buffer.width),
+                              static_cast<int32_t>(buffer.height),
+                              buffer.allocationBytes, buffer.fixedGeometry});
+        if (failed(::vrc::planDeviceTextureLayouts(
+                *module, *unityDeviceModule, surfaces,
+                !captureDispatchSites.empty())))
+          return 1;
+        for (auto [buffer, surface] : llvm::zip_equal(unityBuffers, surfaces)) {
+          buffer.width = surface.width;
+          buffer.height = surface.height;
+        }
       }
       if (asyncDeviceWorkAccounting) {
         int64_t fragmentWeight = budget.fragmentWeight;

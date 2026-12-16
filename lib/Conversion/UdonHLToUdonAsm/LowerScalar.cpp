@@ -3831,6 +3831,9 @@ private:
           continue;
         }
         if (auto dispatch = dyn_cast<::vrc::vrc::DispatchOp>(operation)) {
+          if (dispatch->hasAttr("vrc.opencl_in_place"))
+            return dispatch.emitError(
+                "in-place OpenCL dispatch was not staged");
           auto descriptor =
               dispatch.getDesc()
                   .getDefiningOp<::vrc::vrc::DispatchDescCreateOp>();

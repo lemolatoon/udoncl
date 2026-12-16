@@ -36,6 +36,8 @@ struct DispatchPattern : OpConversionPattern<runtime::DispatchOp> {
   LogicalResult
   matchAndRewrite(runtime::DispatchOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    if (op->hasAttr("vrc.opencl_in_place"))
+      return op.emitError("in-place OpenCL dispatch was not staged");
     auto id = arith::ConstantIntOp::create(rewriter, op.getLoc(),
                                            op.getKernelId(), 32);
     SmallVector<Value> args{id, adaptor.getDesc()};

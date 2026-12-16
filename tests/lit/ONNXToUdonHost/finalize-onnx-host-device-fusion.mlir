@@ -252,7 +252,7 @@ func.func @main_graph(
 
 // (1) scale * (x * cos + concat(-x[4:8], x[0:4]) * sin) over 32 elements.
 // A fragment reads x, cos, one side of the Concat and sin.
-// CHECK: gpu.func @udononnx_fused_0(%[[X:.*]]: memref<32xf32>, %[[COS:.*]]: memref<8xf32>, %[[SIN:.*]]: memref<8xf32>, %[[OUT:.*]]: memref<8192xf32>) kernel attributes {known_block_size = array<i32: 1, 1, 1>, known_grid_size = array<i32: 8192, 1, 1>, vrc.fragment_cost = {loads = 4 : i64}, vrc.profile = "gather-f32", vrc.synthesized_kernel, vrc.words = 8192 : i32} {
+// CHECK: gpu.func @udononnx_fused_0(%[[X:.*]]: memref<32xf32>, %[[COS:.*]]: memref<8xf32>, %[[SIN:.*]]: memref<8xf32>, %[[OUT:.*]]: memref<8192xf32>) kernel attributes {known_block_size = array<i32: 1, 1, 1>, known_grid_size = array<i32: 8192, 1, 1>, vrc.fragment_cost = {loads = 4 : i64}, vrc.gather_logical_output_words = 32 : i32, vrc.profile = "gather-f32", vrc.synthesized_kernel, vrc.words = 8192 : i32} {
 // CHECK-DAG: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f32
 // CHECK-DAG: %[[SCALE:.*]] = arith.constant 5.000000e-01 : f32
 // CHECK-DAG: %[[C3:.*]] = arith.constant 3 : i32

@@ -2044,6 +2044,11 @@ FailureOr<DeviceFusionDispatch> DeviceFusionKernels::synthesize(
   kernel->setAttr("vrc.profile", builder.getStringAttr("gather-f32"));
   kernel->setAttr("vrc.synthesized_kernel", builder.getUnitAttr());
   kernel->setAttr("vrc.words", builder.getI32IntegerAttr(surfaceWords));
+  // Unity may clip this padded launch to its assigned texture. The
+  // emit guard below restricts a non-padding value to this logical prefix.
+  if (elements < surfaceWords)
+    kernel->setAttr("vrc.gather_logical_output_words",
+                    builder.getI32IntegerAttr(elements));
   // The run passes a dimension within its bound and a pitch within the
   // largest extent of its dimension.
   if (dynamicView || !result.scalars.empty()) {

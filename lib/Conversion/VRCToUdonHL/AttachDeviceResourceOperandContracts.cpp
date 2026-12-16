@@ -68,12 +68,22 @@ void attachDeviceResourceOperandContracts(ModuleOp module) {
     if (!function.isExternal() || buffers == 0 ||
         function.getNumArguments() <= buffers)
       continue;
+    auto outputArguments = function->getAttrOfType<DenseI32ArrayAttr>(
+        "vrc.opencl_output_arguments");
+    bool inPlace = function->hasAttr("vrc.opencl_in_place");
     SmallVector<mlir::Attribute> entries;
     for (unsigned index = 1; index <= buffers; ++index)
       entries.push_back(builder.getDictionaryAttr({
           builder.getNamedAttr(
               "access",
-              builder.getStringAttr(index == buffers ? "write" : "read")),
+              builder.getStringAttr(
+                  (inPlace ? "readwrite"
+                   : (outputArguments
+                          ? llvm::is_contained(outputArguments.asArrayRef(),
+                                               index - 1)
+                          : index == buffers)
+                       ? "write"
+                       : "read"))),
           builder.getNamedAttr("capture", builder.getStringAttr("none")),
           builder.getNamedAttr("index", builder.getI32IntegerAttr(index)),
       }));

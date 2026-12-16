@@ -92,9 +92,14 @@ UDONCL_PROGRAM("lfm2_chat");
 #define MESSAGE_WORDS LFM2_TOKENIZER_ENCODER_WORKSPACE_WORDS
 #define REPLY_UNITS (LFM2_MAX_NEW_TOKENS * LFM2_TOKENIZER_MAX_PIECE_CODE_UNITS)
 
-/* The ArgMax kernel is compiled ahead of time from argmax.cl, the Device
- * library of this example, so the program source is only a placeholder. */
+/* ArgMax is compiled ahead of time. The program source is a placeholder. */
+#ifdef LFM2_TRITON_ARGMAX
+static const char kernel_source[] = "argmax.py";
+static const char argmax_name[] = "lfm2_argmax_triton";
+#else
 static const char kernel_source[] = "argmax.cl";
+static const char argmax_name[] = "lfm2_argmax";
+#endif
 
 /* The graph tensors, named as in the ONNX model. Layers 2, 5, 8, 10, 12 and
  * 14 are attention layers, the others conv layers. */
@@ -289,7 +294,7 @@ static udononnxStatus_t run_token(uint32_t value) {
   return UDONONNX_STATUS_SUCCESS;
 }
 
-/* Greedy selection: the ArgMax kernel of argmax.cl writes the index of the
+/* Greedy selection: the ArgMax kernel writes the index of the
  * largest logit among the token IDs into `token`, and the Host reads that
  * one word back. */
 static udononnxStatus_t select_token(void) {
@@ -382,7 +387,7 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
     return UDONONNX_STATUS_OPENCL_ERROR;
   if (clBuildProgram(program, 0, 0, 0, 0, 0) != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  argmax = clCreateKernel(program, "lfm2_argmax", &error);
+  argmax = clCreateKernel(program, argmax_name, &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
   /* A new conversation with no reply yet. */

@@ -299,6 +299,15 @@ struct ScheduleUdonDeviceWorkPass
     // cost of a command is the number of operations its block issues since
     // the previous command (or the block entry), the command included.
     SmallVector<std::pair<int64_t, int64_t>> costs;
+    struct Sequence {
+      int32_t length = 0;
+      uint32_t parts = 0;
+      int64_t deviceCost = 0;
+    };
+    llvm::DenseMap<std::pair<Operation *, int32_t>, Sequence> sequences;
+    auto sequenceKey = [](Operation *command, DenseI32ArrayAttr part) {
+      return std::make_pair(command->getParentOp(), part[0]);
+    };
     int64_t totalDevice = 0, totalHost = 0;
     for (Operation *command : commands) {
       FailureOr<int64_t> device =
@@ -323,9 +332,33 @@ struct ScheduleUdonDeviceWorkPass
       int64_t host = kUdonPerArgument * (arguments + 1) +
                      kUdonPerHostOperation * operations;
       costs.push_back({*device, host});
+      if (auto part = command->getAttrOfType<DenseI32ArrayAttr>(
+              kOpenCLDispatchSequenceAttr)) {
+        if (part.size() != 3 || part[0] < 1 || part[2] < 2 ||
+            part[2] > kMaxOpenCLDispatchSequenceParts || part[1] < 0 ||
+            part[1] >= part[2]) {
+          command->emitError("malformed OpenCL Device command sequence");
+          return signalPassFailure();
+        }
+        Sequence &sequence = sequences[sequenceKey(command, part)];
+        uint32_t bit = uint32_t{1} << part[1];
+        if ((sequence.length && sequence.length != part[2]) ||
+            (sequence.parts & bit)) {
+          command->emitError("duplicate or inconsistent OpenCL sequence part");
+          return signalPassFailure();
+        }
+        sequence.length = part[2];
+        sequence.parts |= bit;
+        sequence.deviceCost += *device;
+      }
       totalDevice = std::min<int64_t>(totalDevice + *device, int64_t(1) << 50);
       totalHost += host;
     }
+    for (auto &[key, sequence] : sequences)
+      if (sequence.parts != (uint32_t{1} << sequence.length) - 1) {
+        key.first->emitError("incomplete OpenCL Device command sequence");
+        return signalPassFailure();
+      }
     // Static totals over all issued command sites, for reports and tests.
     module->setAttr(
         "vrc.device_work_static_cost",
@@ -444,11 +477,18 @@ struct ScheduleUdonDeviceWorkPass
       return budget + std::min(cost, budget) <= INT32_MAX;
     };
     for (auto [command, cost] : llvm::zip_equal(commands, costs)) {
-      if (preLaunchDeviceBudget) {
+      auto part = command->getAttrOfType<DenseI32ArrayAttr>(
+          kOpenCLDispatchSequenceAttr);
+      if (preLaunchDeviceBudget && (!part || part[1] == 0)) {
         Location location = command->getLoc();
-        bool oversized = cost.first > deviceCostBudget;
+        // Reserve capacity once for this complete logical enqueue. Its
+        // guarded continuation parts cannot suspend after a partial write.
+        int64_t admission =
+            part ? sequences[sequenceKey(command, part)].deviceCost
+                 : cost.first;
+        bool oversized = admission > deviceCostBudget;
         OpBuilder builder(context);
-        if (cost.first > 0) {
+        if (admission > 0) {
           Block *before = command->getBlock();
           Block *issue = before->splitBlock(command);
           Block *yield = new Block();
@@ -457,7 +497,7 @@ struct ScheduleUdonDeviceWorkPass
           builder.setInsertionPointToEnd(before);
           Value used = load(builder, location, kDeviceCostSymbol);
           Value available = constant(
-              builder, location, oversized ? 0 : deviceCostBudget - cost.first);
+              builder, location, oversized ? 0 : deviceCostBudget - admission);
           Value mustYield = arith::CmpIOp::create(
               builder, location, arith::CmpIPredicate::sgt, used, available);
           cf::CondBranchOp::create(builder, location, mustYield, yield,
@@ -488,6 +528,15 @@ struct ScheduleUdonDeviceWorkPass
         }
 
         builder.setInsertionPointAfter(command);
+        if (part) {
+          // Charge the part that was actually issued, even on failure. An
+          // oversized enqueue occupies the slice until the next admission.
+          charge(builder, location, kDeviceCostSymbol, cost.first,
+                 deviceCostBudget);
+          charge(builder, location, kHostCostSymbol, cost.second,
+                 hostCostBudget);
+          continue;
+        }
         if (oversized) {
           // There is no remaining room for Host or Device work in this
           // slice, even if the source did not await this command.
@@ -505,6 +554,8 @@ struct ScheduleUdonDeviceWorkPass
         charge(builder, location, kHostCostSymbol, cost.second, hostCostBudget);
         continue;
       }
+      // Remaining sequence parts still charge device and host work, and
+      // normal commands can yield at the next admission.
       Operation *next = command->getNextNode();
       while (next && !isa<runtime::AwaitOp>(next) && isMemoryEffectFree(next) &&
              !next->hasTrait<OpTrait::IsTerminator>())

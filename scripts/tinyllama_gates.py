@@ -564,10 +564,14 @@ def lfm2_example_configure_command(
     make_program: str,
     model: Path,
     tokenizer: Path,
+    *,
+    triton_argmax: Path | None = None,
+    triton_rms_norm: tuple[Path, Path] | None = None,
 ) -> list[str]:
     """Configures examples/lfm2-chat at its default capacity and reply limit,
     the ones its oracle (lfm2-chat) uses."""
     suffix = ".exe" if os.name == "nt" else ""
+    reduce, finalize = triton_rms_norm or ("", "")
     return [
         "cmake",
         "-S",
@@ -585,6 +589,9 @@ def lfm2_example_configure_command(
         f"-DUDONCL_LFM2_ONNX_MODEL={model}",
         f"-DUDONCL_LFM2_TOKENIZER_DIRECTORY={tokenizer}",
         f"-DUDONCL_LFM2_CONTEXT_CAPACITY={LFM2_CAPACITY}",
+        f"-DUDONCL_LFM2_TRITON_ARGMAX_MLIR={triton_argmax or ''}",
+        f"-DUDONCL_LFM2_TRITON_RMS_NORM_REDUCE_MLIR={reduce}",
+        f"-DUDONCL_LFM2_TRITON_RMS_NORM_FINALIZE_MLIR={finalize}",
     ]
 
 
@@ -707,11 +714,28 @@ def last_line(command, *, cwd, env) -> str:
     return output.splitlines()[-1]
 
 
+def lfm2_triton_kernel_paths(targets, argmax, rms_norm):
+    if argmax is not None:
+        argmax = argmax.resolve()
+        if "lfm2-chat" not in targets or not argmax.is_file():
+            raise GateError("--lfm2-triton-argmax-mlir requires lfm2-chat and an existing MLIR file")
+    if rms_norm is not None:
+        rms_norm = tuple(path.resolve() for path in rms_norm)
+        if "lfm2-chat" not in targets or len(rms_norm) != 2 or not all(
+            path.is_file() for path in rms_norm
+        ):
+            raise GateError("--lfm2-triton-rms-norm-mlir requires lfm2-chat and two existing MLIR files")
+    return argmax, rms_norm
+
+
 def build_main(args) -> int:
     root = ROOT
     out = args.out.resolve()
     targets = parse_targets(args.targets)
     validate_build(targets, args.capacity)
+    triton_argmax, triton_rms_norm = lfm2_triton_kernel_paths(
+        targets, args.lfm2_triton_argmax_mlir, args.lfm2_triton_rms_norm_mlir,
+    )
     template = environment_value("UDONCL_UNITY_TEST_PROJECT")
     check_out_directory(
         out,
@@ -840,7 +864,7 @@ def build_main(args) -> int:
                     timeout=BUILD_STEP_TIMEOUT,
                 )
             want_lfm2 = any(name in LFM2_TARGETS for name in targets)
-            if want_lfm2 and not (example_lfm2 / "CMakeCache.txt").is_file():
+            if want_lfm2:
                 # The pinned model and tokenizer from the cache only; the
                 # gate never downloads them.
                 lfm2_model = last_line(
@@ -856,6 +880,7 @@ def build_main(args) -> int:
                         source, example_lfm2, sdk, llvm,
                         cmake_cache_value(compiler, "CMAKE_MAKE_PROGRAM"),
                         Path(lfm2_model), Path(lfm2_tokenizer),
+                        triton_argmax=triton_argmax, triton_rms_norm=triton_rms_norm,
                     ),
                     logs / "example-lfm2-configure.log", cwd=source, env=environment,
                     timeout=BUILD_STEP_TIMEOUT,
@@ -935,6 +960,8 @@ def build_main(args) -> int:
                         [
                             sys.executable, source / "scripts/validate_lfm2_chat_artifact.py",
                             artifact, "--capacity", str(LFM2_CAPACITY),
+                            *(["--triton-argmax"] if triton_argmax else []),
+                            *(["--triton-rms-norm"] if triton_rms_norm else []),
                         ],
                         logs / f"validate-{name}.log", cwd=source, env=environment,
                         timeout=BUILD_STEP_TIMEOUT,
@@ -2536,6 +2563,11 @@ def parser() -> argparse.ArgumentParser:
         help=f"Context Capacity of the targets without -4k (those use {CONTEXT_4K})",
     )
     build.add_argument("--min-free-gb", type=float)
+    build.add_argument("--lfm2-triton-argmax-mlir", type=Path,
+                       help="use the lowered Triton selector for the lfm2-chat target")
+    build.add_argument("--lfm2-triton-rms-norm-mlir", type=Path, nargs=2,
+                       metavar=("REDUCE_MLIR", "FINALIZE_MLIR"),
+                       help="use the lowered Triton RMSNorm pair for the lfm2-chat target")
     build.set_defaults(main=build_main)
 
     clean = commands.add_parser("clean", help="delete recorded heavy trees, keep logs")

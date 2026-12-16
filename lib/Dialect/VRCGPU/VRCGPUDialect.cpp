@@ -8,10 +8,16 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include <algorithm>
+#define GET_ATTRDEF_CLASSES
+#include "VRC/Dialect/VRCGPU/VRCGPUAttrs.cpp.inc"
 #define GET_TYPEDEF_CLASSES
 #include "VRC/Dialect/VRCGPU/VRCGPUDialect.cpp.inc"
 #include "VRC/Dialect/VRCGPU/VRCGPUTypes.cpp.inc"
 void vrc::vrcgpu::VRCGPUDialect::initialize() {
+  addAttributes<
+#define GET_ATTRDEF_LIST
+#include "VRC/Dialect/VRCGPU/VRCGPUAttrs.cpp.inc"
+      >();
   addTypes<
 #define GET_TYPEDEF_LIST
 #include "VRC/Dialect/VRCGPU/VRCGPUTypes.cpp.inc"
@@ -26,6 +32,15 @@ void vrc::vrcgpu::VRCGPUDialect::initialize() {
 
 namespace vrc::vrcgpu {
 using namespace mlir;
+LogicalResult
+TextureTransposeAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
+                             int32_t rows, int32_t columns) {
+  if (rows <= 1 || columns <= 1 || int64_t(rows) * columns > gatherMaxWords)
+    return emitError()
+           << "requires positive matrix dimensions within Device word limits";
+  return success();
+}
+
 static bool gather(KernelOp kernel) {
   auto profile = kernel->getAttrOfType<StringAttr>("vrc.profile");
   return profile && profile == "gather-f32";

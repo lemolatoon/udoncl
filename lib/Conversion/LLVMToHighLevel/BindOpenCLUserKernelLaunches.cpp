@@ -40,6 +40,8 @@ struct UserKernel {
   std::string scalarKinds;
   /// "float32", "int32", "int64" or empty for every buffer argument.
   std::vector<std::string> bufferElementTypes;
+  DenseI32ArrayAttr outputs;
+  BoolAttr inPlace;
 };
 
 std::string enqueueName(const UserKernel &kernel) {
@@ -452,7 +454,9 @@ FailureOr<std::vector<UserKernel>> parseKernels(ModuleOp module,
                       static_cast<int32_t>(id.getInt()),
                       static_cast<unsigned>(buffers.getInt()),
                       scalars.str(),
-                      {}};
+                      {},
+                      entry.getAs<DenseI32ArrayAttr>("outputs"),
+                      entry.getAs<BoolAttr>("in_place")};
     for (Attribute type : types) {
       auto text = dyn_cast<StringAttr>(type);
       if (!text) {
@@ -711,6 +715,11 @@ struct BindOpenCLUserKernelLaunchesPass
             LLVM::LLVMFuncOp::create(builder, module.getLoc(), entryName,
                                      LLVM::LLVMFunctionType::get(i32, types));
       }
+      if (kernel.outputs && !kernel.outputs.empty())
+        entry->setAttr("vrc.opencl_output_arguments", kernel.outputs);
+      if (kernel.inPlace && kernel.inPlace.getValue())
+        entry->setAttr("vrc.opencl_in_place",
+                       UnitAttr::get(module.getContext()));
       if (!null) {
         OpBuilder builder(launch);
         auto bound =

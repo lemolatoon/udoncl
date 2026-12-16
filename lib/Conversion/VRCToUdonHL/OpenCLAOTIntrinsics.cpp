@@ -1,3 +1,4 @@
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
@@ -42,6 +43,7 @@ struct LowerOpenCLAOTIntrinsicsPass
       unsigned bufferCount;
       DenseI32ArrayAttr globalSize;
       DictionaryAttr fragmentCost;
+      bool inPlace;
     };
     llvm::DenseMap<Operation *, DescribedDispatch> describedDispatches;
 
@@ -91,7 +93,13 @@ struct LowerOpenCLAOTIntrinsicsPass
           invalid("fragment_cost must be a dictionary");
           return;
         }
-        if (description.size() != (cost ? 4u : 3u)) {
+        Attribute inPlace = description.get("in_place");
+        if (inPlace && (!isa<UnitAttr>(inPlace) || bufferCount.getInt() != 1)) {
+          invalid("in_place requires exactly one public buffer");
+          return;
+        }
+        if (description.size() !=
+            3u + unsigned(bool(cost)) + unsigned(bool(inPlace))) {
           invalid("unknown entry");
           return;
         }
@@ -120,7 +128,7 @@ struct LowerOpenCLAOTIntrinsicsPass
         describedDispatches[function.getOperation()] = {
             static_cast<int32_t>(kernelId.getInt()),
             static_cast<unsigned>(bufferCount.getInt()), globalSize,
-            dyn_cast_or_null<DictionaryAttr>(cost)};
+            dyn_cast_or_null<DictionaryAttr>(cost), bool(inPlace)};
         prototypes.push_back(function);
         continue;
       }
@@ -315,7 +323,8 @@ struct LowerOpenCLAOTIntrinsicsPass
                              unsigned bufferCount,
                              ArrayRef<Attribute> scalarKinds,
                              DenseI32ArrayAttr globalSize,
-                             DictionaryAttr fragmentCost) {
+                             DictionaryAttr fragmentCost,
+                             bool inPlace = false) {
       SmallVector<Value> scalars(call.getOperands().drop_front(bufferCount));
       OperationState descriptorState(
           call.getLoc(), runtime::DispatchDescCreateOp::getOperationName());
@@ -333,6 +342,12 @@ struct LowerOpenCLAOTIntrinsicsPass
             cast(call.getLoc(), buffer, call.getOperand(index)));
         argumentKinds.push_back(rewriter.getStringAttr("buffer"));
       }
+      if (inPlace) {
+        // Preserve the public buffer's provenance for both roles until the
+        // staging pass resolves it and allocates a disjoint physical output.
+        resources.push_back(cast(call.getLoc(), buffer, call.getOperand(0)));
+        argumentKinds.push_back(rewriter.getStringAttr("buffer"));
+      }
       argumentKinds.append(scalarKinds.begin(), scalarKinds.end());
       OperationState dispatchState(call.getLoc(),
                                    runtime::DispatchOp::getOperationName());
@@ -347,7 +362,7 @@ struct LowerOpenCLAOTIntrinsicsPass
                                  rewriter.getI32IntegerAttr(kernelId));
       dispatchState.addAttribute("argument_kinds",
                                  rewriter.getArrayAttr(argumentKinds));
-      SmallVector<Attribute> resourceAccesses(bufferCount,
+      SmallVector<Attribute> resourceAccesses(resources.size(),
                                               rewriter.getStringAttr("read"));
       resourceAccesses.back() = rewriter.getStringAttr("write");
       dispatchState.addAttribute("resource_accesses",
@@ -359,6 +374,11 @@ struct LowerOpenCLAOTIntrinsicsPass
                                  rewriter.getDenseI32ArrayAttr({0, 0, 0}));
       if (fragmentCost)
         dispatchState.addAttribute("vrc.fragment_cost", fragmentCost);
+      if (auto sequence = call->getAttr(kOpenCLDispatchSequenceAttr))
+        dispatchState.addAttribute(kOpenCLDispatchSequenceAttr, sequence);
+      if (inPlace)
+        dispatchState.addAttribute("vrc.opencl_in_place",
+                                   rewriter.getUnitAttr());
       Value token = cast(call.getLoc(), i32,
                          rewriter.create(dispatchState)->getResult(0));
       rewriter.replaceOp(call, token);
@@ -375,10 +395,10 @@ struct LowerOpenCLAOTIntrinsicsPass
                  described->second.bufferCount))
           scalarKinds.push_back(
               rewriter.getStringAttr(type == f32 ? "f32" : "i32"));
-        lowerDispatch(call, described->second.kernelId,
-                      described->second.bufferCount, scalarKinds,
-                      described->second.globalSize,
-                      described->second.fragmentCost);
+        lowerDispatch(
+            call, described->second.kernelId, described->second.bufferCount,
+            scalarKinds, described->second.globalSize,
+            described->second.fragmentCost, described->second.inPlace);
         continue;
       }
       if (name == "__vrc_opencl_static_tensor") {

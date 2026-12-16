@@ -99,12 +99,12 @@ BINDING = "\n".join(
 
 
 class Lfm2ChatArtifactValidatorTests(unittest.TestCase):
-    def validate(self, data, binding=BINDING, capacity=CAPACITY):
+    def validate(self, data, binding=BINDING, capacity=CAPACITY, **options):
         with tempfile.TemporaryDirectory() as directory:
             artifact = Path(directory)
             (artifact / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
             (artifact / "binding.cs").write_text(binding, encoding="utf-8")
-            return VALIDATOR.validate_artifact(artifact, capacity)
+            return VALIDATOR.validate_artifact(artifact, capacity, **options)
 
     def rejects(self, mutate, message, binding=BINDING):
         data = copy.deepcopy(manifest())
@@ -117,6 +117,36 @@ class Lfm2ChatArtifactValidatorTests(unittest.TestCase):
         self.assertEqual(summary["inputs"], 25)
         self.assertEqual(summary["outputs"], 23)
         self.assertEqual(summary["argmax_id"], 1024)
+
+    def test_triton_gate_requires_the_triton_argmax(self):
+        data = manifest()
+        with self.assertRaisesRegex(ValueError, "lfm2_argmax_triton"):
+            self.validate(data, triton_argmax=True)
+        argmax = data["device"]["kernels"][1]
+        argmax["name"] = "lfm2_argmax_triton"
+        self.assertEqual(self.validate(data, triton_argmax=True)["argmax_id"], 1024)
+
+    def test_triton_rms_norm_gate_requires_both_stages_and_their_abi(self):
+        data = manifest()
+        kernels = data["device"]["kernels"]
+        with self.assertRaisesRegex(ValueError, "rms_norm_square_sum"):
+            self.validate(data, triton_rms_norm=True)
+        kernels.append({
+            "id": 4096, "name": "rms_norm_square_sum", "global_size": [32, 1, 1],
+            "args": [{"kind": "buffer", "required_bytes": 8192},
+                     {"kind": "buffer", "required_bytes": 128}],
+        })
+        with self.assertRaisesRegex(ValueError, "rms_norm_weighted"):
+            self.validate(data, triton_rms_norm=True)
+        kernels.append({
+            "id": 4097, "name": "rms_norm_weighted", "global_size": [2048, 1, 1],
+            "args": [{"kind": "buffer", "required_bytes": size}
+                     for size in (8192, 128, 8192, 8192)] + [{"kind": "f32"}],
+        })
+        self.validate(data, triton_rms_norm=True)
+        kernels[-1]["args"][-1]["kind"] = "i32"
+        with self.assertRaisesRegex(ValueError, "rms_norm_weighted: invalid arguments"):
+            self.validate(data, triton_rms_norm=True)
 
     def test_has_the_tinyllama_chat_exports(self):
         tinyllama = importlib.util.spec_from_file_location(

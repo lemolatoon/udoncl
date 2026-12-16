@@ -12,6 +12,7 @@
 *.td text eol=lf
 *.ll text eol=lf
 *.mlir text eol=lf
+*.ttir text eol=lf
 *.py text eol=lf
 *.rs text eol=lf
 *.ps1 text eol=lf

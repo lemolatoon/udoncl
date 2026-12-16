@@ -1,4 +1,8 @@
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+if(TARGET TritonIR)
+  add_test(NAME triton-parse-ttir
+    COMMAND "$<TARGET_FILE:vrc-opt>" "${CMAKE_CURRENT_SOURCE_DIR}/triton/vector_add.ttir")
+endif()
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/lit/lit.site.cfg.py.in"
   "${CMAKE_CURRENT_BINARY_DIR}/lit/lit.site.cfg.py"
@@ -290,11 +294,20 @@ add_test(NAME dialect-roundtrip
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/dialects/check.py"
     $<TARGET_FILE:vrc-opt>
 )
+
+if(TARGET VRCTritonToGather)
+  add_test(NAME triton-lower-to-gather
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/triton/lower_to_gather.py"
+      "$<TARGET_FILE:vrc-opt>")
+endif()
 add_test(NAME udon-scalar-codegen
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/codegen/udon.py"
     $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrc-translate>
     "${PROJECT_BINARY_DIR}/tests/udon-scalar"
 )
+add_test(NAME onnx-rms-norm-device-variant
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/rms_norm_import.py"
+    $<TARGET_FILE:vrc-opt>)
 add_test(NAME llvm-import
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/recovery/check.py"
     $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
@@ -309,6 +322,13 @@ function(vrc_find_test_tool variable tool)
 endfunction()
 vrc_find_test_tool(VRC_TEST_CLANG clang)
 vrc_find_test_tool(VRC_TEST_LLVM_LINK llvm-link)
+if(TARGET VRCTritonToGather AND CMAKE_GENERATOR MATCHES "^Ninja")
+  add_test(NAME triton-ttir-sdk-consumer
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/cmake_consumer.py"
+      --ttir-only --compiler $<TARGET_FILE:vrccl> --opt $<TARGET_FILE:vrc-opt>
+      --clang "${VRC_TEST_CLANG}" --llvm-link "${VRC_TEST_LLVM_LINK}"
+      --ninja "${CMAKE_MAKE_PROGRAM}")
+endif()
 vrc_find_test_tool(VRC_TEST_LLVM_OPT opt)
 vrc_find_test_tool(VRC_TEST_LLI lli)
 vrc_find_test_tool(VRC_TEST_MLIR_OPT mlir-opt)
@@ -805,6 +825,31 @@ add_test(NAME unity-synthesized-kernel-bundle
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/unity-synthesized-kernel"
 )
+add_test(NAME unity-device-texture-layout
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/device_layout_chain.py"
+    $<TARGET_FILE:vrccl> "${PROJECT_BINARY_DIR}/tests/unity-device-texture-layout"
+)
+set(device_texture_transpose_renderer)
+if(TARGET VRCNativeOpenCLRuntime)
+  add_executable(device-texture-transpose-runner boundary/device_texture_transpose.cpp)
+  target_compile_features(device-texture-transpose-runner PRIVATE cxx_std_20)
+  set_target_properties(device-texture-transpose-runner PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(device-texture-transpose-runner PRIVATE VRCNativeOpenCLRuntime)
+  set(device_texture_transpose_renderer $<TARGET_FILE:device-texture-transpose-runner>)
+endif()
+set(device_texture_transpose_triton)
+if(TARGET VRCTritonToGather)
+  set(device_texture_transpose_triton --triton-optimizer $<TARGET_FILE:vrc-opt>)
+endif()
+add_test(NAME unity-device-texture-transpose
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/device_texture_transpose.py"
+    $<TARGET_FILE:vrccl> "${PROJECT_BINARY_DIR}/tests/unity-device-texture-transpose"
+    ${device_texture_transpose_renderer} ${device_texture_transpose_triton}
+)
+unset(device_texture_transpose_renderer)
+unset(device_texture_transpose_triton)
 add_test(NAME artifact-checkpoint
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/artifact_checkpoint.py"
@@ -819,10 +864,40 @@ add_test(NAME unity-device-kernel-derivation
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/unity-device-kernel-derivation"
 )
+if(TARGET VRCTritonToGather)
+  set(triton_output_renderer)
+  if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
+    add_executable(triton-output-runner triton/multi_output_runner.cpp)
+    target_compile_features(triton-output-runner PRIVATE cxx_std_20)
+    set_target_properties(triton-output-runner PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(triton-output-runner PRIVATE VRCNativeOpenCLRuntime)
+    set(triton_output_renderer $<TARGET_FILE:triton-output-runner>)
+  endif()
+  add_test(NAME triton-multi-output
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/multi_output.py"
+      $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
+      "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+      "${PROJECT_BINARY_DIR}/tests/triton-multi-output" ${triton_output_renderer})
+  add_test(NAME triton-in-place
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/in_place.py"
+      $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
+      "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+      "${PROJECT_BINARY_DIR}/tests/triton-in-place" ${triton_output_renderer})
+  set(triton_reduction_sdk)
+  if(CMAKE_GENERATOR MATCHES "^Ninja")
+    list(APPEND triton_reduction_sdk "${CMAKE_MAKE_PROGRAM}"
+      "${PROJECT_SOURCE_DIR}/cmake" "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}")
+  endif()
+  add_test(NAME triton-long-row-sum-launch
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_launch.py"
+      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+      "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-launch" ${triton_reduction_sdk})
+  unset(triton_output_renderer)
+endif()
 add_test(NAME opencl-user-kernel-declarations
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/opencl_user_kernels.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
+    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
     "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-declarations"
 )
 add_test(NAME large-gather-device-lowering
@@ -1884,6 +1959,42 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     target_compile_options(onnx-host-trace PRIVATE /fp:precise)
   endif()
   target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
+  if(TARGET TritonIR)
+    add_test(NAME triton-masked-vector-add-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/masked_vector_add_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-masked-vector-add-execution")
+    add_test(NAME triton-row-sum-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/row_sum_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-row-sum-execution")
+    add_test(NAME triton-long-row-sum-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_execution.py"
+        $<TARGET_FILE:vrc-opt> "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-execution"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:onnx-host-trace>)
+    add_test(NAME triton-dot-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/dot_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-dot-execution")
+    add_test(NAME triton-tiled-dot-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/tiled_dot_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-tiled-dot-execution")
+    add_test(NAME triton-tensor-view-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/tensor_view_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-tensor-view-execution")
+    add_test(NAME triton-indirect-gather-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/indirect_gather_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-indirect-gather-execution")
+  endif()
+  if(WIN32 AND TARGET VRCTritonToGather)
+    add_test(NAME triton-lfm2-argmax-execution
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/lfm2_argmax_execution.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
+        "${PROJECT_BINARY_DIR}/tests/triton-lfm2-argmax")
+  endif()
   # The Device libraries an ONNX Host dispatches, compiled and linked as
   # udoncl_add_device_library does for a Unity artifact
   # (_udoncl_compile_source_target in cmake/UdonCLConfig.cmake): one module

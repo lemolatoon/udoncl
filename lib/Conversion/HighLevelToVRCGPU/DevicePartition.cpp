@@ -1,4 +1,5 @@
 #include "VRC/Conversion/DevicePartition.h"
+#include "VRC/ABI/AsyncDeviceWork.h"
 #include "VRC/Conversion/DeviceWorkEstimate.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/StaticKernelBinding.h"
@@ -257,6 +258,9 @@ struct PlanDevicePartitionsPass
     Builder builder(&getContext());
     std::set<int32_t> warned;
     modules->host.walk([&](runtime::DispatchOp dispatch) {
+      // Partitioning can insert awaits between the parts of this enqueue.
+      if (dispatch->hasAttr(kOpenCLDispatchSequenceAttr))
+        return;
       auto estimated = estimateDeviceDispatchWork(dispatch, fragmentWeight);
       if (failed(estimated) || *estimated <= deviceCost)
         return;

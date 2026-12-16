@@ -220,8 +220,13 @@ mlir::LogicalResult vrc::vrc::DispatchOp::verify() {
   }
   if (!output)
     return emitOpError("VRC fragment dispatch requires one write resource");
+  auto staging = (*this)->getAttr("vrc.opencl_in_place");
+  if (staging && (!mlir::isa<mlir::UnitAttr>(staging) ||
+                  getResources().size() != 2 || *output != 1 || positions))
+    return emitOpError(
+        "in-place staging requires exactly two ordered resource roles");
   for (auto [index, resource] : llvm::enumerate(getResources()))
-    if (index != *output && resource == getResources()[*output])
+    if (!staging && index != *output && resource == getResources()[*output])
       return emitOpError() << "resource " << index
                            << " reads the same SSA value written by "
                            << "resource " << *output;

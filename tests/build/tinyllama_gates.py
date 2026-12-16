@@ -118,6 +118,34 @@ assert not any("TINYLLAMA" in item for item in command), command
 assert f"-DUDONCLC_EXECUTABLE={Path('k') / 'bin' / 'udonclc'}" in [
     item.replace(".exe", "") for item in command
 ], command
+command = gates.lfm2_example_configure_command(
+    Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("m.onnx"), Path("t"),
+    triton_argmax=Path("argmax.mlir"),
+)
+assert "-DUDONCL_LFM2_TRITON_ARGMAX_MLIR=argmax.mlir" in command, command
+assert "-DUDONCL_LFM2_TRITON_RMS_NORM_REDUCE_MLIR=" in command, command
+assert "-DUDONCL_LFM2_TRITON_RMS_NORM_FINALIZE_MLIR=" in command, command
+command = gates.lfm2_example_configure_command(
+    Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("m.onnx"), Path("t"),
+    triton_rms_norm=(Path("reduce.mlir"), Path("finalize.mlir")),
+)
+assert "-DUDONCL_LFM2_TRITON_RMS_NORM_REDUCE_MLIR=reduce.mlir" in command, command
+assert "-DUDONCL_LFM2_TRITON_RMS_NORM_FINALIZE_MLIR=finalize.mlir" in command, command
+with tempfile.TemporaryDirectory() as tmp:
+    reduction = Path(tmp) / "reduce.mlir"
+    finalization = Path(tmp) / "finalize.mlir"
+    reduction.touch()
+    assert "two existing MLIR files" in refused(
+        gates.lfm2_triton_kernel_paths, ["lfm2-chat"], None, (reduction, finalization),
+    )
+    finalization.touch()
+    assert "requires lfm2-chat" in refused(
+        gates.lfm2_triton_kernel_paths, ["chat"], None, (reduction, finalization),
+    )
+    assert gates.lfm2_triton_kernel_paths(["lfm2-chat"], None, (reduction, finalization)) == (
+        None, (reduction.resolve(), finalization.resolve()),
+    )
+    assert gates.lfm2_triton_kernel_paths(["chat"], None, None) == (None, None)
 # The pinned two-turn LFM2 conversation (tests/boundary/lfm2_chat_oracle_check.py).
 assert gates.LFM2_CHAT_USER == "こんにちは"
 assert gates.LFM2_CHAT_NEXT_USER == "日本の首都はどこですか？"

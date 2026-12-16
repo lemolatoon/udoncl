@@ -1,5 +1,5 @@
 add_llvm_executable(vrccl vrccl.cpp ArtifactCheckpoint.cpp HostAnnotations.cpp HostBufferPlan.cpp
-  OpenCLUserKernels.cpp)
+  OpenCLUserKernels.cpp OpenCLUserLauncher.cpp)
 set_target_properties(vrccl PROPERTIES OUTPUT_NAME udonclc)
 llvm_update_compile_flags(vrccl)
 target_link_libraries(vrccl PRIVATE VRCHostStoragePipeline VRCBoundaryFrontend VRCConversionHost VRCConversionVRC VRCConversionDevice VRCConversionUdon VRCManifest VRCTargetHLSL VRCTargetUdon

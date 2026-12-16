@@ -59,5 +59,11 @@
 - CI uses actions/checkout, actions/setup-python, actions/cache and
   ilammy/msvc-dev-cmd. Review their upstream licenses when maintaining CI.
 
+The optional TTIR frontend builds the MIT-licensed [Triton v3.9.0](https://github.com/triton-lang/triton/tree/v3.9.0)
+`tt` dialect against UdonCL's pinned LLVM/MLIR SDK, including native Windows.
+Set CMake's `UDONCL_TRITON_SOURCE_DIR` to a v3.9.0 Git checkout to enable it.
+The compiler install includes `share/licenses/UdonCL/Triton.LICENSE` when enabled.
+To export TTIR from Python on Linux or WSL, see [Triton Python to TTIR](../scripts/triton/README.md).
+
 The repository's own distribution license has not been selected. This file does
 not relicense PLAN.md or claim rights to redistribute the Unity/VRChat SDK.

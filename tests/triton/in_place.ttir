@@ -1,0 +1,17 @@
+module {
+  tt.func public @increment(%arg0: !tt.ptr<f32>) attributes {noinline = false} {
+    %cst = arith.constant dense<1.000000e+00> : tensor<16xf32>
+    %c16_i32 = arith.constant 16 : i32
+    %0 = tt.get_program_id x : i32
+    %1 = arith.muli %0, %c16_i32 : i32
+    %2 = tt.make_range {end = 16 : i32, start = 0 : i32} : tensor<16xi32>
+    %3 = tt.splat %1 : i32 -> tensor<16xi32>
+    %4 = arith.addi %3, %2 : tensor<16xi32>
+    %5 = tt.splat %arg0 : !tt.ptr<f32> -> tensor<16x!tt.ptr<f32>>
+    %6 = tt.addptr %5, %4 : tensor<16x!tt.ptr<f32>>, tensor<16xi32>
+    %7 = tt.load %6 : tensor<16x!tt.ptr<f32>>
+    %8 = arith.addf %7, %cst : tensor<16xf32>
+    tt.store %6, %8 : tensor<16x!tt.ptr<f32>>
+    tt.return
+  }
+}

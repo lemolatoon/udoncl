@@ -109,6 +109,7 @@ struct PlanStaticUnityBufferLayoutPass
 
     std::map<int32_t, Resource> inventoryById;
     std::set<std::pair<std::string, int32_t>> identities;
+    std::map<int32_t, DenseI32ArrayAttr> compactShapes;
     for (Attribute attribute : resources) {
       auto resource = dyn_cast<DictionaryAttr>(attribute);
       auto kind =
@@ -153,13 +154,23 @@ struct PlanStaticUnityBufferLayoutPass
         return;
       }
       int32_t resourceId = static_cast<int32_t>(id.getInt());
+      if (auto shape =
+              resource.getAs<DenseI32ArrayAttr>("compact_texture_shape")) {
+        if (isPublic.getValue() || shape.size() != 2 || shape[0] < 1 ||
+            shape[0] > 8192 || shape[1] < 1 || shape[1] > 8192 ||
+            int64_t{shape[0]} * shape[1] * 4 != capacity.getInt()) {
+          module.emitError("invalid compact assigned Unity texture shape");
+          signalPassFailure();
+          return;
+        }
+        compactShapes.emplace(resourceId, shape);
+      }
       inventoryById.emplace(resourceId,
                             Resource{resourceId, capacity.getInt(), format,
                                      isPublic, persistent, access, name,
                                      dataType, logicalBytes});
     }
 
-    std::map<int32_t, DenseI32ArrayAttr> compactShapes;
     if (auto discovery = module->getAttrOfType<DictionaryAttr>(
             "vrc.static_device_resource_discovery"))
       if (auto contexts = discovery.getAs<ArrayAttr>("contexts"))

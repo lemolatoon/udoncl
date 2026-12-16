@@ -89,11 +89,20 @@ _, user = build(
     "opencl-user-kernel",
     output / "opencl-user-kernel",
 )
+_, mixed = build(
+    root / "tests/build/opencl_user_kernel",
+    "opencl-user-kernel-mixed",
+    output / "opencl-user-kernel-mixed",
+)
 # The kernels nobody describes get the user kernel ids, in name order.
 assert {name: kernel[0] for name, kernel in example.items()} == {"saxpy": 1024}
 assert {name: kernel[0] for name, kernel in user.items()} == {
     "user_saxpy": 1024,
     "user_scale": 1025,
+}
+assert {name: kernel[0] for name, kernel in mixed.items()} == {
+    "mlir_scale": 1024,
+    "user_saxpy": 1025,
 }
 
 # 8192 x 2 work items write 65536 bytes; the output cl_mem holds 16384.
@@ -121,7 +130,8 @@ vertex.write_text(
     "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0, 1); }\n",
     encoding="utf-8",
 )
-shaders = [example["saxpy"][1], user["user_saxpy"][1], user["user_scale"][1], vertex]
+shaders = [example["saxpy"][1], user["user_saxpy"][1], user["user_scale"][1], vertex,
+           mixed["user_saxpy"][1], mixed["mlir_scale"][1]]
 if sys.platform != "win32":
     glslang = shutil.which("glslangValidator")
     assert glslang, "install glslang-tools"
@@ -147,8 +157,9 @@ if sys.platform != "win32":
         compiled.append(binary)
     shaders = compiled
 
-result = run([args.runner, *shaders])
-for counter in ["example_saxpy", "user_saxpy", "user_scale"]:
-    assert f"{counter}_bitexact=32/32" in result.stdout, result.stdout
-assert "draws=3" in result.stdout, result.stdout
-print(result.stdout, end="")
+for variant in [shaders[:4], [shaders[0], shaders[4], shaders[5], shaders[3]]]:
+    result = run([args.runner, *variant])
+    for counter in ["example_saxpy", "user_saxpy", "user_scale"]:
+        assert f"{counter}_bitexact=32/32" in result.stdout, result.stdout
+    assert "draws=3" in result.stdout, result.stdout
+    print(result.stdout, end="")

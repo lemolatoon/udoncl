@@ -32,6 +32,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 for name in ("root", "project-build", "output", "cmake", "generator",
              "make-program", "clang", "llvm-link", "onnx-frontend"):
     parser.add_argument(f"--{name}", required=True)
+parser.add_argument("--triton-argmax-mlir", type=Path)
 args = parser.parse_args()
 root = Path(args.root).resolve()
 output = Path(args.output).resolve()
@@ -81,6 +82,8 @@ run([
     f"-DUDONCL_LFM2_ONNX_MODEL={model.as_posix()}",
     f"-DUDONCL_LFM2_TOKENIZER_DIRECTORY={tokenizer.as_posix()}",
     "-DUDONCL_LFM2_CAPTURE_DISPATCH_SITES=" + ";".join(map(str, capture_sites)),
+    *([f"-DUDONCL_LFM2_TRITON_ARGMAX_MLIR={args.triton_argmax_mlir.resolve().as_posix()}"]
+      if args.triton_argmax_mlir else []),
 ], timeout=1800)
 print(f"configured in {time.perf_counter() - started:.0f} s")
 run([args.cmake, "--build", example, "--target", "lfm2-chat"], timeout=1800)
@@ -133,8 +136,8 @@ kernels = manifest["device"]["kernels"]
 names = {kernel["name"] for kernel in kernels}
 # The rotary caches are gathered by the axis-0 Gather (128000 rows of 32
 # words), and the embedding by GatherBlockQuantized.
-for name in ("udononnx_gather_axis0_f32", "udononnx_gather_block_quantized_q4",
-             "lfm2_argmax"):
+argmax = "lfm2_argmax_triton" if args.triton_argmax_mlir else "lfm2_argmax"
+for name in ("udononnx_gather_axis0_f32", "udononnx_gather_block_quantized_q4", argmax):
     assert name in names, (name, sorted(names))
 for kernel in kernels:
     assert (artifact / kernel["shader"]).is_file(), kernel["shader"]

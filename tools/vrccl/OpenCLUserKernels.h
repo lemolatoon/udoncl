@@ -2,6 +2,7 @@
 #define UDONCL_TOOLS_VRCCL_OPENCLUSERKERNELS_H
 
 #include "HostAnnotations.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
@@ -10,6 +11,7 @@
 #include "llvm/Support/JSON.h"
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,12 @@ namespace udoncl {
 /// `__vrc_opencl_dispatch_user_<id>_<bufferCount>_<name>`, whose operands are
 /// the physical tokens of its buffer arguments followed by its scalars.
 struct OpenCLUserKernel {
+  struct ScalarBound {
+    unsigned argument;
+    int32_t minimum;
+    int32_t maximum;
+  };
+
   std::string name;
   int32_t id;
   /// The leading global buffer arguments; the last one is written.
@@ -36,6 +44,12 @@ struct OpenCLUserKernel {
   /// kernel_arg_base_type: "float32", "int32", "int64", or empty when the
   /// Device module does not name a type UDONCL_PUBLIC can declare.
   std::vector<std::string> bufferElementTypes;
+  /// Minimum buffer sizes in bytes for kernels proved from MLIR bodies.
+  std::vector<int64_t> bufferBytes;
+  std::vector<ScalarBound> scalarBounds;
+  /// Empty for the standard sole output in the last buffer argument.
+  std::vector<unsigned> outputs;
+  bool inPlace = false;
 };
 
 /// User kernels take the ids from here up, in name order; library kernels
@@ -49,11 +63,52 @@ struct OpenCLUserKernelSet {
   std::vector<std::string> libraryKernels;
 };
 
-/// Finds the user kernels of `device` that `host` creates by a constant name.
+/// A logical launch composed of physically single-output shaders.
+struct NamedUserDeviceRecipe {
+  struct Part {
+    mlir::gpu::GPUFuncOp kernel;
+    mlir::DenseI32ArrayAttr arguments;
+    unsigned output;
+  };
+  mlir::FunctionType signature;
+  std::vector<Part> parts;
+  std::vector<mlir::Attribute> scratchShapes;
+};
+
+/// Owns the parsed Device libraries and indexes their verified kernels by the
+/// literal name Host C uses in clCreateKernel.
+struct NamedUserDeviceLibraries {
+  std::vector<mlir::OwningOpRef<mlir::ModuleOp>> modules;
+  std::map<std::string, mlir::gpu::GPUFuncOp, std::less<>> kernels;
+  std::map<std::string, NamedUserDeviceRecipe, std::less<>> recipes;
+  std::set<std::string, std::less<>> privateParts;
+};
+
+mlir::FailureOr<NamedUserDeviceLibraries>
+loadNamedUserDeviceLibraries(llvm::ArrayRef<std::string> paths,
+                             mlir::MLIRContext &context);
+
+/// The public type omits the separate destination texture of an in-place
+/// shader.
+mlir::FunctionType namedOpenCLSignature(mlir::gpu::GPUFuncOp kernel);
+
+/// Instantiates the verified GPU module with its assigned registry ID.
+mlir::OwningOpRef<mlir::gpu::GPUModuleOp>
+cloneNamedUserDeviceKernel(mlir::gpu::GPUFuncOp kernel, int32_t id);
+
+std::set<std::string> collectOpenCLUserKernelNames(const llvm::Module &host);
+
+/// Adds kernel names from linked LLVM-dialect Host launchers.
+void collectOpenCLUserKernelNames(mlir::ModuleOp host,
+                                  std::set<std::string> &created);
+
+/// Matches the names the Host C creates against all Device definitions.
 /// Fails, naming the kernel, when its arguments are not global buffers
 /// followed by int, uint or float scalars.
 mlir::FailureOr<OpenCLUserKernelSet>
-discoverOpenCLUserKernels(const llvm::Module &host, const llvm::Module &device,
+discoverOpenCLUserKernels(const std::set<std::string> &created,
+                          const llvm::Module *device,
+                          const NamedUserDeviceLibraries &namedDevices,
                           llvm::raw_ostream &diagnostics);
 
 /// Writes `udoncl_aot_user_kernels.h`, which OpenCLAOT.c is compiled with
@@ -87,6 +142,7 @@ describeOpenCLUserKernels(mlir::MLIRContext *context,
 mlir::FailureOr<std::map<int64_t, std::string>>
 describeOpenCLUserDispatches(mlir::ModuleOp host,
                              mlir::DictionaryAttr launchSizes,
+                             const NamedUserDeviceLibraries &namedDevices,
                              llvm::raw_ostream &diagnostics);
 
 } // namespace udoncl

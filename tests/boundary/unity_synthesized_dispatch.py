@@ -321,4 +321,46 @@ assert [kernels[site["kernel_id"]]["name"] for site in sites] == [
 assert original_assembly.count("VRCSDKBaseVRCGraphics.__Blit__") == 1
 assert partitioned_assembly.count("VRCSDKBaseVRCGraphics.__Blit__") == 3
 
+# The OpenCL library's first launch supplies a wide fallback texture. These
+# independent Device MLIR kernels only use a short linear row per buffer.
+# The producer writes two different buffers through the same argument, so
+# both targets need one common pitch even though their capacities differ.
+chain = (root / "tests/boundary/device_layout_chain.mlir").read_text(encoding="utf-8")
+chain_body = chain.split("\n", 1)[1].rsplit("}", 1)[0]
+chain_body = re.sub(
+    r"capacity_bytes = 32(?= : i64, format = \"rgba8_unorm\", resource_id = 0)",
+    "capacity_bytes = 36",
+    chain_body,
+)
+chain_body = re.sub(
+    r"capacity_bytes = 32(?= : i64, format = \"rgba8_unorm\", resource_id = 2)",
+    "capacity_bytes = 40",
+    chain_body,
+).replace(
+    "    return %second : i32",
+    "    %third = call @__vrc_opencl_dispatch_produce(%ta, %tc) : (i32, i32) -> i32\n"
+    "    return %third : i32",
+)
+chain_body = re.sub(
+    r"(resource_id|texture_id) = (\d+) : i32",
+    lambda field: f"{field[1]} = {int(field[2]) + 7} : i32",
+    chain_body,
+)
+
+for format, widths in [("rgba8_unorm", [9, 10, 10]), ("rgba32_float", [3, 3, 3])]:
+    compacted, _ = build(
+        f"compact-layout-chain-{format}", host=host_source + chain_body,
+        frontend=(f"--device-texel-format={format}",),
+    )
+    manifest = json.loads((compacted / "manifest.json").read_text(encoding="utf-8"))
+    buffers = manifest["device"]["buffers"][-3:]
+    assert [b["width"] for b in buffers] == widths, buffers
+    assert [b["height"] for b in buffers] == [1, 1, 1], buffers
+    assert [b["capacity_bytes"] for b in buffers] == [36, 32, 40], buffers
+    assert all(b["format"] == format for b in buffers), buffers
+    kernels = {k["name"]: k for k in manifest["device"]["kernels"]}
+    assert kernels["produce"]["global_size"] == [4, 2, 1]
+    assert kernels["consume"]["global_size"] == [8, 1, 1]
+    assert kernels["produce"]["target_texture"]["width"] == widths[1]
+    assert kernels["consume"]["target_texture"]["width"] == widths[2]
 print(f"unity_synthesized_dispatch=ok kernel_id={synthesized_id}")

@@ -233,7 +233,7 @@ class Harness:
                 assert grid, (kernel, attributes)
                 width, height, depth_ = map(int, grid.groups())
                 sizes = [int(size) for size in re.findall(r"memref<(\d+)xf32>", kernel_arguments)]
-                scalars = len(re.findall(r":\s*i32", kernel_arguments))
+                scalars = len(re.findall(r":\s*(?:i32|f32)\b", kernel_arguments))
                 assert depth_ == 1 and sizes[-1] == width * height, (kernel, sizes)
                 config = self.output / f"{name}-{kernel}.json"
                 kernel_id = 4096 + len(kernels)
