@@ -59,3 +59,23 @@ func.func @incompatible(%left: !vrc.buffer, %right: !vrc.buffer, %output: !vrc.b
   } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer, !vrc.buffer) -> !vrc.event
   return
 }
+
+// -----
+
+func.func @expand(%input: !vrc.buffer, %output: !vrc.buffer, %words: i32,
+                  %input_rank: i32, %i01: i32, %i23: i32, %i4: i32,
+                  %output_rank: i32, %o01: i32, %o23: i32, %o4: i32) {
+  %descriptor = vrc.dispatch_desc_create %words, %input_rank, %i01, %i23, %i4, %output_rank, %o01, %o23, %o4
+    {kernel_id = 240 : i32, scalar_kinds = ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"]}
+    : (i32, i32, i32, i32, i32, i32, i32, i32, i32) -> !vrc.dispatch_desc
+  %event = vrc.dispatch %descriptor(%input, %output) {
+    argument_kinds = ["buffer", "buffer", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"],
+    resource_accesses = ["read", "write"],
+    global_offset = array<i32: 0, 0, 0>, global_size = array<i32: 8192, 16, 1>,
+    kernel_id = 240 : i32, local_size = array<i32: 1, 1, 1>
+  } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer) -> !vrc.event
+  return
+}
+
+// CHECK: buffer_word_limits = [{broadcast_input = {output_rank = 7 : i64, output_rank_shift = 0 : i64, output_shape = 8 : i64, ranks = 3 : i64, source_rank_shift = 0 : i64, source_shape = 4 : i64}, buffer_arg = 0 : i64, factors = [2]}, {buffer_arg = 1 : i64, factors = [2]}]
+// CHECK-SAME: kernel = "udononnx_expand_f32"

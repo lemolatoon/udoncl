@@ -226,5 +226,31 @@ TEST_F(DeviceBridgeTest, ChecksElementwiseBroadcastInputs) {
   EXPECT_FALSE(requiredBufferBytes(input, words));
 }
 
+TEST_F(DeviceBridgeTest, ChecksRankFiveExpandInputAndOutput) {
+  using namespace vrc;
+  using namespace vrc::native_host;
+  const auto pack = [](uint32_t low, uint32_t high) {
+    return low | high << 16;
+  };
+  BufferWordLimit limit{{2}, std::nullopt, {}};
+  limit.broadcastInput = BroadcastInput{3, 0, 0, 4, 8, 7};
+  KernelArgument input{KernelArgument::Input, 65536, limit};
+  std::vector<uint32_t> words{
+      11, 12, 48, 5, pack(1, 2), pack(1, 3), 4, 5, pack(2, 2), pack(1, 3), 4};
+  EXPECT_EQ(requiredBufferBytes(input, words), 96);
+  words[6] = 5;
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+  words[6] = 4;
+  words[2] = 47;
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+  words[2] = 48;
+  words[3] = 6;
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+  words[3] = 0;
+  EXPECT_EQ(requiredBufferBytes(input, words), 4);
+  words.pop_back();
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+}
+
 } // namespace
 } // namespace udoncl::testing

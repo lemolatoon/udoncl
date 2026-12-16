@@ -106,22 +106,34 @@ struct BroadcastInput {
   uint32_t outputRankShift;
   uint32_t sourceShapeArgument;
   uint32_t outputShapeArgument;
+  // Expand takes separate ranks and packs up to five dimensions. The
+  // elementwise kernels encode both ranks together and have four dimensions.
+  std::optional<uint32_t> outputRankArgument = std::nullopt;
 
-  using PackedDimensions = std::array<uint32_t, 2>;
+  using PackedDimensions = std::array<uint32_t, 3>;
+
+  unsigned shapeWords() const { return outputRankArgument ? 3 : 2; }
 
   bool validRankFields() const {
+    if (outputRankArgument)
+      return !sourceRankShift && !outputRankShift &&
+             *outputRankArgument != ranksArgument;
     return sourceRankShift < outputRankShift && outputRankShift <= 9 &&
            sourceRankShift % 3 == 0 && outputRankShift % 3 == 0;
   }
 
-  std::optional<uint64_t> words(uint64_t active, uint32_t ranks,
-                                PackedDimensions source,
+  std::optional<uint64_t> words(uint64_t active, uint32_t sourceRanks,
+                                uint32_t outputRanks, PackedDimensions source,
                                 PackedDimensions output) const {
     if (!validRankFields())
       return std::nullopt;
-    const uint32_t sourceRank = (ranks >> sourceRankShift) & 7u;
-    const uint32_t outputRank = (ranks >> outputRankShift) & 7u;
-    if (sourceRank > outputRank || outputRank > 4)
+    const uint32_t sourceRank = outputRankArgument
+                                    ? sourceRanks
+                                    : (sourceRanks >> sourceRankShift) & 7u;
+    const uint32_t outputRank = outputRankArgument
+                                    ? outputRanks
+                                    : (outputRanks >> outputRankShift) & 7u;
+    if (sourceRank > outputRank || outputRank > (outputRankArgument ? 5u : 4u))
       return std::nullopt;
     const auto dimension = [](const PackedDimensions &shape, uint32_t axis) {
       return (shape[axis / 2] >> (16 * (axis % 2))) & 0xffffu;

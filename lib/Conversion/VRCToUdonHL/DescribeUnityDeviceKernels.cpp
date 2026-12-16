@@ -99,6 +99,12 @@ BufferWordLimit sliceInputLimit() {
   return limit;
 }
 
+BufferWordLimit expandInputLimit() {
+  BufferWordLimit limit{0, {2}};
+  limit.broadcastInput = BroadcastInput{3, 0, 0, 4, 8, 7};
+  return limit;
+}
+
 std::vector<BufferWordLimit> quantizedMatMulWordLimits(bool hasZeroPoints) {
   const unsigned previous = hasZeroPoints ? 4 : 3;
   const unsigned output = previous + 1;
@@ -367,7 +373,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        "udononnx_expand_f32",
        {16384},
        {{2, 1, 131072}, {3, 0, 5}, {7, 1, 5}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       {expandInputLimit(), {1, {2}}}},
       {241,
        "udononnx_concat2_f32",
        {16384, 16384},
@@ -688,27 +696,38 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
   }
   if (limit.broadcastInput) {
     const auto &broadcast = *limit.broadcastInput;
-    const auto packedI32 = [&](unsigned first) {
-      return isI32(first) && isI32(first + 1);
+    auto packedI32 = [&](unsigned first) {
+      for (unsigned index = 0; index < broadcast.shapeWords(); ++index)
+        if (!isI32(first + index))
+          return false;
+      return true;
     };
+    const auto outputRankArg =
+        broadcast.outputRankArgument.value_or(broadcast.ranksArgument);
     if (access != "read" || !broadcast.validRankFields() ||
-        !isI32(broadcast.ranksArgument) ||
+        !isI32(broadcast.ranksArgument) || !isI32(outputRankArg) ||
         !packedI32(broadcast.sourceShapeArgument) ||
         !packedI32(broadcast.outputShapeArgument))
       return dispatch.emitError("Device broadcast input has invalid arguments");
     const auto packedConstant =
         [&](unsigned first) -> std::optional<BroadcastInput::PackedDimensions> {
-      const auto x = constantArgument(dispatch, first);
-      const auto y = constantArgument(dispatch, first + 1);
-      if (!x || !y)
-        return std::nullopt;
-      return BroadcastInput::PackedDimensions{uint32_t(*x), uint32_t(*y)};
+      BroadcastInput::PackedDimensions shape{};
+      for (unsigned index = 0; index < broadcast.shapeWords(); ++index) {
+        const auto field = constantArgument(dispatch, first + index);
+        if (!field)
+          return std::nullopt;
+        shape[index] = uint32_t(*field);
+      }
+      return shape;
     };
-    const auto ranks = constantArgument(dispatch, broadcast.ranksArgument);
+    const auto sourceRanks =
+        constantArgument(dispatch, broadcast.ranksArgument);
+    const auto outputRanks = constantArgument(dispatch, outputRankArg);
     const auto source = packedConstant(broadcast.sourceShapeArgument);
     const auto output = packedConstant(broadcast.outputShapeArgument);
-    if (product && ranks && source && output &&
-        !broadcast.words(*product, *ranks, *source, *output))
+    if (product && sourceRanks && outputRanks && source && output &&
+        !broadcast.words(*product, *sourceRanks, *outputRanks, *source,
+                         *output))
       return dispatch.emitError(
           "Device broadcast input does not match the output shape");
   }
@@ -1180,20 +1199,21 @@ struct DescribeUnityDeviceKernelsPass
           }
           if (limit.broadcastInput) {
             const auto &broadcast = *limit.broadcastInput;
+            SmallVector<NamedAttribute> shapeFields{
+                builder.getNamedAttr("ranks", integer(broadcast.ranksArgument)),
+                builder.getNamedAttr("source_rank_shift",
+                                     integer(broadcast.sourceRankShift)),
+                builder.getNamedAttr("output_rank_shift",
+                                     integer(broadcast.outputRankShift)),
+                builder.getNamedAttr("source_shape",
+                                     integer(broadcast.sourceShapeArgument)),
+                builder.getNamedAttr("output_shape",
+                                     integer(broadcast.outputShapeArgument))};
+            if (broadcast.outputRankArgument)
+              shapeFields.push_back(builder.getNamedAttr(
+                  "output_rank", integer(*broadcast.outputRankArgument)));
             fields.push_back(builder.getNamedAttr(
-                "broadcast_input",
-                builder.getDictionaryAttr({
-                    builder.getNamedAttr("ranks",
-                                         integer(broadcast.ranksArgument)),
-                    builder.getNamedAttr("source_rank_shift",
-                                         integer(broadcast.sourceRankShift)),
-                    builder.getNamedAttr("output_rank_shift",
-                                         integer(broadcast.outputRankShift)),
-                    builder.getNamedAttr(
-                        "source_shape", integer(broadcast.sourceShapeArgument)),
-                    builder.getNamedAttr(
-                        "output_shape", integer(broadcast.outputShapeArgument)),
-                })));
+                "broadcast_input", builder.getDictionaryAttr(shapeFields)));
           }
           limits.push_back(builder.getDictionaryAttr(fields));
         }
