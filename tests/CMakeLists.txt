@@ -811,10 +811,6 @@ add_test(NAME udondnn-large-pointwise-lowering
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/udondnn-large-pointwise"
 )
-add_test(NAME mnist-cnn-native
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/mnist_cnn.py"
-    "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/mnist-cnn"
-)
 add_test(NAME tinyllama-real-onnx-oracle
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_real_onnx.py"

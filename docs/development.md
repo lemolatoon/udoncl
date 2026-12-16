@@ -269,6 +269,15 @@ and [boundary.md](boundary.md).
 
 ## Test artifacts
 
+On Windows, activate the MSVC environment in the PowerShell session that runs
+CTest. Some tests invoke the configured C and C++ compilers during execution
+and need the Visual Studio SDK environment in that session.
+
+```powershell
+. .\scripts\activate_msvc.ps1
+ctest --preset udoncl
+```
+
 `ctest --preset udoncl` also runs the Clang OpenCL import matrix and native
 recovery differential tests. It uses tools from the selected SDK, never system
 Clang/opt from PATH. IR, sidecars, command logs and the OpenCL report are retained
