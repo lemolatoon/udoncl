@@ -18,6 +18,8 @@ struct BufferWordLimit {
   std::vector<PackedU16Factor> packedU16ScaleFactors = {};
   std::optional<uint32_t> zeroF32DisablesRead = std::nullopt;
   std::optional<StridedBatch> stridedBatch = std::nullopt;
+  std::optional<ConcatPartition> concatPartition = std::nullopt;
+  std::optional<SliceInput> sliceInput = std::nullopt;
 };
 
 struct KernelArgument {

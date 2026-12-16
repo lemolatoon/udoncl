@@ -149,13 +149,22 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
     return index;
   };
   const auto setWordLimit = [&](uint32_t index, BufferWordLimit limit) {
-    require(kernel.isGather && index < kernel.args.size() &&
-                kernel.args[index].kind != KernelArgument::Scalar &&
-                (!(limit.zeroF32DisablesRead || limit.stridedBatch) ||
-                 kernel.args[index].kind == KernelArgument::Input) &&
-                !kernel.args[index].wordLimit &&
-                (!limit.factors.empty() || !limit.packedU16Factors.empty()),
-            "Invalid Native Device buffer word limit");
+    const bool shaped = limit.concatPartition || limit.sliceInput;
+    require(
+        kernel.isGather && index < kernel.args.size() &&
+            kernel.args[index].kind != KernelArgument::Scalar &&
+            (!(limit.zeroF32DisablesRead || limit.stridedBatch || shaped) ||
+             kernel.args[index].kind == KernelArgument::Input) &&
+            !(limit.concatPartition && limit.sliceInput) &&
+            (!shaped ||
+             (limit.factors.size() == 1 && !limit.ceilDivisor &&
+              limit.scaleFactors.empty() && limit.packedU16Factors.empty() &&
+              limit.packedU16Divisors.empty() &&
+              limit.packedU16ScaleFactors.empty() &&
+              !limit.zeroF32DisablesRead && !limit.stridedBatch)) &&
+            !kernel.args[index].wordLimit &&
+            (!limit.factors.empty() || !limit.packedU16Factors.empty()),
+        "Invalid Native Device buffer word limit");
     kernel.args[index].wordLimit.emplace(std::move(limit));
   };
   if (const auto *guard = value.get("guarded_word_prefix")) {
@@ -210,6 +219,33 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
         limit.stridedBatch =
             StridedBatch{scalarIndex(properties.getInteger("count")),
                          scalarIndex(properties.getInteger("stride"))};
+      }
+      if (const auto *concat = metadata.get("concat_partition")) {
+        const auto &properties = object(concat->getAsObject());
+        const auto side = properties.getString("side");
+        require(side && (*side == "left" || *side == "right"),
+                "Invalid Native Device Concat partition side");
+        limit.concatPartition =
+            ConcatPartition{scalarIndex(properties.getInteger("inner")),
+                            scalarIndex(properties.getInteger("left")),
+                            scalarIndex(properties.getInteger("right")),
+                            *side == "left" ? ConcatPartition::Side::Left
+                                            : ConcatPartition::Side::Right};
+      }
+      if (const auto *slice = metadata.get("slice_input")) {
+        const auto &properties = object(slice->getAsObject());
+        auto packedIndex = [&](llvm::StringRef name) {
+          const auto first = scalarIndex(properties.getInteger(name));
+          require(args.size() - first >= 3,
+                  "Invalid Native Device packed shape arguments");
+          scalarIndex(first + 1);
+          scalarIndex(first + 2);
+          return first;
+        };
+        limit.sliceInput = SliceInput{
+            scalarIndex(properties.getInteger("rank")),
+            packedIndex("source_shape"), packedIndex("destination_shape"),
+            packedIndex("starts"), packedIndex("steps")};
       }
       setWordLimit(u32(metadata.getInteger("buffer_arg")), std::move(limit));
     }
@@ -364,7 +400,35 @@ requiredBufferBytes(const KernelArgument &argument,
       return std::nullopt;
     *words += offset;
   }
-  if (*words > argument.requiredBytes / 4)
+  if (limit.concatPartition) {
+    const auto &partition = *limit.concatPartition;
+    const auto inner = signedWord(partition.innerArgument);
+    const auto left = signedWord(partition.leftArgument);
+    const auto right = signedWord(partition.rightArgument);
+    if (!inner || !left || !right)
+      return std::nullopt;
+    words = partition.words(*words, *inner, *left, *right);
+  }
+  if (limit.sliceInput) {
+    const auto &slice = *limit.sliceInput;
+    const auto rank = signedWord(slice.rankArgument);
+    const auto packed =
+        [&](uint32_t first) -> std::optional<SliceInput::PackedDimensions> {
+      if (first > packet.size() || packet.size() - first < 3)
+        return std::nullopt;
+      return SliceInput::PackedDimensions{packet[first], packet[first + 1],
+                                          packet[first + 2]};
+    };
+    const auto source = packed(slice.sourceShapeArgument);
+    const auto destination = packed(slice.destinationShapeArgument);
+    const auto starts = packed(slice.startsArgument);
+    const auto steps = packed(slice.stepsArgument);
+    if (!rank || !source || !destination || !starts || !steps)
+      return std::nullopt;
+    words = SliceInput::words(*words, *rank, *source, *destination, *starts,
+                              *steps);
+  }
+  if (!words || *words > argument.requiredBytes / 4)
     return std::nullopt;
   return uint32_t(*words * 4);
 }

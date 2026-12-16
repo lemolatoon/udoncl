@@ -19,7 +19,8 @@ protected:
                       size_t outputWords,
                       const std::vector<std::filesystem::path> &inputFiles,
                       unsigned runtimeTimeout = 240,
-                      const std::filesystem::path &mainSource = {});
+                      const std::filesystem::path &mainSource = {},
+                      const std::filesystem::path &workingDirectory = {});
 };
 
 } // namespace udoncl::testing

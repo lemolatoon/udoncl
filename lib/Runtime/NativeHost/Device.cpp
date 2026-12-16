@@ -114,10 +114,20 @@ uint64_t completionSeed() {
   return seed;
 }
 
+enum class BufferAccess { Read, Write, GatherInput };
+
 struct Buffer {
   uint32_t size;
   bool immutable;
   std::vector<uint32_t> words;
+
+  size_t availableBytes(BufferAccess access) const {
+    // A gather shader reads immutable tensors one whole word at a time.
+    // The static tensor loader zero-initializes the bytes beyond its payload.
+    if (access == BufferAccess::GatherInput && immutable)
+      return words.size() * sizeof(uint32_t);
+    return size;
+  }
 
   uint8_t *at(uint32_t offset) {
     return reinterpret_cast<uint8_t *>(words.data()) + offset;
@@ -161,7 +171,7 @@ private:
   };
   void run();
   Buffer &buffer(uint32_t token, uint32_t offset, size_t bytes,
-                 bool write = false);
+                 BufferAccess access = BufferAccess::Read);
   uint32_t allocateBuffer(uint32_t bytes);
   void addBuffer(uint32_t token, Buffer buffer);
 
@@ -307,12 +317,14 @@ void Device::run() {
 }
 
 Buffer &Device::buffer(uint32_t token, uint32_t offset, size_t bytes,
-                       bool write) {
+                       BufferAccess access) {
   auto found = buffers.find(token);
-  if (found == buffers.end() || (write && found->second.immutable))
+  if (found == buffers.end() ||
+      (access == BufferAccess::Write && found->second.immutable))
     throw int32_t(CL_INVALID_MEM_OBJECT);
   auto &buffer = found->second;
-  if (offset > buffer.size || bytes > buffer.size - offset)
+  const size_t available = buffer.availableBytes(access);
+  if (offset > available || bytes > available - offset)
     throw int32_t(CL_INVALID_VALUE);
   return buffer;
 }
@@ -330,7 +342,7 @@ void Device::addBuffer(uint32_t token, Buffer buffer) {
 }
 
 int32_t Device::release(uint32_t token) {
-  buffer(token, 0, 0, true);
+  buffer(token, 0, 0, BufferAccess::Write);
   memory.forget(token);
   buffers.erase(token);
   return 0;
@@ -338,7 +350,7 @@ int32_t Device::release(uint32_t token) {
 
 int32_t Device::upload(uint32_t token, uint32_t offset,
                        const std::vector<uint8_t> &data) {
-  auto &target = buffer(token, offset, data.size(), true);
+  auto &target = buffer(token, offset, data.size(), BufferAccess::Write);
   memory.hostWrite(token, offset == 0 && data.size() == target.size);
   std::memcpy(target.at(offset), data.data(), data.size());
   return 0;
@@ -356,7 +368,7 @@ int32_t Device::readback(uint32_t token, uint32_t offset, uint32_t bytes,
 int32_t Device::copy(uint32_t source, uint32_t destination, uint32_t from,
                      uint32_t to, uint32_t bytes) {
   auto &input = buffer(source, from, bytes);
-  auto &output = buffer(destination, to, bytes, true);
+  auto &output = buffer(destination, to, bytes, BufferAccess::Write);
   if (source == destination && from < to + uint64_t(bytes) &&
       to < from + uint64_t(bytes))
     return CL_MEM_COPY_OVERLAP;
@@ -372,7 +384,7 @@ int32_t Device::copy(uint32_t source, uint32_t destination, uint32_t from,
 
 int32_t Device::fill(uint32_t token, uint32_t offset, uint32_t bytes,
                      const std::vector<uint8_t> &pattern) {
-  auto &target = buffer(token, offset, bytes, true);
+  auto &target = buffer(token, offset, bytes, BufferAccess::Write);
   bool whole = offset == 0 && bytes == target.size;
   memory.hostWrite(token, whole);
   for (uint32_t index = 0; index < bytes; index += pattern.size())
@@ -406,16 +418,21 @@ int32_t Device::dispatch(uint32_t id, const std::vector<uint32_t> &args) {
       const auto requiredBytes = requiredBufferBytes(arg, args);
       if (!requiredBytes)
         return CL_INVALID_VALUE;
+      auto access = BufferAccess::Read;
+      if (arg.kind == KernelArgument::Output)
+        access = BufferAccess::Write;
+      else if (kernel.isGather)
+        access = BufferAccess::GatherInput;
       try {
-        buffer(value, 0, *requiredBytes, arg.kind == KernelArgument::Output);
+        buffer(value, 0, *requiredBytes, access);
       } catch (int32_t status) {
         const auto found = buffers.find(value);
-        const uint32_t available =
-            found == buffers.end() ? 0 : found->second.size;
+        const size_t available =
+            found == buffers.end() ? 0 : found->second.availableBytes(access);
         std::fprintf(
             stderr,
             "Native Device kernel %u (%s) argument %zu requires %u bytes, "
-            "has %u bytes (status %d)\n",
+            "has %zu bytes (status %d)\n",
             id, kernel.gather.name.c_str(), index, *requiredBytes, available,
             status);
         return status;
@@ -437,7 +454,7 @@ int32_t Device::dispatch(uint32_t id, const std::vector<uint32_t> &args) {
     const uint32_t event = renderer.dispatch(id, 1, output);
     if (!event)
       throw std::runtime_error(renderer.lastError());
-    auto &target = buffer(output, 0, 4, true);
+    auto &target = buffer(output, 0, 4, BufferAccess::Write);
     memory.hostWrite(output, target.size == 4);
     target.words.front() = renderer.completedBits(event);
   }

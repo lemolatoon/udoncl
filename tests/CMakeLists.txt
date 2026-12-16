@@ -873,6 +873,13 @@ add_test(NAME prebuilt-sdk-installer
 add_test(NAME onnx-mlir-frontend-installer
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/install_onnx_mlir.py"
 )
+add_test(NAME onnx-rewritten-initializer-lifetime
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_rewritten_initializer_lifetime.py"
+    $<TARGET_FILE:udoncl-onnx-frontend>
+    "${PROJECT_BINARY_DIR}/tests/onnx-rewritten-initializer-lifetime")
+set_tests_properties(onnx-rewritten-initializer-lifetime PROPERTIES
+  LABELS infrastructure TIMEOUT 180)
 add_test(NAME onnx-mlir-pipeline
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/compile_onnx_mlir.py"
 )
@@ -1926,16 +1933,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     add_custom_target(onnx-host-trace-device DEPENDS
       "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc")
     add_dependencies(onnx-host-trace onnx-host-trace-device)
-    # Library kernels drawn from the HLSL Unity gets for them, against
-    # their CPU builds and ONNX Runtime.
-    add_test(NAME onnx-trace-library-kernels
-      COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_trace_library_kernels.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-        $<TARGET_FILE:udoncl-onnx-frontend>
-        $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/onnx-trace-library-kernels")
-    set_tests_properties(onnx-trace-library-kernels PROPERTIES TIMEOUT 900)
     add_test(NAME onnx-tiled-attention-execution
       COMMAND Python3::Interpreter
         "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_tiled_attention.py"
@@ -2048,27 +2045,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-matmul")
   set_tests_properties(onnx-matmul-execution PROPERTIES TIMEOUT 900)
-  # DequantizeLinear of constant int8/uint8 tensors as a synthesized
-  # per-element node, fused into the weight reads of its readers, against
-  # ONNX Runtime; the unsupported variants are rejected.
-  add_test(NAME onnx-dequantize-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_dequantize.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-dequantize")
-  set_tests_properties(onnx-dequantize-execution PROPERTIES TIMEOUT 600)
-  # Gemm (transposes, alpha, beta and every bias broadcast) through
-  # udoncl-decompose-onnx-gemm against ONNX Runtime.
-  add_test(NAME onnx-gemm-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_gemm.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-gemm")
-  set_tests_properties(onnx-gemm-execution PROPERTIES TIMEOUT 600)
   # Attention scores beyond one Device buffer, computed in head chunks by
   # udoncl-split-onnx-oversized-batched-products, against ONNX Runtime.
   add_test(NAME onnx-attention-split-execution

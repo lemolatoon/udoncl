@@ -5,10 +5,12 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iomanip>
 #include <limits>
 #include <numeric>
@@ -49,9 +51,11 @@ protected:
                   float rtol,
                   const std::vector<std::filesystem::path> &deviceSources = {},
                   unsigned runtimeTimeout = 180,
-                  const std::string &variant = {}) {
+                  const std::string &variant = {},
+                  const std::string &texelFormat = "rgba32_float") {
     const OutputBinding outputs[] = {{"return_val", outputShape, atol, rtol}};
-    CheckPorts(name, inputs, outputs, deviceSources, runtimeTimeout, variant);
+    CheckPorts(name, inputs, outputs, deviceSources, runtimeTimeout, variant,
+               texelFormat);
   }
 
   void CheckPorts(const std::string &name, std::span<const OnnxInput> inputs,
@@ -59,9 +63,11 @@ protected:
                   const std::vector<std::filesystem::path> &deviceSources = {},
                   unsigned runtimeTimeout = 180,
                   const std::string &variant = {},
+                  const std::string &texelFormat = "rgba32_float",
                   bool omitIntermediateIR = false) {
     const auto source = sourceDirectory();
-    const auto directory = outputDirectory();
+    const auto directory = outputForFormat(texelFormat);
+    std::filesystem::create_directories(directory);
     const auto fixtures = source / "tests/native/onnx";
     ASSERT_FALSE(inputs.empty());
     ASSERT_LE(inputs.size(), 2u);
@@ -119,7 +125,7 @@ protected:
              "-o", hostMlir.string(), "--frontend", onnxFrontend().string(),
              "--lower-to-host", "--static-data-directory", staticData.string(),
              "--host-metadata", metadata.string(),
-             "--device-texel-format=rgba32_float"});
+             "--device-texel-format=" + texelFormat});
     ASSERT_EQ(result.exitCode, 0) << result;
 
     const auto file = llvm::MemoryBuffer::getFile(metadata.string());
@@ -149,7 +155,7 @@ protected:
 
     std::vector<std::string> artifactOptions = {
         "--host-mlir", hostMlir.string(), "--static-tensor-directory",
-        staticData.string(), "--device-texel-format=rgba32_float"};
+        staticData.string(), "--device-texel-format=" + texelFormat};
     if (omitIntermediateIR)
       artifactOptions.emplace_back("--omit-intermediate-ir");
     if (!deviceSources.empty()) {
@@ -176,8 +182,8 @@ protected:
         host, {"--base-mutable-handle-capacity", std::to_string(*capacity)},
         artifactOptions,
         {"-DUDONCL_AOT_ENABLE_ONNX=1", "-I", (onnxRuntime / "src").string()}, 1,
-        outputWords, inputFiles, runtimeTimeout));
-    CompareReference(inputs, outputs, outputWords);
+        outputWords, inputFiles, runtimeTimeout, {}, directory));
+    CompareReference(inputs, outputs, outputWords, directory);
   }
 
   void CheckReduceMean(
@@ -209,7 +215,7 @@ protected:
     const OnnxInput inputs[] = {{"x", inputShape, std::span<float>(data)}};
     const OutputBinding outputs[] = {{"y", outputShape, 0.0f, 0.0f}};
     CheckPorts("resize", inputs, outputs, {}, runtimeTimeout, variant,
-               omitIntermediateIR);
+               "rgba32_float", omitIntermediateIR);
   }
 
   void CheckNormalization(const std::string &variant,
@@ -244,10 +250,27 @@ protected:
     return sourceDirectory() / "libraries/udondnn/device/large_pointwise.cl";
   }
 
+  void CheckGemm(const std::string &variant, std::array<int64_t, 2> shape,
+                 const std::vector<size_t> &outputShape,
+                 const std::string &texelFormat = "rgba32_float") {
+    std::vector<float> values(shape[0] * shape[1]);
+    std::normal_distribution<float> distribution;
+    for (float &value : values)
+      value = distribution(random());
+    const std::array inputs{OnnxInput{"a", shape, std::span<float>(values)}};
+    CheckModel(
+        "gemm", inputs, outputShape, 1e-5f, 1e-4f,
+        {sourceDirectory() / "libraries/udonblas/device/arena_sgemm.cl",
+         sourceDirectory() / "libraries/udononnxoperators/device/reindex.cl",
+         OpTensorDeviceSource()},
+        variant == "linear" ? 480 : 240, variant, texelFormat);
+  }
+
   void CheckConvolution(const std::string &variant,
                         std::array<int64_t, 4> shape,
                         const std::vector<size_t> &outputShape,
-                        float tolerance = 1e-5f) {
+                        float tolerance = 1e-5f,
+                        const std::string &texelFormat = "rgba32_float") {
     const auto words = std::accumulate(shape.begin(), shape.end(), size_t{1},
                                        std::multiplies{});
     std::vector<float> values(words);
@@ -262,7 +285,49 @@ protected:
     if (variant == "bias")
       deviceSources.push_back(OpTensorDeviceSource());
     CheckModel("convolution", inputs, outputShape, tolerance, tolerance,
-               deviceSources, 240, variant);
+               deviceSources, 240, variant, texelFormat);
+  }
+
+  void CheckLibraryTexelFormats(
+      const std::vector<size_t> &shape, std::initializer_list<int64_t> kernels,
+      const std::function<void(const std::string &)> &run) {
+    const auto inputs = random();
+    auto runFormat = [&](const std::string &format) {
+      SCOPED_TRACE(format);
+      random() = inputs;
+      ASSERT_NO_FATAL_FAILURE(run(format));
+      const auto file = llvm::MemoryBuffer::getFile(
+          (outputForFormat(format) / "artifact/sync/manifest.json").string());
+      ASSERT_TRUE(file) << file.getError().message();
+      auto document = llvm::json::parse((*file)->getBuffer());
+      if (!document)
+        FAIL() << llvm::toString(document.takeError());
+      const auto *root = document->getAsObject();
+      ASSERT_NE(root, nullptr);
+      const auto *device = root->getObject("device");
+      ASSERT_NE(device, nullptr);
+      const auto *registered = device->getArray("kernels");
+      ASSERT_NE(registered, nullptr);
+      for (const int64_t id : kernels) {
+        const auto matches = [&](const llvm::json::Value &value) {
+          const auto *entry = value.getAsObject();
+          return entry && entry->getInteger("id") == id;
+        };
+        auto entry =
+            std::find_if(registered->begin(), registered->end(), matches);
+        ASSERT_NE(entry, registered->end()) << "Kernel " << id;
+        const auto *texture = entry->getAsObject()->getObject("target_texture");
+        ASSERT_NE(texture, nullptr) << "Kernel " << id;
+        EXPECT_TRUE(texture->getString("format") == format) << "Kernel " << id;
+      }
+    };
+    ASSERT_NO_FATAL_FAILURE(runFormat("rgba32_float"));
+    const auto packedFloats = Tensor<float>::Read(
+        outputForFormat("rgba32_float") / "sync-output.f32", shape);
+    ASSERT_NO_FATAL_FAILURE(runFormat("rgba8_unorm"));
+    const auto packedWords = Tensor<float>::Read(
+        outputForFormat("rgba8_unorm") / "sync-output.f32", shape);
+    EXPECT_TRUE(ExpectBitwiseEqual(packedFloats, packedWords));
   }
 
   void RejectConvolution(const std::string &variant, const char *diagnostic) {
@@ -313,11 +378,101 @@ protected:
                "pow_constant");
   }
 
+  void CheckDequantize(
+      const std::string &variant, const std::vector<int64_t> &inputShape,
+      const std::vector<size_t> &outputShape,
+      const std::vector<size_t> &weightShape,
+      const std::vector<size_t> &scaleShape, int32_t low, int32_t high,
+      bool hasZeroPoint, bool exactValues,
+      const std::vector<std::filesystem::path> &deviceSources = {}) {
+    const size_t inputWords = std::accumulate(
+        inputShape.begin(), inputShape.end(), size_t{1}, std::multiplies{});
+    const size_t weightWords = std::accumulate(
+        weightShape.begin(), weightShape.end(), size_t{1}, std::multiplies{});
+    const size_t scaleWords = std::accumulate(
+        scaleShape.begin(), scaleShape.end(), size_t{1}, std::multiplies{});
+    std::uniform_int_distribution<int32_t> quantized(low, high);
+    std::uniform_real_distribution<float> coefficients(0.002f, 0.03f);
+    std::vector<int32_t> weights(weightWords);
+    std::vector<float> scales(scaleWords), input(inputWords);
+    for (int32_t &value : weights)
+      value = quantized(random());
+    weights[0] = low;
+    weights[1] = high;
+    for (float &value : scales)
+      value = coefficients(random());
+    Tensor<int32_t>(weightShape, std::move(weights))
+        .Write(outputDirectory() / "weights.i32");
+    Tensor<float>(scaleShape, std::move(scales))
+        .Write(outputDirectory() / "scale.f32");
+    if (hasZeroPoint) {
+      std::vector<int32_t> zeros(scaleWords);
+      for (int32_t &value : zeros)
+        value = quantized(random());
+      Tensor<int32_t>(scaleShape, std::move(zeros))
+          .Write(outputDirectory() / "zero-point.i32");
+    }
+    if (!exactValues) {
+      std::normal_distribution<float> activations;
+      for (float &value : input)
+        value = activations(random());
+    }
+    const OnnxInput inputs[] = {{"x", inputShape, std::span<float>(input)}};
+    const OutputBinding outputs[] = {{"y", outputShape,
+                                      exactValues ? 0.0f : 1e-5f,
+                                      exactValues ? 0.0f : 1e-4f}};
+    CheckPorts("dequantize", inputs, outputs, deviceSources, 180, variant);
+  }
+
+  std::filesystem::path ArenaSgemmDeviceSource() {
+    return sourceDirectory() / "libraries/udonblas/device/arena_sgemm.cl";
+  }
+
+  void FillNormal(std::span<float> values) {
+    std::normal_distribution<float> distribution;
+    for (float &value : values)
+      value = distribution(random());
+  }
+
+  void CheckContribRotary(const std::string &variant, int64_t width) {
+    constexpr size_t positions = 128, halfHead = 32;
+    std::vector<float> cosine(positions * halfHead), sine(positions * halfHead);
+    for (size_t position = 0; position < positions; ++position)
+      for (size_t lane = 0; lane < halfHead; ++lane) {
+        const double angle = position / std::pow(1e6, double(lane) / halfHead);
+        const size_t index = position * halfHead + lane;
+        cosine[index] = static_cast<float>(std::cos(angle));
+        sine[index] = static_cast<float>(std::sin(angle));
+      }
+    Tensor<float>({positions, halfHead}, std::move(cosine))
+        .Write(outputDirectory() / "cos.f32");
+    Tensor<float>({positions, halfHead}, std::move(sine))
+        .Write(outputDirectory() / "sin.f32");
+    std::vector<float> data(width);
+    FillNormal(data);
+    std::array<int64_t, 1> position = {97};
+    const int64_t shape[] = {1, 1, width}, positionShape[] = {1, 1};
+    const OnnxInput inputs[] = {
+        {"x", shape, std::span<float>(data)},
+        {"position_ids", positionShape, std::span<int64_t>(position)}};
+    const OutputBinding outputs[] = {
+        {"rotated", {1, 1, static_cast<size_t>(width)}, 1e-6f, 1e-6f}};
+    CheckPorts(
+        "contrib", inputs, outputs,
+        {sourceDirectory() / "libraries/udononnxoperators/device/reindex.cl"},
+        180, variant);
+  }
+
 private:
+  std::filesystem::path outputForFormat(const std::string &format) const {
+    if (format == "rgba32_float")
+      return outputDirectory();
+    return outputDirectory() / format;
+  }
+
   void CompareReference(std::span<const OnnxInput> inputs,
                         std::span<const OutputBinding> outputs,
-                        size_t outputWords) {
-    const auto root = outputDirectory();
+                        size_t outputWords, const std::filesystem::path &root) {
     const auto results = runOnnxReference(root / "model.onnx", inputs);
     ASSERT_EQ(results.size(), outputs.size());
     const auto sync =
@@ -449,6 +604,56 @@ TEST_F(OnnxTest, DivideBroadcastInputs) {
   CheckModel("divide_broadcast", inputs, {2, 3, 4}, 0.0f, 1e-6f);
 }
 
+TEST_F(OnnxTest, GemmLinear) { CheckGemm("linear", {2, 32}, {2, 40}); }
+
+TEST_F(OnnxTest, GemmPlain) { CheckGemm("plain", {3, 24}, {3, 16}); }
+
+TEST_F(OnnxTest, GemmTransposedA) {
+  CheckGemm("transposed_a", {12, 5}, {5, 7});
+}
+
+TEST_F(OnnxTest, GemmBothTransposed) {
+  CheckGemm("both_transposed", {9, 4}, {4, 6});
+}
+
+TEST_F(OnnxTest, GemmScalarBias) {
+  CheckLibraryTexelFormats({4, 6}, {221, 234, 238},
+                           [&](const std::string &format) {
+                             CheckGemm("scalar_bias", {9, 4}, {4, 6}, format);
+                           });
+}
+
+TEST_F(OnnxTest, GemmFullBias) { CheckGemm("full_bias", {6, 20}, {6, 10}); }
+
+TEST_F(OnnxTest, GemmDiffusionTimeEmbedding) {
+  CheckGemm("time_embedding", {1, 320}, {1, 1280});
+}
+
+TEST_F(OnnxTest, TransposePreservesFloatBits) {
+  const std::array<int64_t, 4> shape{2, 6, 5, 7};
+  const std::vector<size_t> outputShape{2, 5, 6, 7};
+  std::vector<float> values(2 * 6 * 5 * 7);
+  std::normal_distribution<float> distribution;
+  for (float &value : values)
+    value = distribution(random());
+  values.front() = -0.0f;
+  const std::array inputs{OnnxInput{"x", shape, std::span<float>(values)}};
+  ASSERT_NO_FATAL_FAILURE(CheckLibraryTexelFormats(
+      outputShape, {238}, [&](const std::string &format) {
+        CheckModel("transpose", inputs, outputShape, 0.0f, 0.0f,
+                   {sourceDirectory() /
+                    "libraries/udononnxoperators/device/reindex.cl"},
+                   180, {}, format);
+      }));
+  const auto reference =
+      runOnnxReference(outputDirectory() / "model.onnx", inputs);
+  const Tensor<float> expected(
+      outputShape, std::get<std::vector<float>>(reference.at(0).data));
+  const auto sync =
+      Tensor<float>::Read(outputDirectory() / "sync-output.f32", outputShape);
+  EXPECT_TRUE(ExpectBitwiseEqual(sync, expected));
+}
+
 TEST_F(OnnxTest, MatMulBatchedBroadcast) {
   const std::array<int64_t, 3> leftShape{2, 3, 5};
   const std::array<int64_t, 3> rightShape{1, 5, 4};
@@ -464,6 +669,21 @@ TEST_F(OnnxTest, MatMulBatchedBroadcast) {
       OnnxInput{"weights", rightShape, std::span<float>(right)}};
   CheckModel("batched_matmul", inputs, {2, 3, 4}, 1e-5f, 1e-5f,
              {sourceDirectory() / "libraries/udonblas/device/arena_sgemm.cl"});
+}
+
+TEST_F(OnnxTest, MatMulBatchedLibraryTexelFormats) {
+  const std::array<int64_t, 4> shape{2, 3, 16, 32};
+  const std::vector<size_t> outputShape{2, 3, 16, 8};
+  std::vector<float> values(2 * 3 * 16 * 32);
+  std::normal_distribution<float> distribution;
+  for (float &value : values)
+    value = distribution(random());
+  const std::array inputs{OnnxInput{"x", shape, std::span<float>(values)}};
+  CheckLibraryTexelFormats(outputShape, {237}, [&](const std::string &format) {
+    CheckModel("batched_matmul", inputs, outputShape, 1e-5f, 1e-4f,
+               {sourceDirectory() / "libraries/udonblas/device/arena_sgemm.cl"},
+               240, "constant", format);
+  });
 }
 
 TEST_F(OnnxTest, ConvolutionStridedTwoBatches) {
@@ -499,7 +719,9 @@ TEST_F(OnnxTest, ConvolutionAsymmetricDilated) {
 }
 
 TEST_F(OnnxTest, ConvolutionBias) {
-  CheckConvolution("bias", {2, 4, 8, 8}, {2, 8, 8, 8});
+  CheckLibraryTexelFormats({2, 8, 8, 8}, {232}, [&](const std::string &format) {
+    CheckConvolution("bias", {2, 4, 8, 8}, {2, 8, 8, 8}, 1e-5f, format);
+  });
 }
 
 TEST_F(OnnxTest, RejectsGroupedConvolution) {
@@ -690,6 +912,114 @@ TEST_F(OnnxTest, PowBroadcastFractional) {
                               {"e", exponentShape, std::span<float>(e)}};
   CheckModel("elementwise", inputs, {64, 16}, 1e-6f, 2e-6f, {}, 180,
              "pow_fractional_exponents");
+}
+
+TEST_F(OnnxTest, DequantizeInt8ByNegativeAxis) {
+  CheckDequantize("per_axis_int8", {3, 5, 7}, {3, 5, 7}, {3, 5, 7}, {5}, -128,
+                  127, true, true);
+}
+
+TEST_F(OnnxTest, DequantizeUInt8ByFirstAxis) {
+  CheckDequantize("per_axis_uint8", {6, 2, 3, 3}, {6, 2, 3, 3}, {6, 2, 3, 3},
+                  {6}, 0, 255, true, true);
+}
+
+TEST_F(OnnxTest, DequantizeWithoutZeroPoint) {
+  CheckDequantize("no_zero_point", {5, 3, 3}, {5, 3, 3}, {5, 3, 3}, {}, -128,
+                  127, false, true);
+}
+
+TEST_F(OnnxTest, DequantizeOneElementScale) {
+  CheckDequantize("one_element_scale", {4, 9}, {4, 9}, {4, 9}, {1}, 0, 255,
+                  true, true);
+}
+
+TEST_F(OnnxTest, DequantizeInt8MatMulWeight) {
+  CheckDequantize("matmul_weight", {3, 40}, {3, 24}, {40, 24}, {24}, -128, 127,
+                  true, false, {ArenaSgemmDeviceSource()});
+}
+
+TEST_F(OnnxTest, DequantizeInt8ConvWeight) {
+  CheckDequantize("conv_weight", {1, 8, 48, 48}, {1, 8, 48, 48}, {8, 8, 3, 3},
+                  {8}, -127, 127, false, false);
+}
+
+TEST_F(OnnxTest, DequantizeBlockedInt4) {
+  CheckDequantize("blocked_int4", {96, 7}, {96, 7}, {96, 7}, {3, 7}, -8, 7,
+                  false, true);
+}
+
+TEST_F(OnnxTest, DequantizeBlockedUInt4ZeroPoint) {
+  CheckDequantize("blocked_uint4", {5, 48}, {5, 48}, {5, 48}, {5, 3}, 0, 15,
+                  true, true);
+}
+
+TEST_F(OnnxTest, DequantizeBlockedInt8PartialBlock) {
+  CheckDequantize("blocked_partial", {2, 10, 4}, {2, 10, 4}, {2, 10, 4},
+                  {2, 4, 4}, -128, 127, true, true);
+}
+
+TEST_F(OnnxTest, DequantizeBlockedInt4MatMulWeight) {
+  CheckDequantize("blocked_matmul", {3, 64}, {3, 24}, {64, 24}, {2, 24}, -8, 7,
+                  false, false, {ArenaSgemmDeviceSource()});
+}
+
+TEST_F(OnnxTest, ContribRmsNormAcrossHiddenAndHeadAxes) {
+  std::vector<float> data(2048), hiddenWeight(2048), headWeight(64);
+  FillNormal(data);
+  FillNormal(hiddenWeight);
+  FillNormal(headWeight);
+  for (float &value : data)
+    value *= 3.0f;
+  Tensor<float>({2048}, std::move(hiddenWeight))
+      .Write(outputDirectory() / "weight.f32");
+  Tensor<float>({64}, std::move(headWeight))
+      .Write(outputDirectory() / "head-weight.f32");
+  constexpr int64_t shape[] = {1, 1, 2048};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"normed", {1, 1, 2048}, 1e-6f, 1e-5f},
+                                   {"final", {1, 1, 2048}, 1e-6f, 1e-5f}};
+  CheckPorts("contrib", inputs, outputs,
+             {sourceDirectory() / "libraries/udonaten/device/arena_rms_norm.cl",
+              OpTensorDeviceSource()},
+             180, "simplified_layer_norm");
+}
+
+TEST_F(OnnxTest, ContribSplitFeedsTwoSeparateOutputs) {
+  std::vector<float> data(96);
+  FillNormal(data);
+  constexpr int64_t shape[] = {1, 1, 96};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"bx", {1, 32, 1}, 0.0f, 0.0f},
+                                   {"negated", {1, 32, 1}, 0.0f, 0.0f}};
+  CheckPorts("contrib", inputs, outputs, {}, 180, "split");
+}
+
+TEST_F(OnnxTest, ContribDepthwiseConvolutionWithCache) {
+  std::vector<float> past(192), position(64), weights(192);
+  FillNormal(past);
+  FillNormal(position);
+  FillNormal(weights);
+  Tensor<float>({64, 1, 3}, std::move(weights))
+      .Write(outputDirectory() / "weight.f32");
+  constexpr int64_t pastShape[] = {1, 64, 3}, positionShape[] = {1, 64, 1};
+  const OnnxInput inputs[] = {
+      {"past_conv", pastShape, std::span<float>(past)},
+      {"bx", positionShape, std::span<float>(position)}};
+  const OutputBinding outputs[] = {{"y", {1, 64, 1}, 1e-6f, 1e-6f},
+                                   {"present_conv", {1, 64, 3}, 0.0f, 0.0f}};
+  CheckPorts(
+      "contrib", inputs, outputs,
+      {sourceDirectory() / "libraries/udononnxoperators/device/reindex.cl"},
+      180, "depthwise_conv");
+}
+
+TEST_F(OnnxTest, ContribRotaryEmbeddingQueryHeads) {
+  CheckContribRotary("rotary_query", 2048);
+}
+
+TEST_F(OnnxTest, ContribRotaryEmbeddingKeyHeads) {
+  CheckContribRotary("rotary_key", 512);
 }
 
 TEST_F(OnnxTest, GraphOutputForwardsInput) {

@@ -61,6 +61,9 @@ enum class SiteContract {
   /// 128000 x 32). A fixed floor per dimension would combine the widest
   /// table with the longest one into a capacity no word-texel input holds.
   GatherAxis0,
+  /// Shorten the source only when every transpose site proves a permutation
+  /// over a dense shape whose product equals the number of words it emits.
+  StaticTranspose,
 };
 
 /// A guarded logical prefix in words. Packed dimensions read one or both
@@ -76,7 +79,21 @@ struct BufferWordLimit {
   std::vector<PackedU16Factor> packedU16ScaleFactors = {};
   std::optional<unsigned> zeroF32DisablesRead = std::nullopt;
   std::optional<StridedBatch> stridedBatch = std::nullopt;
+  std::optional<ConcatPartition> concatPartition = std::nullopt;
+  std::optional<SliceInput> sliceInput = std::nullopt;
 };
+
+BufferWordLimit concatInputLimit(unsigned buffer, ConcatPartition::Side side) {
+  BufferWordLimit limit{buffer, {3}};
+  limit.concatPartition = ConcatPartition{4, 5, 6, side};
+  return limit;
+}
+
+BufferWordLimit sliceInputLimit() {
+  BufferWordLimit limit{0, {2}};
+  limit.sliceInput = SliceInput{3, 4, 7, 10, 13};
+  return limit;
+}
 
 std::vector<BufferWordLimit> stridedSgemmWordLimits() {
   // Each transposed or untransposed input occupies the same dense matrix.
@@ -111,12 +128,19 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        "udonaten_arena_rms_norm_reduce",
        {},
        {{2, 1, 16384}, {3, 1, 4096}},
-       FragmentCost{1, {2}, {}}},
+       FragmentCost{1, {2}, {}},
+       SiteContract::Fixed,
+       // Every input sample comes from a complete normalized row below words.
+       {{0, {2}}}},
       {218,
        "udonaten_arena_rms_norm_finalize",
        {16384, 16384, 4096},
        {{4, 1, 16384}, {5, 1, 4096}, {7, 1, 1}},
-       FragmentCost{66, {4}, {}}},
+       FragmentCost{66, {4}, {}},
+       SiteContract::Fixed,
+       // The gid guard covers the data, and the affine weight uses gid % row.
+       // Retain the full partials surface shared with the reduction pass.
+       {{0, {4}}, {2, {5}}, {3, {4}}}},
       {219, "udononnx_matmul_nbits", {}, {}, std::nullopt},
       {220, "udononnx_gather_copy", {}, {}, std::nullopt},
       {221,
@@ -255,12 +279,16 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        "udononnx_transpose_f32",
        {131072},
        {{2, 1, 131072}, {3, 1, 5}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::StaticTranspose,
+       {{0, {2}}, {1, {2}}}},
       {239,
        "udononnx_slice_f32",
        {16384},
        {{2, 1, 16384}, {3, 1, 5}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       {sliceInputLimit(), {1, {2}}}},
       {240,
        "udononnx_expand_f32",
        {16384},
@@ -270,7 +298,11 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        "udononnx_concat2_f32",
        {16384, 16384},
        {{3, 1, 16384}, {4, 1, 16384}, {5, 1, 65535}, {6, 1, 65535}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       {concatInputLimit(0, ConcatPartition::Side::Left),
+        concatInputLimit(1, ConcatPartition::Side::Right),
+        {2, {3}}}},
       {242,
        "udononnx_gather_axis0_f32",
        {},
@@ -515,6 +547,53 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
   if (limit.zeroF32DisablesRead && access != "read")
     return dispatch.emitError(
         "Device float read guard requires a read argument");
+  if (limit.concatPartition) {
+    const auto &partition = *limit.concatPartition;
+    if (access != "read" || !isI32(partition.innerArgument) ||
+        !isI32(partition.leftArgument) || !isI32(partition.rightArgument))
+      return dispatch.emitError(
+          "Device Concat partition has invalid arguments");
+    const auto inner = constantArgument(dispatch, partition.innerArgument);
+    const auto left = constantArgument(dispatch, partition.leftArgument);
+    const auto right = constantArgument(dispatch, partition.rightArgument);
+    if ((inner && *inner <= 0) || (left && *left <= 0) ||
+        (right && *right <= 0) ||
+        (product && inner && left && right &&
+         !partition.words(*product, *inner, *left, *right)))
+      return dispatch.emitError("Device Concat partition has invalid extents");
+  }
+  if (limit.sliceInput) {
+    const auto &slice = *limit.sliceInput;
+    auto packedI32 = [&](unsigned first) {
+      return isI32(first) && isI32(first + 1) && isI32(first + 2);
+    };
+    if (access != "read" || !isI32(slice.rankArgument) ||
+        !packedI32(slice.sourceShapeArgument) ||
+        !packedI32(slice.destinationShapeArgument) ||
+        !packedI32(slice.startsArgument) || !packedI32(slice.stepsArgument))
+      return dispatch.emitError(
+          "Device Slice input has invalid shape arguments");
+    auto packedConstant =
+        [&](unsigned first) -> std::optional<SliceInput::PackedDimensions> {
+      const auto x = constantArgument(dispatch, first);
+      const auto y = constantArgument(dispatch, first + 1);
+      const auto z = constantArgument(dispatch, first + 2);
+      if (!x || !y || !z)
+        return std::nullopt;
+      return SliceInput::PackedDimensions{uint32_t(*x), uint32_t(*y),
+                                          uint32_t(*z)};
+    };
+    const auto rank = constantArgument(dispatch, slice.rankArgument);
+    const auto source = packedConstant(slice.sourceShapeArgument);
+    const auto destination = packedConstant(slice.destinationShapeArgument);
+    const auto starts = packedConstant(slice.startsArgument);
+    const auto steps = packedConstant(slice.stepsArgument);
+    if ((rank && (*rank <= 0 || *rank > 5)) ||
+        (product && rank && source && destination && starts && steps &&
+         !SliceInput::words(*product, *rank, *source, *destination, *starts,
+                            *steps)))
+      return dispatch.emitError("Device Slice input has invalid coordinates");
+  }
   if (limit.stridedBatch) {
     const auto count =
         constantArgument(dispatch, limit.stridedBatch->countArgument);
@@ -533,6 +612,41 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
     return dispatch.emitError(
         "guarded Device word count is outside its launch extent");
   return success();
+}
+
+FailureOr<bool> verifyStaticTransposeShape(runtime::DispatchOp dispatch) {
+  const auto words = constantArgument(dispatch, 2);
+  const auto rank = constantArgument(dispatch, 3);
+  const auto shape01 = constantArgument(dispatch, 4);
+  const auto shape23 = constantArgument(dispatch, 5);
+  const auto shape4 = constantArgument(dispatch, 6);
+  const auto permutation = constantArgument(dispatch, 7);
+  if (!words || !rank || !shape01 || !shape23 || !shape4 || !permutation)
+    return false;
+  if (*rank < 1 || *rank > 5 || *words <= 0)
+    return dispatch.emitError("invalid static Device transpose rank or length");
+  const uint32_t shape[] = {static_cast<uint32_t>(*shape01),
+                            static_cast<uint32_t>(*shape23),
+                            static_cast<uint32_t>(*shape4)};
+  const uint32_t axes = static_cast<uint32_t>(*permutation);
+  int64_t product = 1;
+  uint32_t seen = 0;
+  for (int64_t axis = 0; axis < *rank; ++axis) {
+    uint32_t dimension = (shape[axis / 2] >> ((axis % 2) * 16)) & 0xffffu;
+    if (!dimension || product > *words / dimension)
+      return dispatch.emitError(
+          "static Device transpose shape does not match its length");
+    product *= dimension;
+    const uint32_t inputAxis = (axes >> (axis * 3)) & 7u;
+    if (inputAxis >= *rank || (seen & (1u << inputAxis)))
+      return dispatch.emitError(
+          "static Device transpose axis map is not a permutation");
+    seen |= 1u << inputAxis;
+  }
+  if (product != *words)
+    return dispatch.emitError(
+        "static Device transpose shape does not match its length");
+  return true;
 }
 
 /// The capacity in bytes of every static Device allocation, by resource id.
@@ -840,6 +954,15 @@ struct DescribeUnityDeviceKernelsPass
         entry.push_back(
             builder.getNamedAttr("input_words", integers(inputWords)));
       if (!contract->bufferWordLimits.empty()) {
+        bool transposeReadsProven = true;
+        if (contract->site == SiteContract::StaticTranspose) {
+          for (runtime::DispatchOp dispatch : kernelSites.dispatches) {
+            auto proof = verifyStaticTransposeShape(dispatch);
+            if (failed(proof))
+              return failure();
+            transposeReadsProven &= *proof;
+          }
+        }
         auto packed = [&](ArrayRef<PackedU16Factor> factors) {
           SmallVector<Attribute> attributes;
           for (PackedU16Factor factor : factors) {
@@ -859,6 +982,8 @@ struct DescribeUnityDeviceKernelsPass
         };
         SmallVector<Attribute> limits;
         for (const auto &limit : contract->bufferWordLimits) {
+          if (!transposeReadsProven && limit.bufferArg == 0)
+            continue;
           for (runtime::DispatchOp dispatch : kernelSites.dispatches)
             if (failed(verifyBufferWordLimit(dispatch, limit, words)))
               return failure();
@@ -893,6 +1018,39 @@ struct DescribeUnityDeviceKernelsPass
                     builder.getNamedAttr(
                         "stride", integer(limit.stridedBatch->strideArgument)),
                 })));
+          if (limit.concatPartition) {
+            const auto &concat = *limit.concatPartition;
+            fields.push_back(builder.getNamedAttr(
+                "concat_partition",
+                builder.getDictionaryAttr({
+                    builder.getNamedAttr("inner",
+                                         integer(concat.innerArgument)),
+                    builder.getNamedAttr("left", integer(concat.leftArgument)),
+                    builder.getNamedAttr("right",
+                                         integer(concat.rightArgument)),
+                    builder.getNamedAttr(
+                        "side", builder.getStringAttr(
+                                    concat.side == ConcatPartition::Side::Left
+                                        ? "left"
+                                        : "right")),
+                })));
+          }
+          if (limit.sliceInput) {
+            const auto &slice = *limit.sliceInput;
+            fields.push_back(builder.getNamedAttr(
+                "slice_input",
+                builder.getDictionaryAttr({
+                    builder.getNamedAttr("rank", integer(slice.rankArgument)),
+                    builder.getNamedAttr("source_shape",
+                                         integer(slice.sourceShapeArgument)),
+                    builder.getNamedAttr(
+                        "destination_shape",
+                        integer(slice.destinationShapeArgument)),
+                    builder.getNamedAttr("starts",
+                                         integer(slice.startsArgument)),
+                    builder.getNamedAttr("steps", integer(slice.stepsArgument)),
+                })));
+          }
           limits.push_back(builder.getDictionaryAttr(fields));
         }
         entry.push_back(builder.getNamedAttr("buffer_word_limits",
