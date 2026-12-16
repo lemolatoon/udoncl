@@ -13,10 +13,13 @@
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
 #include <map>
 #include <optional>
@@ -25,6 +28,7 @@ using namespace mlir;
 namespace vrc {
 #define GEN_PASS_DEF_RESOLVEONNXMODELNAMESPASS
 #define GEN_PASS_DEF_RESOLVEONNXTENSORNAMESPASS
+#define GEN_PASS_DEF_SPECIALIZEONNXSESSIONCONSTRUCTORSPASS
 #include "VRC/Conversion/Passes.h.inc"
 namespace {
 namespace host = ::vrc::udonhl;
@@ -374,6 +378,90 @@ struct ResolveONNXTensorNamesPass
     }
     if (failedBind)
       signalPassFailure();
+  }
+};
+
+/// The C runtime forwards the model index to the linked graph switch. Keep
+/// its status checks and session bookkeeping, with the selected graph's
+/// constructor as the only allocation path in the specialized copy.
+struct SpecializeONNXSessionConstructorsPass
+    : impl::SpecializeONNXSessionConstructorsPassBase<
+          SpecializeONNXSessionConstructorsPass> {
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    auto models = getONNXModels(module);
+    if (failed(models))
+      return signalPassFailure();
+    if (!models->linked)
+      return;
+
+    SymbolTable symbols(module);
+    auto create = symbols.lookup<func::FuncOp>("udononnxCreateSessionAt");
+    auto dispatch = symbols.lookup<func::FuncOp>("udononnxGeneratedCreate");
+    if (!create || create.isExternal() || create.getNumArguments() != 4 ||
+        !create.getArgument(2).getType().isInteger(32) || !dispatch ||
+        dispatch.isExternal() || dispatch.getNumArguments() != 2 ||
+        !dispatch.getArgument(0).getType().isInteger(32))
+      return;
+    auto modelSwitch =
+        dyn_cast<cf::SwitchOp>(dispatch.getBody().front().getTerminator());
+    if (!modelSwitch || modelSwitch.getFlag() != dispatch.getArgument(0))
+      return;
+
+    auto forwardsModel = [&](func::CallOp call, func::FuncOp function) {
+      return call.getCallee() == dispatch.getSymName() &&
+             call.getNumOperands() == 2 &&
+             call.getOperand(0) == function.getArgument(2);
+    };
+    bool foundForwarding = false;
+    create.walk([&](func::CallOp call) {
+      foundForwarding |= forwardsModel(call, create);
+    });
+    if (!foundForwarding)
+      return;
+
+    SmallVector<std::pair<func::CallOp, int64_t>> fixedCalls;
+    module.walk([&](func::CallOp call) {
+      APInt model;
+      if (call.getCallee() == create.getSymName() &&
+          call.getNumOperands() == create.getNumArguments() &&
+          matchPattern(call.getOperand(2), m_ConstantInt(&model)) &&
+          !model.isNegative() && model.getZExtValue() < models->bindings.size())
+        fixedCalls.emplace_back(call, model.getZExtValue());
+    });
+    llvm::DenseMap<int64_t, func::FuncOp> variants;
+    for (auto [call, model] : fixedCalls) {
+      auto [variant, inserted] = variants.try_emplace(model);
+      if (inserted) {
+        std::string suffix = ".model" + std::to_string(model);
+        auto selectedDispatch = cast<func::FuncOp>(dispatch->clone());
+        selectedDispatch.setSymName(dispatch.getSymName().str() + suffix);
+        selectedDispatch.setPrivate();
+        symbols.insert(selectedDispatch);
+        OpBuilder builder(&selectedDispatch.getBody().front(),
+                          selectedDispatch.getBody().front().begin());
+        Value index = arith::ConstantIntOp::create(
+            builder, selectedDispatch.getLoc(), model, 32);
+        selectedDispatch.getArgument(0).replaceAllUsesWith(index);
+        RewritePatternSet patterns(module.getContext());
+        cf::SwitchOp::getCanonicalizationPatterns(patterns,
+                                                  module.getContext());
+        if (failed(
+                applyPatternsGreedily(selectedDispatch, std::move(patterns))))
+          return signalPassFailure();
+
+        auto selectedCreate = cast<func::FuncOp>(create->clone());
+        selectedCreate.setSymName(create.getSymName().str() + suffix);
+        selectedCreate.setPrivate();
+        symbols.insert(selectedCreate);
+        selectedCreate.walk([&](func::CallOp inner) {
+          if (forwardsModel(inner, selectedCreate))
+            inner.setCallee(selectedDispatch.getSymName());
+        });
+        variant->second = selectedCreate;
+      }
+      call.setCallee(variant->second.getSymName());
+    }
   }
 };
 } // namespace

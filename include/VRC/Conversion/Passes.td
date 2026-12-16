@@ -569,6 +569,11 @@ def ResolveONNXModelNamesPass : Pass<"vrc-resolve-onnx-model-names", "mlir::Modu
   }];
   let dependentDialects = ["mlir::arith::ArithDialect", "mlir::func::FuncDialect"];
 }
+def SpecializeONNXSessionConstructorsPass
+    : Pass<"vrc-specialize-onnx-session-constructors", "mlir::ModuleOp"> {
+  let summary = "Specialize linked ONNX constructors for statically named sessions";
+  let dependentDialects = ["mlir::arith::ArithDialect", "mlir::cf::ControlFlowDialect", "mlir::func::FuncDialect"];
+}
 def ResolveONNXTensorNamesPass : Pass<"vrc-resolve-onnx-tensor-names", "mlir::ModuleOp"> {
   let summary = "Fold the constant tensor names of UdonONNX binds into graph indices";
   let description = [{

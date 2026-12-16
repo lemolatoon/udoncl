@@ -16,6 +16,7 @@ void buildStaticDeviceResourceRequirementsPipeline(OpPassManager &manager) {
   // Each UdonONNX session names one model, and each bind one graph tensor.
   manager.addPass(createResolveONNXModelNamesPass());
   manager.addPass(createResolveONNXTensorNamesPass());
+  manager.addPass(createSpecializeONNXSessionConstructorsPass());
   manager.addPass(createDiscoverStaticDeviceResourcesPass());
   manager.addPass(createPlanStaticDeviceResourceContextSpecializationPass());
   manager.addPass(createSpecializeStaticAllocationContextsPass());
