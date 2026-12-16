@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "profile": "gather-f32",
+  "words": 16384,
+  "kernel": "udononnx_gather_block_quantized_q4",
+  "kernel_id": 251,
+  "input_words": [
+    128,
+    16777216,
+    4194304,
+    524288
+  ],
+  "argument_bounds": [
+    {
+      "index": 5,
+      "min": 1,
+      "max": 2048
+    },
+    {
+      "index": 6,
+      "min": 32,
+      "max": 2048
+    },
+    {
+      "index": 7,
+      "min": 1,
+      "max": 65536
+    }
+  ],
+  "argument_kinds": [
+    "buffer",
+    "buffer",
+    "buffer",
+    "buffer",
+    "buffer",
+    "i32",
+    "i32",
+    "i32"
+  ],
+  "global_size": [
+    16384,
+    1,
+    1
+  ],
+  "local_size": [
+    1,
+    1,
+    1
+  ],
+  "global_offset": [
+    0,
+    0,
+    0
+  ]
+}

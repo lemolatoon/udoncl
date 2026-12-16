@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "profile": "gather-f32",
+  "words": 32768,
+  "kernel": "large_2d",
+  "kernel_id": 25,
+  "global_size": [
+    8192,
+    4,
+    1
+  ],
+  "local_size": [
+    1,
+    1,
+    1
+  ],
+  "global_offset": [
+    0,
+    0,
+    0
+  ]
+}

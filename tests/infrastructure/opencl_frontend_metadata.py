@@ -93,12 +93,6 @@ for name, kernel, spaces, types in [
         native_ir = '\n'.join(line for line in result.stdout.splitlines()
                               if 'vrc.frontend' not in line)
         assert 'kernel_arg_type' not in native_ir
-        # The scalar pass must not silently pretend this GPU program is recovered.
-        rejected = subprocess.run([vrc_opt, '--vrc-raise-llvm-to-scalar', mlir_file],
-                                  text=True, capture_output=True)
-        assert rejected.returncode != 0
-        assert 'cannot raise' in rejected.stderr
-        assert not rejected.stdout
         report['cases'].append({
             'source': name, 'variant': variant, 'import': 'pass',
             'kernel_arg_metadata_native_import': False,
@@ -106,7 +100,6 @@ for name, kernel, spaces, types in [
             'defined_functions': [f['name'] for f in body],
             'optnone': any('optnone' in f['attributes'] for f in body),
             'has_phi': ' = phi ' in document['source_llvm_ir'],
-            'scalar_raise': 'explicitly rejected (GPU/memory recovery pending)',
         })
 (output / 'report.json').write_text(json.dumps(report, indent=2))
-print('6 OpenCL import/metadata cases passed; GPU programs explicitly rejected by scalar raising')
+print('6 OpenCL import/metadata cases passed')

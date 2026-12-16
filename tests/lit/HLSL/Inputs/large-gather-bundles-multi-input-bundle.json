@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "profile": "gather-f32",
+  "words": 16,
+  "kernel": "add_scaled",
+  "kernel_id": 25,
+  "global_size": [
+    16,
+    1,
+    1
+  ],
+  "local_size": [
+    1,
+    1,
+    1
+  ],
+  "global_offset": [
+    0,
+    0,
+    0
+  ],
+  "input_words": [
+    32,
+    64
+  ]
+}

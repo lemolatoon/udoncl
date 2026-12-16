@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "profile": "gather-f32",
+  "words": 131072,
+  "kernel": "udononnx_matmul_nbits_q4",
+  "kernel_id": 235,
+  "input_words": [
+    22528,
+    22528000,
+    5632000,
+    131072
+  ],
+  "argument_bounds": [
+    {
+      "index": 5,
+      "min": 1,
+      "max": 4
+    },
+    {
+      "index": 6,
+      "min": 1,
+      "max": 32000
+    },
+    {
+      "index": 7,
+      "min": 1,
+      "max": 5632
+    },
+    {
+      "index": 8,
+      "min": 0,
+      "max": 176
+    },
+    {
+      "index": 9,
+      "min": 1,
+      "max": 64
+    },
+    {
+      "index": 10,
+      "min": 0,
+      "max": 64
+    }
+  ],
+  "argument_kinds": [
+    "buffer",
+    "buffer",
+    "buffer",
+    "buffer",
+    "buffer",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+  ],
+  "global_size": [
+    8192,
+    16,
+    1
+  ],
+  "local_size": [
+    1,
+    1,
+    1
+  ],
+  "global_offset": [
+    0,
+    0,
+    0
+  ]
+}

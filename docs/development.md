@@ -288,12 +288,14 @@ and need the Visual Studio SDK environment in that session.
 ctest --preset udoncl
 ```
 
-`ctest --preset udoncl` also runs the Clang OpenCL import matrix and native
-recovery differential tests. It uses tools from the selected SDK, never system
-Clang/opt from PATH. IR, sidecars, command logs and the OpenCL report are retained
-in `build/udoncl/tests/opencl`; recovery artifacts are in `build/udoncl/tests/recovery`.
-Memory test IR, native executables, diagnostics and reports are saved under
-`build/udoncl/tests/memory`.
+The `opencl-frontend-metadata` infrastructure test checks the pinned Clang
+and the LLVM importer. It retains IR, metadata, and command logs under
+`build/udoncl/tests/opencl`. The `mlir-lit` suite covers individual MLIR
+transformations and diagnostics, including LLVM recovery. Compiler
+roundtrip outputs are under `build/udoncl/tests/lit`.
+
+To run the complete pass suite after building, use
+`ctest --preset udoncl -R '^mlir-lit$' --no-tests=error`.
 
 ### Triton tests
 

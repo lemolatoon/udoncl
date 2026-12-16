@@ -36,26 +36,11 @@ if(NOT TARGET FileCheck)
   target_link_libraries(FileCheck PRIVATE LLVMFileCheck LLVMSupport)
   vrc_configure_target(FileCheck)
 endif()
-add_executable(host-storage-allocation-test
-  analysis/host_storage_allocation.cpp)
-target_link_libraries(host-storage-allocation-test PRIVATE
-  VRCAnalysisHostStorage)
-vrc_configure_target(host-storage-allocation-test)
-add_test(NAME host-storage-allocation
-  COMMAND host-storage-allocation-test)
-add_executable(onnx-attention-tile-device-test
-  analysis/onnx_attention_tile_device.cpp)
-target_include_directories(onnx-attention-tile-device-test PRIVATE
-  "${PROJECT_SOURCE_DIR}/lib/Conversion/ONNXToUdonHost")
-target_link_libraries(onnx-attention-tile-device-test PRIVATE
-  VRCONNXToUdonHost VRCConversionDevice VRCTargetHLSL)
-vrc_configure_target(onnx-attention-tile-device-test)
-add_test(NAME onnx-attention-tile-device
-  COMMAND onnx-attention-tile-device-test)
-add_executable(artifact-placement-test artifact/placement.cpp)
+add_executable(artifact-placement-test infrastructure/artifact_placement.cpp)
 target_link_libraries(artifact-placement-test PRIVATE VRCDialectArtifact MLIRParser)
 vrc_configure_target(artifact-placement-test)
 add_test(NAME artifact-placement COMMAND artifact-placement-test)
+set_tests_properties(artifact-placement PROPERTIES LABELS infrastructure)
 file(READ
   "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/device/matmul_nbits.cl"
   _UDONONNX_TEST_DEVICE_SOURCE)
@@ -340,6 +325,7 @@ vrc_find_test_tool(VRC_TEST_MLIR_TRANSLATE mlir-translate)
 add_test(NAME mlir-lit
   COMMAND "${CMAKE_COMMAND}" -E env
     "UDONCL_LIT_VRC_OPT=$<TARGET_FILE:vrc-opt>"
+    "UDONCL_LIT_VRCCL=$<TARGET_FILE:vrccl>"
     "UDONCL_LIT_VRC_TRANSLATE=$<TARGET_FILE:vrc-translate>"
     "UDONCL_LIT_FILECHECK=$<TARGET_FILE:FileCheck>"
     "UDONCL_LIT_CLANG=${VRC_TEST_CLANG}"
@@ -353,45 +339,18 @@ add_test(NAME opencl-frontend-metadata
     "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_OPT}"
     "${PROJECT_BINARY_DIR}/tests/opencl"
 )
-add_test(NAME host-runtime-lowering
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
-    $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
-    "${PROJECT_BINARY_DIR}/tests/host-runtime"
+add_test(NAME unity-host-artifact-abi
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/unity_host_artifact_abi.py"
+    $<TARGET_FILE:vrccl>
+    "${PROJECT_BINARY_DIR}/tests/unity-host-artifact-abi"
 )
+set_tests_properties(unity-host-artifact-abi PROPERTIES LABELS infrastructure)
 add_test(NAME c-boundary-example
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/c_example.py"
     $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
     "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/c-boundary"
-)
-add_test(NAME udononnx-matmul-nbits-q4-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udononnx_matmul_nbits_q4_bundle.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/udononnx-matmul-nbits-q4"
-)
-add_test(NAME udonblas-arena-sgemm-variants-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udonblas_arena_sgemm_variants_bundle.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/udonblas-arena-sgemm-variants"
-)
-add_test(NAME udononnx-gather-block-quantized-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udononnx_gather_block_quantized_bundle.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/udononnx-gather-block-quantized"
-)
-add_test(NAME unity-synthesized-kernel-bundle
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/unity_synthesized_dispatch.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/unity-synthesized-kernel"
-)
-add_test(NAME unity-device-texture-layout
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/device_layout_chain.py"
-    $<TARGET_FILE:vrccl> "${PROJECT_BINARY_DIR}/tests/unity-device-texture-layout"
 )
 set(device_texture_transpose_renderer)
 if(TARGET VRCNativeOpenCLRuntime)
@@ -421,12 +380,6 @@ add_test(NAME artifact-checkpoint
     "${PROJECT_BINARY_DIR}/tests/artifact-checkpoint"
 )
 set_tests_properties(artifact-checkpoint PROPERTIES TIMEOUT 300)
-add_test(NAME unity-device-kernel-derivation
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/unity_device_kernel_derivation.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/unity-device-kernel-derivation"
-)
 if(TARGET VRCTritonToGather)
   add_test(NAME triton-multi-output
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/multi_output.py"
@@ -453,29 +406,6 @@ add_test(NAME opencl-user-kernel-declarations
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/opencl_user_kernels.py"
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
     "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-declarations"
-)
-add_test(NAME large-gather-device-lowering
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/large_gather.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/large-gather"
-)
-add_test(NAME udondnn-large-pooling-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udondnn_large_pooling.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/udondnn-large-pooling"
-)
-add_test(NAME udondnn-large-convolution-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udondnn_large_convolution.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/udondnn-large-convolution"
-)
-add_test(NAME udondnn-large-pointwise-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udondnn_large_pointwise.py"
-    $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-    "${PROJECT_BINARY_DIR}/tests/udondnn-large-pointwise"
 )
 add_test(NAME tinyllama-real-onnx-oracle
   COMMAND Python3::Interpreter

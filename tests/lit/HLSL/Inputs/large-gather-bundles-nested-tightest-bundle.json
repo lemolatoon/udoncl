@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "profile": "gather-f32",
+  "words": 16,
+  "kernel": "nested_guard",
+  "kernel_id": 29,
+  "global_size": [
+    16,
+    1,
+    1
+  ],
+  "local_size": [
+    1,
+    1,
+    1
+  ],
+  "global_offset": [
+    0,
+    0,
+    0
+  ],
+  "input_words": [
+    8
+  ],
+  "argument_bounds": [
+    {
+      "index": 2,
+      "min": 1,
+      "max": 16
+    },
+    {
+      "index": 3,
+      "min": 1,
+      "max": 8
+    }
+  ]
+}

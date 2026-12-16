@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "profile": "gather-f32",
+  "words": 16384,
+  "kernel": "udondnn_large_convolution_forward",
+  "kernel_id": 232,
+  "global_size": [
+    8192,
+    2,
+    1
+  ],
+  "local_size": [
+    1,
+    1,
+    1
+  ],
+  "global_offset": [
+    0,
+    0,
+    0
+  ]
+}

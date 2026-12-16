@@ -2,10 +2,9 @@
 
 Date: 2026-11-17
 
-This document records the current codebase structure, the actual MLIR
-transformation paths, the tests that protect them, and a staged boundary for a
-large refactor. It describes the repository as it exists today. It is not a
-replacement for the feature plans in the repository.
+This document records the repository at the November 2026 refactor baseline.
+For the current test layers and layout, see
+[ADR 0006](../adr/0006-separate-pass-native-device-and-unity-host-tests.md).
 
 ## Executive summary
 
@@ -1301,8 +1300,8 @@ schema-versioned compatibility path only.
 
 ### Native and Python tests
 
-`tests/CMakeLists.txt` is the current inventory and registers more than one
-hundred tests. The major groups are:
+At this baseline, `tests/CMakeLists.txt` registered more than one
+hundred tests. Its major groups were:
 
 | Group | Main locations | Contract |
 |---|---|---|

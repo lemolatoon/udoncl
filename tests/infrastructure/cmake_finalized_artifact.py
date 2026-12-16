@@ -165,7 +165,7 @@ endif()
     fallback = build / 'partition-fallback'
     warning = run(
         args.cmake, f'-DUDONCL_COMPILER={compiler}',
-        f'-DUDONCL_HOST_MLIR={ROOT / "tests/boundary/device_partition_broadcast.mlir"}',
+        f'-DUDONCL_HOST_MLIR={ROOT / "tests/infrastructure/fixtures/device-partition-broadcast.mlir"}',
         '-DUDONCL_RUNTIME_VALIDATION=OFF',
         f'-DUDONCL_OUTPUT_DIRECTORY={fallback}', f'-DUDONCL_BUILD_ROOT={build}',
         '-DUDONCL_DEVICE_TEXEL_FORMAT=rgba32_float',
