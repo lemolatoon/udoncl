@@ -13,7 +13,7 @@ Differing existing bundle content is refused, so use a fresh output directory
 after changing the source. Identical output can be reused.
 
 Without Make, run `cmake --preset udoncl`, `python scripts/build.py`, then
-`python tests/fixtures/c-boundary/run.py`. On Windows use Developer PowerShell; the
+`python tests/infrastructure/fixtures/c-boundary/run.py`. On Windows use Developer PowerShell; the
 script handles `.exe`. With Make, `PYTHON=python` selects the Python command.
 For a custom build, pass `--build-dir path/to/build` to the script. It locates
 Clang from that build's `LLVM_DIR`, keeping it consistent with linked LLVM/MLIR.
@@ -70,7 +70,7 @@ build/udoncl/tools/vrc-opt/udoncl-opt --pass-pipeline="builtin.module(vrc-recove
 The script invokes this compiler mode after Clang (add `.exe` on Windows):
 
 ```text
-build/udoncl/tools/vrccl/udonclc --emit-llvm-boundary-bundle tests/fixtures/c-boundary/boundary.json --host-llvm build/c-boundary/host.ll --device-llvm build/c-boundary/device.ll -o build/c-boundary/manual-bundle
+build/udoncl/tools/vrccl/udonclc --emit-llvm-boundary-bundle tests/infrastructure/fixtures/c-boundary/boundary.json --host-llvm build/c-boundary/host.ll --device-llvm build/c-boundary/device.ll -o build/c-boundary/manual-bundle
 ```
 
 Scope: one configured kernel, (__global float*, float), one direct f32 store,

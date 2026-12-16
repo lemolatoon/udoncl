@@ -4,7 +4,7 @@ project(udoncl_hello_validation LANGUAGES NONE)
 find_package(UdonCL 0.1 REQUIRED CONFIG)
 find_package(UdonTokenizers 0.1 REQUIRED CONFIG)
 
-set(hello_source "${CMAKE_CURRENT_SOURCE_DIR}/../../../examples/hello-kernel")
+set(hello_source "${CMAKE_CURRENT_SOURCE_DIR}/../../../../examples/hello-kernel")
 udoncl_add_host_library(hello_host
   "${hello_source}/host.c"
   "${hello_source}/host_support.c"

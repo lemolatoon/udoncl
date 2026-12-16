@@ -63,7 +63,7 @@ def build_unity(compiler, clang, llvm_link, device, output, case, rows):
         return output
 
     program = compile_c(
-        ROOT / "tests/fixtures/onnx_tiled_attention_host.c", "program", f"-DQUERY_ROWS={rows}"
+        ROOT / "tests/infrastructure/fixtures/onnx_tiled_attention_host.c", "program", f"-DQUERY_ROWS={rows}"
     )
     sessions = compile_c(ROOT / "libraries/udononnxruntime/src/udononnxruntime.c", "sessions")
     host = root / "host.bc"

@@ -46,7 +46,7 @@ run(
         "-ffp-contract=off",
         "-S",
         "-emit-llvm",
-        root / "tests/fixtures/mnist_cnn/device.cl",
+        root / "tests/infrastructure/fixtures/mnist_cnn/device.cl",
         "-o",
         ir,
     ]

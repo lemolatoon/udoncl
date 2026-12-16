@@ -315,7 +315,7 @@ def tinyllama_chat_oracle_turns(oracle: Path) -> int:
 
 
 def prepare_tinyllama_focused_case(root: Path, build: Path, case: str):
-    entry = root / "tests/focused" / f"tinyllama_{case}.py"
+    entry = root / "tests/unity" / f"tinyllama_{case}.py"
     with tempfile.TemporaryDirectory(prefix=f"udoncl-{case}-", dir=build) as temporary:
         result_path = Path(temporary) / "result.json"
         run(
@@ -1631,7 +1631,7 @@ def main():
         type=Path,
         help=(
             "focused diagnosis only: run the two-turn Unity test of the "
-            "tests/fixtures/tinyllama-chat artifact"
+            "tests/infrastructure/fixtures/tinyllama-chat artifact"
         ),
     )
     parser.add_argument(

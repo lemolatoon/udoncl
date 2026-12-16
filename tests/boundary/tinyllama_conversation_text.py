@@ -534,7 +534,7 @@ harness.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 executable = output / ("conversation_text_test.exe" if os.name == "nt" else "conversation_text_test")
 sources = [
     harness,
-    root / "tests/fixtures/onnx-transformer-tiny/conversation_text.c",
+    root / "tests/infrastructure/fixtures/onnx-transformer-tiny/conversation_text.c",
     generated / "tinyllama_tokenizer.c",
     root / "libraries/udontokenizers/src/udontokenizers.c",
 ]
@@ -542,7 +542,7 @@ includes = [
     root / "third_party/OpenCL-Headers",
     root / "include",
     root / "libraries/udontokenizers/include",
-    root / "tests/fixtures/onnx-transformer-tiny",
+    root / "tests/infrastructure/fixtures/onnx-transformer-tiny",
     generated,
 ]
 if compiler_path.name.lower() in ("cl", "cl.exe"):

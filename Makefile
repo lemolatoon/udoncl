@@ -21,18 +21,18 @@ test: build
 example: example-opencl
 
 example-c-boundary: build
-	$(PYTHON) tests/fixtures/c-boundary/run.py --build-dir "$(BUILD_DIR)" --output "$(BOUNDARY_OUTPUT)"
+	$(PYTHON) tests/infrastructure/fixtures/c-boundary/run.py --build-dir "$(BUILD_DIR)" --output "$(BOUNDARY_OUTPUT)"
 
 example-native-fragment: build
-	$(PYTHON) tests/fixtures/native-fragment/run.py --build-dir "$(BUILD_DIR)" --output "$(NATIVE_OUTPUT)"
+	$(PYTHON) tests/infrastructure/fixtures/native-fragment/run.py --build-dir "$(BUILD_DIR)" --output "$(NATIVE_OUTPUT)"
 
 example-opencl: build
-	$(PYTHON) tests/fixtures/opencl-host/run.py --build-dir "$(BUILD_DIR)" --output "$(OPENCL_OUTPUT)"
+	$(PYTHON) tests/infrastructure/fixtures/opencl-host/run.py --build-dir "$(BUILD_DIR)" --output "$(OPENCL_OUTPUT)"
 
 MD_OUTPUT ?= build/md-crystal
 .PHONY: example-md md-view
 example-md: build
-	$(PYTHON) tests/fixtures/md-crystal/run.py --build-dir "$(BUILD_DIR)" --output "$(MD_OUTPUT)"
+	$(PYTHON) tests/infrastructure/fixtures/md-crystal/run.py --build-dir "$(BUILD_DIR)" --output "$(MD_OUTPUT)"
 
 md-view: build
-	$(PYTHON) tests/fixtures/md-crystal/run.py --build-dir "$(BUILD_DIR)" --output "$(MD_OUTPUT)" --serve
+	$(PYTHON) tests/infrastructure/fixtures/md-crystal/run.py --build-dir "$(BUILD_DIR)" --output "$(MD_OUTPUT)" --serve

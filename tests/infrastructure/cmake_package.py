@@ -277,7 +277,7 @@ def main():
 
     hello_source = args.source.resolve()
     repository = Path(__file__).resolve().parents[2]
-    fixtures = repository / 'tests/fixtures'
+    fixtures = repository / 'tests/infrastructure/fixtures'
     output = args.output.resolve()
     if output.exists():
         shutil.rmtree(output)

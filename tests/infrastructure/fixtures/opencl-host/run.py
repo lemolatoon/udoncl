@@ -10,7 +10,7 @@ import sys
 
 
 def main():
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=root / 'build/udoncl')
     parser.add_argument('--output', type=Path, default=root / 'build/opencl-host')
@@ -93,7 +93,7 @@ def main():
             if shutil.which('spirv-val'): run([shutil.which('spirv-val'),binary])
         fragment,vertex=output/'fragment.spv',output/'vertex.spv'
     runtime_build=output/'runtime-build'
-    run(['cmake','--fresh','-S',root/'tests/fixtures/opencl-host','-B',runtime_build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
+    run(['cmake','--fresh','-S',root/'tests/infrastructure/fixtures/opencl-host','-B',runtime_build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
          '-DUDONCL_ORIGINAL_HOST_OBJECT='+original_obj.as_posix(),'-DUDONCL_BUILD_RUNTIME_TESTS='+('ON' if args.test_runtime else 'OFF'),'-DUDONCL_HOST_OBJECT='+host_obj.as_posix(),'-DUDONCL_ORACLE_OBJECT='+oracle_obj.as_posix(),'-DUDONCL_BINDINGS_DIR='+output.as_posix()])
     run([sys.executable,root/'scripts/build.py','--build-dir',runtime_build])
     stdout=run([runtime_build/('opencl-host'+suffix),fragment,vertex])

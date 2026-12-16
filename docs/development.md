@@ -272,7 +272,7 @@ the generated `kernels/*.hlsl` / `*.shader`. Its manifest has
 `ready_for_unity: false`; the bundle is a debug artifact for inspecting the
 recovered Host/Device boundary and cannot be imported into Unity. Use
 `udoncl_add_unity_library` for importable artifacts. The `hello-artifact`
-target of the [SDK test fixture](../tests/fixtures/hello-kernel) builds a
+target of the [SDK test fixture](../tests/infrastructure/fixtures/hello-kernel) builds a
 boundary bundle. Its contents are described in
 [architecture/compiler-status.md](architecture/compiler-status.md#hostdevice-boundary-bundle)
 and [boundary.md](boundary.md).

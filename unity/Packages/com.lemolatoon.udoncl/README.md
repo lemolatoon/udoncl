@@ -32,7 +32,7 @@ imports these artifacts through **Tools → udoncl → Import Artifacts...**.
 
 The **ONNX MNIST** Package Sample classifies a hand-drawn digit with the
 MNIST binding; the **TinyLlama Chat** and **LFM2 Chat** Package Samples chat
-through bindings built from `tests/fixtures/tinyllama-chat` and
+through bindings built from `tests/infrastructure/fixtures/tinyllama-chat` and
 `examples/lfm2-chat`, respectively. The **Water MD** Package Sample melts an ice block
 of 4096 water molecules simulated by `examples/water-md` with the players'
 hands, drawing the molecules straight from the binding's Device buffers.

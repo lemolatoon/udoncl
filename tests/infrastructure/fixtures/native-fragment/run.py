@@ -10,11 +10,11 @@ import sys
 
 
 def main():
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=root / 'build/udoncl')
     parser.add_argument('--output', type=Path, default=root / 'build/native-fragment')
-    parser.add_argument('--source-dir', type=Path, default=root / 'tests/fixtures/c-boundary')
+    parser.add_argument('--source-dir', type=Path, default=root / 'tests/infrastructure/fixtures/c-boundary')
     args = parser.parse_args()
     args.output = args.output.resolve()
     args.build_dir = args.build_dir.resolve()
@@ -50,7 +50,7 @@ def main():
     upstream_opt = sdk / 'bin' / ('mlir-opt' + suffix)
     upstream_translate = sdk / 'bin' / ('mlir-translate' + suffix)
     opt = args.build_dir / 'tools/vrc-opt' / ('udoncl-opt' + suffix)
-    run([sys.executable, root / 'tests/fixtures/c-boundary/run.py', '--build-dir', args.build_dir,
+    run([sys.executable, root / 'tests/infrastructure/fixtures/c-boundary/run.py', '--build-dir', args.build_dir,
          '--source-dir', args.source_dir, '--output', args.output / 'compile'])
     bundle = args.output / 'compile/bundle'
     native_mlir = args.output / 'host.native.mlir'
@@ -104,7 +104,7 @@ def main():
             if validator: run([validator, binary])
         fragment, vertex = args.output / 'fragment.spv', args.output / 'vertex.spv'
     runtime_build = args.output / 'runtime-build'
-    run(['cmake', '--fresh', '-S', root / 'tests/fixtures/native-fragment', '-B', runtime_build, '-G', 'Ninja',
+    run(['cmake', '--fresh', '-S', root / 'tests/infrastructure/fixtures/native-fragment', '-B', runtime_build, '-G', 'Ninja',
          '-DCMAKE_BUILD_TYPE=Release', '-DUDONCL_HOST_OBJECT=' + host_object.as_posix(),
          '-DUDONCL_ORACLE_OBJECT=' + oracle_object.as_posix(), '-DUDONCL_BINDINGS_DIR=' + args.output.as_posix()])
     run([sys.executable, root / 'scripts/build.py', '--build-dir', runtime_build])

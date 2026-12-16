@@ -18,7 +18,7 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(VALIDATOR)
 
 
-# The default Context Capacity of tests/fixtures/onnx-transformer-tiny.
+# The default Context Capacity of tests/infrastructure/fixtures/onnx-transformer-tiny.
 CAPACITY = 512
 
 
@@ -157,7 +157,7 @@ class TinyLlamaConversationArtifactValidatorTests(unittest.TestCase):
         precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
         oracle = (ROOT / "tests/boundary/tinyllama_real_onnx.py").read_text(
             encoding="utf-8")
-        cmake = (ROOT / "tests/fixtures/onnx-transformer-tiny/CMakeLists.txt").read_text(
+        cmake = (ROOT / "tests/infrastructure/fixtures/onnx-transformer-tiny/CMakeLists.txt").read_text(
             encoding="utf-8")
         name = "GeneratedUSharpBindingMatchesM1StepOutputs"
         self.assertIn(f"IEnumerator {name}()", source)
@@ -455,7 +455,7 @@ class TinyLlamaConversationArtifactValidatorTests(unittest.TestCase):
             encoding="utf-8")
         assembly = (package / "AssemblyInfo.cs").read_text(encoding="utf-8")
         precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
-        cmake = (ROOT / "tests/fixtures/onnx-transformer-tiny/CMakeLists.txt").read_text(
+        cmake = (ROOT / "tests/infrastructure/fixtures/onnx-transformer-tiny/CMakeLists.txt").read_text(
             encoding="utf-8")
         name = "GeneratedUSharpBindingAnswersChatPromptWithText"
         self.assertIn(f"IEnumerator {name}()", source)

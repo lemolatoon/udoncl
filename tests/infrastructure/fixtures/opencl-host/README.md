@@ -13,7 +13,7 @@ Without Make (including Windows Developer PowerShell):
 ```text
 cmake --preset udoncl
 python scripts/build.py
-python tests/fixtures/opencl-host/run.py
+python tests/infrastructure/fixtures/opencl-host/run.py
 ```
 
 The native executable runs this ordinary OpenCL Host C sequence from `host.c`:

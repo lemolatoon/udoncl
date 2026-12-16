@@ -346,7 +346,7 @@ available as a Package Sample:
 
 ### Write your own Host C and OpenCL C kernel (SAXPY)
 
-This tutorial builds the [SAXPY test fixture](tests/fixtures/saxpy/README.md)
+This tutorial builds the [SAXPY test fixture](tests/infrastructure/fixtures/saxpy/README.md)
 from source, imports it into Unity, and calls it from your own
 UdonSharpBehaviour. The kernel computes `result[i] = alpha * x[i] + y[i]` on
 the GPU, first for 16 elements and then, with new inputs, for all 32. Build the compiler first as described in
@@ -357,7 +357,7 @@ the GPU, first for 16 elements and then, with new inputs, for all 32. Build the 
 A UdonCL project has three inputs: an OpenCL C kernel, Host C that launches
 it and describes the public U# API, and a `CMakeLists.txt`.
 
-**The OpenCL C kernel** ([`saxpy.cl`](tests/fixtures/saxpy/saxpy.cl)). The current
+**The OpenCL C kernel** ([`saxpy.cl`](tests/infrastructure/fixtures/saxpy/saxpy.cl)). The current
 Device profile, `gather-f32`, runs one work item per word of the output
 buffer, and every work item writes exactly its own word `result[i]`. All three
 buffers hold 32 words; the words at or beyond `n` keep `y`:
@@ -373,7 +373,7 @@ __kernel void saxpy(__global const float *x, __global const float *y,
 }
 ```
 
-**The Host C** ([`host.c`](tests/fixtures/saxpy/host.c)). Host code uses the
+**The Host C** ([`host.c`](tests/infrastructure/fixtures/saxpy/host.c)). Host code uses the
 ordinary Khronos OpenCL 1.2 API and follows the UdonCL lifecycle Initialize →
 Write → Run → Read → Dispose: `initialize` creates the buffers and the kernel
 once, `run` sets the kernel arguments, launches the kernel and waits for it,
@@ -465,7 +465,7 @@ The three macros replace a separate API description:
   variable, the element type and count, and the direction, so the IDE shows
   where a method comes from.
 
-**The CMake project** ([`CMakeLists.txt`](tests/fixtures/saxpy/CMakeLists.txt)) is
+**The CMake project** ([`CMakeLists.txt`](tests/infrastructure/fixtures/saxpy/CMakeLists.txt)) is
 an ordinary consumer of the UdonCL package. `UdonCL::OpenCLRuntime` is the
 OpenCL implementation the Host C runs on, and `OMIT_INTERMEDIATE_IR` leaves
 the intermediate MLIR, which Unity does not import, out of the artifact:
@@ -496,7 +496,7 @@ From the repository root, build the compiler and then the consumer project:
 ```powershell
 cmake --preset udoncl
 python scripts/build.py
-cmake -S tests/fixtures/saxpy -B build/saxpy-cmake -G Ninja `
+cmake -S tests/infrastructure/fixtures/saxpy -B build/saxpy-cmake -G Ninja `
   -DUdonCL_DIR="$PWD/cmake"
 cmake --build build/saxpy-cmake --target saxpy-unity-library
 ```
@@ -782,7 +782,7 @@ An ONNX project has three inputs: the `.onnx` model, Host C that drives it
 and describes the U# API, and a `CMakeLists.txt`.
 
 **The model.** [`examples/onnx-mnist/generate_onnx.py`](examples/onnx-mnist/generate_onnx.py)
-writes the trained network of the [MNIST CNN reference](tests/fixtures/mnist_cnn/mnist_cnn.c)
+writes the trained network of the [MNIST CNN reference](tests/infrastructure/fixtures/mnist_cnn/mnist_cnn.c)
 as a standard ONNX model, `Conv → Add → Relu → AveragePool → Flatten → Gemm →
 Add`, with the input `image` (`1x1x28x28` float) and the output `logits`
 (`1x10` float). The CMake project below runs it at configure time; any other
@@ -1156,7 +1156,7 @@ disables the behaviour, which disposes the model.
 
 ### Chat with TinyLlama
 
-This tutorial builds the [TinyLlama Chat test fixture](tests/fixtures/tinyllama-chat/README.md)
+This tutorial builds the [TinyLlama Chat test fixture](tests/infrastructure/fixtures/tinyllama-chat/README.md)
 from the real TinyLlama-1.1B-Chat model and its tokenizer, and chats with it
 from U#. The whole chat is one Host C file and one OpenCL C kernel: the Host
 applies the chat template, tokenizes your message, runs the model on the GPU
@@ -1181,7 +1181,7 @@ here. Keep these limits in mind:
 - The message runs one token per model run (there is no batched prefill), and
   a reply has at most 32 tokens.
 
-The [ONNX transformer fixture](tests/fixtures/onnx-transformer-tiny/README.md)
+The [ONNX transformer fixture](tests/infrastructure/fixtures/onnx-transformer-tiny/README.md)
 is the advanced version of the same chat: a 4096-token context, a reset
 export, a token-array Host separated from its text layer, and a decode loop
 that overlaps the next model run with the token read-back.
@@ -1189,7 +1189,7 @@ that overlaps the next model run with the token read-back.
 #### 1. The files you write
 
 **The Host C file**
-([`tinyllama_chat.c`](tests/fixtures/tinyllama-chat/tinyllama_chat.c)). It owns
+([`tinyllama_chat.c`](tests/infrastructure/fixtures/tinyllama-chat/tinyllama_chat.c)). It owns
 the OpenCL context and queue and every graph input and output, drives the
 model through the UdonONNX session API of the MNIST tutorial, and is the
 library's whole U# API:
@@ -1274,7 +1274,7 @@ from the tokenizer files (UdonTokenizers) a bounded amount of work at a time.
 `udon_int32_array_t` becomes `int[]`.
 
 **The ArgMax kernel**
-([`argmax.cl`](tests/fixtures/tinyllama-chat/argmax.cl)), launched with
+([`argmax.cl`](tests/infrastructure/fixtures/tinyllama-chat/argmax.cl)), launched with
 `clCreateKernel`, `clSetKernelArg` and a one-item `clEnqueueNDRangeKernel`:
 
 ```c
@@ -1298,7 +1298,7 @@ __kernel void tinyllama_argmax(__global const float *logits,
 ```
 
 **The CMake project**
-([`CMakeLists.txt`](tests/fixtures/tinyllama-chat/CMakeLists.txt)):
+([`CMakeLists.txt`](tests/infrastructure/fixtures/tinyllama-chat/CMakeLists.txt)):
 
 ```cmake
 math(EXPR past_length "${capacity} - 1")
@@ -1368,7 +1368,7 @@ cmake --preset udoncl
 python scripts/build.py
 $model = python scripts/fetch_tinyllama_onnx.py
 $tokenizer = python scripts/fetch_tinyllama_tokenizer.py
-cmake -S tests/fixtures/tinyllama-chat -B build/tinyllama-chat -G Ninja `
+cmake -S tests/infrastructure/fixtures/tinyllama-chat -B build/tinyllama-chat -G Ninja `
   -DCMAKE_PREFIX_PATH="$PWD" `
   -DUDONCL_TINYLLAMA_ONNX_MODEL="$model" `
   -DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY="$tokenizer"
@@ -1804,7 +1804,7 @@ behaviour, which disposes the model.
 [examples/README.md](examples/README.md) lists the standalone C, Rust and
 UdonLibC examples and the VRChat world examples built from this repository.
 The compiler walkthroughs in [docs/boundary.md](docs/boundary.md) use the
-development fixtures in `tests/fixtures`.
+development fixtures in `tests/infrastructure/fixtures`.
 
 ## Documentation
 

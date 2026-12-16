@@ -9,7 +9,7 @@ from tempfile import mkdtemp
 
 
 TESTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(TESTS / "build"))
+sys.path.insert(0, str(TESTS / "infrastructure"))
 from unity_artifact import compile_unity_artifact
 
 
@@ -34,7 +34,7 @@ def main():
          "-emit-llvm", "-c", f"-I{args.include}",
          *(f"-I{path}" for path in args.udonlibc_include),
          *(f"-D{definition}" for definition in args.definition),
-         TESTS / "fixtures/host-semantics/host.c", "-o", module],
+         TESTS / "unity/host-semantics/host.c", "-o", module],
         check=True,
     )
     artifact = run / "bundle"

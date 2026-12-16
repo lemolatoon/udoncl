@@ -1,6 +1,6 @@
 # Small Host/Device boundary prototype
 
-The [C/OpenCL C boundary fixture](../tests/fixtures/c-boundary/README.md)
+The [C/OpenCL C boundary fixture](../tests/infrastructure/fixtures/c-boundary/README.md)
 implements both compiler paths against one shared contract. It connects the
 restricted direct-output-pointer pattern through LLVM import and recovery.
 General OpenCL builtin/pointer raising remains pending.
@@ -66,7 +66,7 @@ Keep one output buffer and one invocation until SDK tests demonstrate the
 boundary, including buffer generation and completion identity. General Device
 proofs and wider launches follow that working path.
 
-The [OpenCL Host C fixture](../tests/fixtures/opencl-host/README.md) exercises the
+The [OpenCL Host C fixture](../tests/infrastructure/fixtures/opencl-host/README.md) exercises the
 default `make example`. It links a C OpenCL API runtime to the native renderer.
 The native OpenCL call adapter preserves native LLVM memory semantics and does
 not complete the pending Udon byte-memory recovery.

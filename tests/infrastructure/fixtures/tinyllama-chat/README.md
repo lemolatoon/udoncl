@@ -14,7 +14,7 @@ directory like any UdonCL CMake project:
 ```sh
 python scripts/fetch_tinyllama_onnx.py
 python scripts/fetch_tinyllama_tokenizer.py
-cmake -S tests/fixtures/tinyllama-chat -B build-chat -G Ninja \
+cmake -S tests/infrastructure/fixtures/tinyllama-chat -B build-chat -G Ninja \
   -DCMAKE_PREFIX_PATH=<UdonCL SDK> \
   -DUDONCL_TINYLLAMA_ONNX_MODEL=<model_q4.onnx> \
   -DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY=<tokenizer directory>

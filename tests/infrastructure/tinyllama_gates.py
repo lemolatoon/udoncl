@@ -42,7 +42,7 @@ assert gates.required_build_gb(["conversation", "chat"]) == 30
 command = gates.example_configure_command(
     Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("m.onnx"), Path("t"), 64
 )
-assert command[1:3] == ["-S", str(Path("s") / "tests/fixtures/onnx-transformer-tiny")], command
+assert command[1:3] == ["-S", str(Path("s") / "tests/infrastructure/fixtures/onnx-transformer-tiny")], command
 assert "-DUDONCL_TINYLLAMA_CONTEXT_CAPACITY=64" in command, command
 assert "-DUDONCL_TINYLLAMA_ONNX_MODEL=m.onnx" in command, command
 assert "-DUDONCL_TINYLLAMA_CONTEXT_4K=OFF" in command, command
@@ -80,7 +80,7 @@ assert gates.parse_gates("tinychat,conv") == ["conv", "tinychat"]
 command = gates.chat_example_configure_command(
     Path("s"), Path("e"), Path("k"), Path("l"), "ninja", Path("m.onnx"), Path("t")
 )
-assert command[1:3] == ["-S", str(Path("s") / "tests/fixtures/tinyllama-chat")], command
+assert command[1:3] == ["-S", str(Path("s") / "tests/infrastructure/fixtures/tinyllama-chat")], command
 assert "-DUDONCL_TINYLLAMA_CONTEXT_CAPACITY=2048" in command, command
 assert "-DUDONCL_TINYLLAMA_TOKENIZER_DIRECTORY=t" in command, command
 assert not any("CONTEXT_4K" in item for item in command), command

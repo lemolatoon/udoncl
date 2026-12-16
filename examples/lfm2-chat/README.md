@@ -6,7 +6,7 @@ in either OpenCL C (`argmax.cl`) or Triton (`argmax.py`). UdonCL compiles the
 ONNX model, the ByteLevel tokenizer
 and the Host into one Unity library whose U# binding is
 `UdonclLfm2ChatBinding`. Its exports and their status semantics are those of
-the [TinyLlama Chat fixture](../../tests/fixtures/tinyllama-chat/README.md),
+the [TinyLlama Chat fixture](../../tests/infrastructure/fixtures/tinyllama-chat/README.md),
 so a U# behaviour drives it the same way.
 
 ## Build

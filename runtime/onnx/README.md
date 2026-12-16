@@ -12,7 +12,7 @@ model generators use instead of the Python `onnx` package: tensors
 generators put this directory on `sys.path` and import the module directly:
 
 - `examples/onnx-mnist/generate_onnx.py` (the model of `examples/onnx-mnist`)
-- `tests/fixtures/onnx-transformer-tiny/generate_onnx.py`
-- `tests/fixtures/onnx-q4-component/generate_onnx.py`
-- `tests/fixtures/onnx-rms-component/generate_onnx.py`
-- `tests/fixtures/onnx-transpose-component/generate_onnx.py`
+- `tests/infrastructure/fixtures/onnx-transformer-tiny/generate_onnx.py`
+- `tests/infrastructure/fixtures/onnx-q4-component/generate_onnx.py`
+- `tests/infrastructure/fixtures/onnx-rms-component/generate_onnx.py`
+- `tests/infrastructure/fixtures/onnx-transpose-component/generate_onnx.py`

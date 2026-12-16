@@ -1,4 +1,4 @@
-/* Native test of tests/fixtures/tinyllama-chat/tinyllama_chat.c.
+/* Native test of tests/infrastructure/fixtures/tinyllama-chat/tinyllama_chat.c.
  *
  * The Host runs against a fake OpenCL implementation and a fake UdonONNX
  * session defined here. The session keeps the binding of every graph input

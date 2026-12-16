@@ -9,7 +9,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
     // of the imported example artifacts. Prepare Package Sample Validation
     // copies the samples into SampleRoot after SAXPY, MNIST and Water MD are
     // imported; the TinyLlama Chat and LFM2 Chat samples use the public API of the
-    // bindings of the chat examples (tests/fixtures/tinyllama-chat and
+    // bindings of the chat examples (tests/infrastructure/fixtures/tinyllama-chat and
     // examples/lfm2-chat).
     public sealed class PackageSampleCompilationTests
     {

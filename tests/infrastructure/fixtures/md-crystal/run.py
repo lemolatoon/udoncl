@@ -10,7 +10,7 @@ import tempfile
 
 
 def main():
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=root / 'build/udoncl')
     parser.add_argument('--output', type=Path, default=root / 'build/md-crystal')

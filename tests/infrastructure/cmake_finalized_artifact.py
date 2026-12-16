@@ -52,7 +52,7 @@ def check_checkpoint(args, directory):
     source.mkdir()
     model(source, 'first', [1., 2., 3., 4.])
     model(source, 'second', [5., 6., 7., 8.])
-    (source / 'host.c').write_bytes((ROOT / 'tests/fixtures/artifact_checkpoint_host.c').read_bytes())
+    (source / 'host.c').write_bytes((ROOT / 'tests/infrastructure/fixtures/artifact_checkpoint_host.c').read_bytes())
     (source / 'CMakeLists.txt').write_text('''\
 cmake_minimum_required(VERSION 3.30)
 project(retained_checkpoint LANGUAGES NONE)

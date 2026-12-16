@@ -50,7 +50,7 @@ def main():
     package_root = install / 'lib/cmake'
     run([
         args.cmake,
-        '-S', root / 'tests/fixtures/onnx-q4-component',
+        '-S', root / 'tests/infrastructure/fixtures/onnx-q4-component',
         '-B', consumer,
         '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',

@@ -452,7 +452,7 @@ namespace Lemolatoon.Udoncl.Editor
             UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilation();
         }
 
-        // The artifact of tests/fixtures/tinyllama-chat, program tinyllama_chat.
+        // The artifact of tests/infrastructure/fixtures/tinyllama-chat, program tinyllama_chat.
         [MenuItem("Tools/udoncl/Internal/Prepare Public TinyLlama Minimal Chat Validation")]
         public static void PreparePublicTinyLlamaMinimalChatValidation()
         {

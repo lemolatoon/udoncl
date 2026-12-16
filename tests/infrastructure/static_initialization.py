@@ -49,7 +49,7 @@ def main():
         f'-DUDONCL_LLVM_LINK_EXECUTABLE={Path(args.llvm_link).resolve()}',
         f'-DUDONCL_ONNX_FRONTEND_EXECUTABLE={Path(args.onnx_frontend).resolve()}',
         '-DUDONCL_TEST_EXAMPLE_DIRECTORY='
-        f'{root / "tests/fixtures/onnx-transpose-component"}',
+        f'{root / "tests/infrastructure/fixtures/onnx-transpose-component"}',
     ])
     run([args.cmake, '--build', consumer, '--target', 'dynamic', 'static',
          'hidden'])

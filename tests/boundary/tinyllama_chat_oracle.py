@@ -127,7 +127,7 @@ def main() -> None:
     )
     past_inputs = session.get_inputs()[3:]
     # The Conversation Artifact runs one position per run on a past of exactly
-    # the positions before it (tests/fixtures/onnx-transformer-tiny/conversation_host.c
+    # the positions before it (tests/infrastructure/fixtures/onnx-transformer-tiny/conversation_host.c
     # binds the bounded past of its model library). The fixed-capacity,
     # left-padded profile of the earlier artifacts runs alongside: every run
     # must select the same token in both, so a token the Artifact gets wrong

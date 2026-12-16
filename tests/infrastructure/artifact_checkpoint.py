@@ -56,7 +56,7 @@ def compile_c(output):
 def compile_model_host(output):
     opencl = '-I' + str(root / 'third_party/OpenCL-Headers')
     onnx = '-I' + str(root / 'libraries/udononnxruntime/include')
-    host = compile_c_bitcode(root / 'tests/fixtures/artifact_checkpoint_host.c',
+    host = compile_c_bitcode(root / 'tests/infrastructure/fixtures/artifact_checkpoint_host.c',
                              output / 'program.bc', opencl, onnx)
     sessions = compile_c_bitcode(
         root / 'libraries/udononnxruntime/src/udononnxruntime.c',

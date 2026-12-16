@@ -204,7 +204,7 @@ def main():
         train_images, train_labels, test_images, test_labels, args.epochs
     )
     model_output = args.output or root / "examples/onnx-mnist"
-    fixture_output = args.output or root / "tests/fixtures/mnist_cnn"
+    fixture_output = args.output or root / "tests/infrastructure/fixtures/mnist_cnn"
     model_output.mkdir(parents=True, exist_ok=True)
     fixture_output.mkdir(parents=True, exist_ok=True)
     emit_weights(model_output / "weights.h", parameters)

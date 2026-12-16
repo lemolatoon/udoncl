@@ -29,7 +29,7 @@
     },
     {
       "displayName": "TinyLlama Chat",
-      "description": "Chat with TinyLlama-1.1B through the artifact built from tests/fixtures/tinyllama-chat and stream its replies.",
+      "description": "Chat with TinyLlama-1.1B through the artifact built from tests/infrastructure/fixtures/tinyllama-chat and stream its replies.",
       "path": "Samples~/TinyLlama Chat"
     },
     {

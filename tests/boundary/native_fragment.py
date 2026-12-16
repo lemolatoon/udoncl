@@ -25,11 +25,11 @@ def run(command, error=None, text=None):
 
 reports = []
 for name in ['square', 'twice']:
-    source = root / 'tests/fixtures/c-boundary'
+    source = root / 'tests/infrastructure/fixtures/c-boundary'
     if name == 'twice':
         source = output / 'twice-source'
         source.mkdir(exist_ok=True)
-        for path in (root / 'tests/fixtures/c-boundary').iterdir():
+        for path in (root / 'tests/infrastructure/fixtures/c-boundary').iterdir():
             if path.is_file(): shutil.copyfile(path, source / path.name)
         path = source / 'device.cl'
         path.write_text(path.read_text().replace('x * x', 'x + x'), encoding='utf-8')
@@ -37,7 +37,7 @@ for name in ['square', 'twice']:
     # Only these test-owned bundles are disposable; developer assets remain protected.
     bundle = result / 'compile/bundle'
     if bundle.exists(): shutil.rmtree(bundle)
-    run([sys.executable, root / 'tests/fixtures/native-fragment/run.py', '--build-dir', build,
+    run([sys.executable, root / 'tests/infrastructure/fixtures/native-fragment/run.py', '--build-dir', build,
          '--source-dir', source, '--output', result])
     reports.append(json.loads((result / 'report.json').read_text()))
 assert 'actual=0x40c80000' in reports[0]['stdout'] # 2.5 squared = 6.25

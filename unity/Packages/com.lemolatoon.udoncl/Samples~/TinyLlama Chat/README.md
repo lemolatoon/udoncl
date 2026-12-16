@@ -3,7 +3,7 @@
 `TinyLlamaChat` chats with TinyLlama-1.1B-Chat through
 `UdonclTinyllamaChatBinding`, the generated U# binding of the TinyLlama chat
 example
-([TinyLlama Chat fixture](https://github.com/lemolatoon/udoncl/tree/master/tests/fixtures/tinyllama-chat)).
+([TinyLlama Chat fixture](https://github.com/lemolatoon/udoncl/tree/master/tests/infrastructure/fixtures/tinyllama-chat)).
 Its one Host C file applies the chat template, tokenizes the messages, runs
 the model on the GPU and decodes the reply, which the sample streams to the
 Console (and an optional UI **Log Text**) while it is generated. Every player
@@ -60,7 +60,7 @@ oracle) and compiles this sample, but no test runs two VRChat clients.
 
 The model is too large to ship with the package, so there is no one-click
 import. Build the `tinyllama-chat` artifact from the real model and tokenizer
-as described in `tests/fixtures/tinyllama-chat/README.md`, then:
+as described in `tests/infrastructure/fixtures/tinyllama-chat/README.md`, then:
 
 1. Import its `artifact` directory with **Tools → udoncl → Import
    Artifacts...** and choose **Add after Compile** to place the

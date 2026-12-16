@@ -1,4 +1,4 @@
-"""Native test of the minimal TinyLlama chat Host (tests/fixtures/tinyllama-chat).
+"""Native test of the minimal TinyLlama chat Host (tests/infrastructure/fixtures/tinyllama-chat).
 
 tests/runtime/tinyllama_chat_host.c runs tinyllama_chat.c against a fake
 OpenCL implementation and a fake UdonONNX session, with the real tokenizer
@@ -302,7 +302,7 @@ output.mkdir(parents=True, exist_ok=True)
 executable = output / ("tinyllama_chat_host.exe" if os.name == "nt" else "tinyllama_chat_host")
 sources = [
     root / "tests/runtime/tinyllama_chat_host.c",
-    root / "tests/fixtures/tinyllama-chat/tinyllama_chat.c",
+    root / "tests/infrastructure/fixtures/tinyllama-chat/tinyllama_chat.c",
     generated / "tinyllama_tokenizer.c",
     root / "libraries/udontokenizers/src/udontokenizers.c",
 ]
