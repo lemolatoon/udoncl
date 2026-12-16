@@ -2057,16 +2057,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
   set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
-  # Single Conv graphs: the ones the Device convolution kernel computes
-  # are run natively against ONNX Runtime.
-  add_test(NAME onnx-conv-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_conv.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-conv")
-  set_tests_properties(onnx-conv-execution PROPERTIES TIMEOUT 600)
   # LayerNormalization, InstanceNormalization and exported GroupNorm, with
   # rows in one and in two passes, against ONNX Runtime.
   add_test(NAME onnx-normalization-execution
@@ -2077,16 +2067,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-normalization")
   set_tests_properties(onnx-normalization-execution PROPERTIES TIMEOUT 900)
-  # Nearest Resize by integer factors, up to the largest Device buffer,
-  # against ONNX Runtime, and the rejected variants.
-  add_test(NAME onnx-resize-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_resize.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-resize")
-  set_tests_properties(onnx-resize-execution PROPERTIES TIMEOUT 900)
   # MatMuls beyond the arena SGEMM kernels (outputs, K, broadcast batches)
   # against ONNX Runtime.
   add_test(NAME onnx-matmul-execution

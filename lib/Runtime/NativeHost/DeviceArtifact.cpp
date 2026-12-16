@@ -151,6 +151,8 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
   const auto setWordLimit = [&](uint32_t index, BufferWordLimit limit) {
     require(kernel.isGather && index < kernel.args.size() &&
                 kernel.args[index].kind != KernelArgument::Scalar &&
+                (!(limit.zeroF32DisablesRead || limit.stridedBatch) ||
+                 kernel.args[index].kind == KernelArgument::Input) &&
                 !kernel.args[index].wordLimit &&
                 (!limit.factors.empty() || !limit.packedU16Factors.empty()),
             "Invalid Native Device buffer word limit");
@@ -173,9 +175,42 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
       if (const auto *scale = metadata.get("scale_factors"))
         for (const auto &factor : array(scale->getAsArray()))
           limit.scaleFactors.push_back(scalarIndex(factor.getAsInteger()));
-      if (const auto *packed = metadata.get("packed_u16_factors"))
-        for (const auto &factor : array(packed->getAsArray()))
-          limit.packedU16Factors.push_back(scalarIndex(factor.getAsInteger()));
+      auto readPacked = [&](llvm::StringRef field,
+                            std::vector<PackedU16Factor> &factors) {
+        const auto *packed = metadata.get(field);
+        if (!packed)
+          return;
+        for (const auto &factor : array(packed->getAsArray())) {
+          if (const auto &index = factor.getAsInteger()) {
+            factors.push_back({scalarIndex(index)});
+            continue;
+          }
+          const auto &selection = object(factor.getAsObject());
+          const auto half = selection.getString("half");
+          require(half && (*half == "low" || *half == "high"),
+                  "Invalid Native Device packed halfword selection");
+          factors.push_back({scalarIndex(selection.getInteger("arg")),
+                             *half == "low" ? PackedU16Factor::Part::Low
+                                            : PackedU16Factor::Part::High});
+        }
+      };
+      readPacked("packed_u16_factors", limit.packedU16Factors);
+      readPacked("packed_u16_divisors", limit.packedU16Divisors);
+      readPacked("packed_u16_scale_factors", limit.packedU16ScaleFactors);
+      if (metadata.get("zero_f32_disables_read")) {
+        const uint32_t index =
+            u32(metadata.getInteger("zero_f32_disables_read"));
+        require(index < args.size() &&
+                    args[index].getAsObject()->getString("kind") == "f32",
+                "Native Device read guard requires a float argument");
+        limit.zeroF32DisablesRead = index;
+      }
+      if (const auto *batch = metadata.get("strided_batch")) {
+        const auto &properties = object(batch->getAsObject());
+        limit.stridedBatch =
+            StridedBatch{scalarIndex(properties.getInteger("count")),
+                         scalarIndex(properties.getInteger("stride"))};
+      }
       setWordLimit(u32(metadata.getInteger("buffer_arg")), std::move(limit));
     }
   }
@@ -255,18 +290,26 @@ requiredBufferBytes(const KernelArgument &argument,
   if (!argument.wordLimit)
     return argument.requiredBytes;
   const auto &limit = *argument.wordLimit;
+  if (limit.zeroF32DisablesRead) {
+    const uint32_t index = *limit.zeroF32DisablesRead;
+    if (index >= packet.size())
+      return std::nullopt;
+    // Both IEEE-754 zero encodings compare equal to 0.0f in the shader.
+    if ((packet[index] & 0x7fffffffu) == 0)
+      return 0;
+  }
   const auto signedWord = [&](uint32_t index) -> std::optional<uint32_t> {
     if (index >= packet.size() || packet[index] > INT32_MAX)
       return std::nullopt;
     return packet[index];
   };
-  const auto product = [&](const std::vector<uint32_t> &factors,
-                           uint64_t words) -> std::optional<uint64_t> {
+  const auto product = [&](const std::vector<uint32_t> &factors, uint64_t words,
+                           bool allowZero) -> std::optional<uint64_t> {
     bool zero = words == 0;
     bool overflow = false;
     for (uint32_t index : factors) {
       const auto value = signedWord(index);
-      if (!value)
+      if (!value || (!allowZero && !*value))
         return std::nullopt;
       if (!*value)
         zero = true;
@@ -281,26 +324,47 @@ requiredBufferBytes(const KernelArgument &argument,
       return std::nullopt;
     return words;
   };
-  auto words = product(limit.factors, 1);
+  const auto multiplyPacked = [&](const std::vector<PackedU16Factor> &factors,
+                                  uint64_t words) -> std::optional<uint64_t> {
+    for (const auto factor : factors) {
+      if (factor.argument >= packet.size())
+        return std::nullopt;
+      const uint64_t dimensions = factor.value(packet[factor.argument]);
+      if (!dimensions || words > UINT64_MAX / dimensions)
+        return std::nullopt;
+      words *= dimensions;
+    }
+    return words;
+  };
+  auto words = product(limit.factors, 1, true);
   if (!words)
     return std::nullopt;
-  for (uint32_t index : limit.packedU16Factors) {
-    if (index >= packet.size())
+  words = multiplyPacked(limit.packedU16Factors, *words);
+  const auto signedDivisor = limit.ceilDivisor ? signedWord(*limit.ceilDivisor)
+                                               : std::optional<uint32_t>{1};
+  if (!words || !signedDivisor || !*signedDivisor)
+    return std::nullopt;
+  const auto divisor = multiplyPacked(limit.packedU16Divisors, *signedDivisor);
+  if (!divisor)
+    return std::nullopt;
+  *words = *words / *divisor + (*words % *divisor != 0);
+  words = product(limit.scaleFactors, *words, false);
+  if (!words)
+    return std::nullopt;
+  words = multiplyPacked(limit.packedU16ScaleFactors, *words);
+  if (!words)
+    return std::nullopt;
+  if (limit.stridedBatch) {
+    const auto count = signedWord(limit.stridedBatch->countArgument);
+    const auto stride = signedWord(limit.stridedBatch->strideArgument);
+    if (!count || !*count || !stride)
       return std::nullopt;
-    uint32_t packed = packet[index];
-    uint64_t dimensions = uint64_t(packed & 0xffffu) * (packed >> 16);
-    if (!dimensions || *words > UINT64_MAX / dimensions)
+    const uint64_t offset = uint64_t(*count - 1) * *stride;
+    if (*words > UINT64_MAX - offset)
       return std::nullopt;
-    *words *= dimensions;
+    *words += offset;
   }
-  if (limit.ceilDivisor) {
-    const auto divisor = signedWord(*limit.ceilDivisor);
-    if (!divisor || !*divisor)
-      return std::nullopt;
-    *words = *words / *divisor + (*words % *divisor != 0);
-  }
-  words = product(limit.scaleFactors, *words);
-  if (!words || *words > argument.requiredBytes / 4)
+  if (*words > argument.requiredBytes / 4)
     return std::nullopt;
   return uint32_t(*words * 4);
 }

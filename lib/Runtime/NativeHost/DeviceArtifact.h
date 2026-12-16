@@ -1,6 +1,7 @@
 #ifndef VRC_RUNTIME_NATIVEHOST_DEVICEARTIFACT_H
 #define VRC_RUNTIME_NATIVEHOST_DEVICEARTIFACT_H
 
+#include "VRC/ABI/DeviceWordLimits.h"
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
 #include <filesystem>
 #include <optional>
@@ -12,7 +13,11 @@ struct BufferWordLimit {
   std::vector<uint32_t> factors;
   std::optional<uint32_t> ceilDivisor;
   std::vector<uint32_t> scaleFactors;
-  std::vector<uint32_t> packedU16Factors = {};
+  std::vector<PackedU16Factor> packedU16Factors = {};
+  std::vector<PackedU16Factor> packedU16Divisors = {};
+  std::vector<PackedU16Factor> packedU16ScaleFactors = {};
+  std::optional<uint32_t> zeroF32DisablesRead = std::nullopt;
+  std::optional<StridedBatch> stridedBatch = std::nullopt;
 };
 
 struct KernelArgument {

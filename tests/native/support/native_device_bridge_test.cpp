@@ -108,6 +108,74 @@ TEST_F(DeviceBridgeTest, ResolvesOnlyInRangeLogicalWordCounts) {
   EXPECT_EQ(requiredBufferBytes(arg, {INT32_MAX, INT32_MAX, 0}), 0);
 }
 
+TEST_F(DeviceBridgeTest, ChecksPackedConvolutionExtents) {
+  using namespace vrc;
+  using namespace vrc::native_host;
+  const auto pack = [](uint32_t low, uint32_t high) {
+    return low | (high << 16);
+  };
+  KernelArgument input{KernelArgument::Input, 65536,
+                       BufferWordLimit{{4}, 8, {6}, {}, {{7}}, {{5}}}};
+  const KernelArgument filter{KernelArgument::Input, 65536,
+                              BufferWordLimit{{},
+                                              std::nullopt,
+                                              {},
+                                              {{5, PackedU16Factor::Part::Low},
+                                               {7, PackedU16Factor::Part::Low},
+                                               {9}}}};
+  std::vector<uint32_t> packet(16);
+  packet[4] = 96;
+  packet[5] = pack(4, 8);
+  packet[6] = 8;
+  packet[7] = pack(3, 4);
+  packet[8] = 4;
+  packet[9] = pack(1, 1);
+  EXPECT_EQ(requiredBufferBytes(input, packet), 2048);
+  EXPECT_EQ(requiredBufferBytes(filter, packet), 48);
+  packet[4] = 97;
+  EXPECT_EQ(requiredBufferBytes(input, packet), 3072);
+  packet[7] = pack(3, 0);
+  EXPECT_FALSE(requiredBufferBytes(input, packet));
+  packet[7] = pack(3, 4);
+  packet[8] = UINT32_MAX;
+  EXPECT_FALSE(requiredBufferBytes(input, packet));
+  packet[8] = 4;
+  packet[9] = pack(0, 1);
+  EXPECT_FALSE(requiredBufferBytes(filter, packet));
+  packet[9] = pack(1, 1);
+  input.requiredBytes = 3072 - 4;
+  EXPECT_FALSE(requiredBufferBytes(input, packet));
+
+  const KernelArgument previous{
+      KernelArgument::Input, 65536,
+      BufferWordLimit{{4}, std::nullopt, {}, {}, {}, {}, 15}};
+  EXPECT_EQ(requiredBufferBytes(previous, packet), 0);
+  packet[15] = 0x80000000u;
+  EXPECT_EQ(requiredBufferBytes(previous, packet), 0);
+  packet[15] = 0x3f800000u;
+  EXPECT_EQ(requiredBufferBytes(previous, packet), 388);
+  packet[15] = 0x7fc00000u;
+  EXPECT_EQ(requiredBufferBytes(previous, packet), 388);
+  packet.pop_back();
+  EXPECT_FALSE(requiredBufferBytes(previous, packet));
+}
+
+TEST_F(DeviceBridgeTest, ChecksStridedBatchAndBroadcastExtents) {
+  using namespace vrc;
+  using namespace vrc::native_host;
+  BufferWordLimit limit{{0, 1}, std::nullopt, {}};
+  limit.stridedBatch = StridedBatch{2, 3};
+  const KernelArgument input{KernelArgument::Input, 320, limit};
+  EXPECT_EQ(requiredBufferBytes(input, {3, 5, 3, 20}), 220);
+  EXPECT_EQ(requiredBufferBytes(input, {3, 5, 3, 0}), 60);
+  EXPECT_EQ(requiredBufferBytes(input, {3, 5, 2, 65}), 320);
+  EXPECT_FALSE(requiredBufferBytes(input, {3, 5, 2, 66}));
+  EXPECT_FALSE(requiredBufferBytes(input, {3, 5, 2, UINT32_MAX}));
+  EXPECT_FALSE(requiredBufferBytes(input, {3, 5, 0, 20}));
+  EXPECT_FALSE(requiredBufferBytes(input, {3, 5, UINT32_MAX, 20}));
+  EXPECT_FALSE(requiredBufferBytes(input, {3, 5, 3}));
+}
+
 TEST_F(DeviceBridgeTest, AdvancesVirtualFrameOnlyAtCheckpoint) {
   ASSERT_NO_FATAL_FAILURE(Open("scheduled"));
   EXPECT_EQ(udonclNativeDeviceVirtualFrames(), 1);

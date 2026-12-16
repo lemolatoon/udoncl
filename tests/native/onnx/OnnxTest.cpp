@@ -192,8 +192,61 @@ protected:
                180, name);
   }
 
+  void CheckResize(const std::string &variant,
+                   const std::vector<int64_t> &inputShape,
+                   const std::vector<size_t> &outputShape,
+                   unsigned runtimeTimeout = 180) {
+    const size_t words = std::accumulate(inputShape.begin(), inputShape.end(),
+                                         size_t{1}, std::multiplies{});
+    std::uniform_real_distribution<float> distribution(-5.0f, 5.0f);
+    std::vector<float> data(words);
+    for (float &value : data)
+      value = distribution(random());
+    const OnnxInput inputs[] = {{"x", inputShape, std::span<float>(data)}};
+    const OutputBinding outputs[] = {{"y", outputShape, 0.0f, 0.0f}};
+    CheckPorts("resize", inputs, outputs, {}, runtimeTimeout, variant);
+  }
+
   std::filesystem::path OpTensorDeviceSource() {
     return sourceDirectory() / "libraries/udondnn/device/large_pointwise.cl";
+  }
+
+  void CheckConvolution(const std::string &variant,
+                        std::array<int64_t, 4> shape,
+                        const std::vector<size_t> &outputShape,
+                        float tolerance = 1e-5f) {
+    const auto words = std::accumulate(shape.begin(), shape.end(), size_t{1},
+                                       std::multiplies{});
+    std::vector<float> values(words);
+    std::normal_distribution<float> distribution;
+    for (float &value : values)
+      value = distribution(random());
+    const std::array inputs{OnnxInput{"x", shape, std::span<float>(values)}};
+    std::vector<std::filesystem::path> deviceSources;
+    if (variant == "strided" || variant == "padded" || variant == "bias")
+      deviceSources.push_back(sourceDirectory() /
+                              "libraries/udondnn/device/large_convolution.cl");
+    if (variant == "bias")
+      deviceSources.push_back(OpTensorDeviceSource());
+    CheckModel("convolution", inputs, outputShape, tolerance, tolerance,
+               deviceSources, 240, variant);
+  }
+
+  void RejectConvolution(const std::string &variant, const char *diagnostic) {
+    const auto source = sourceDirectory();
+    const auto output = outputDirectory();
+    const auto model = output / "model.onnx";
+    auto result =
+        Run(python(), {(source / "tests/native/onnx/convolution.py").string(),
+                       model.string(), variant});
+    ASSERT_EQ(result.exitCode, 0) << result;
+    result = Run(python(),
+                 {(source / "scripts/compile_onnx_mlir.py").string(),
+                  model.string(), "-o", (output / "model.mlirbc").string(),
+                  "--frontend", onnxFrontend().string(), "--lower-to-host",
+                  "--static-data-directory", (output / "static").string()});
+    EXPECT_NE(result.exitCode, 0) << result;
+    EXPECT_NE(result.error.find(diagnostic), std::string::npos) << result;
   }
 
   template <typename Index>
@@ -361,6 +414,68 @@ TEST_F(OnnxTest, DivideBroadcastInputs) {
   const OnnxInput inputs[] = {{"x", inputShape, std::span<float>(data)},
                               {"d", divisorShape, std::span<float>(divisors)}};
   CheckModel("divide_broadcast", inputs, {2, 3, 4}, 0.0f, 1e-6f);
+}
+
+TEST_F(OnnxTest, MatMulBatchedBroadcast) {
+  const std::array<int64_t, 3> leftShape{2, 3, 5};
+  const std::array<int64_t, 3> rightShape{1, 5, 4};
+  std::array<float, 2 * 3 * 5> left;
+  std::array<float, 1 * 5 * 4> right;
+  std::normal_distribution<float> distribution;
+  for (float &value : left)
+    value = distribution(random());
+  for (float &value : right)
+    value = distribution(random());
+  const std::array inputs{
+      OnnxInput{"x", leftShape, std::span<float>(left)},
+      OnnxInput{"weights", rightShape, std::span<float>(right)}};
+  CheckModel("batched_matmul", inputs, {2, 3, 4}, 1e-5f, 1e-5f,
+             {sourceDirectory() / "libraries/udonblas/device/arena_sgemm.cl"});
+}
+
+TEST_F(OnnxTest, ConvolutionStridedTwoBatches) {
+  CheckConvolution("strided", {2, 4, 8, 8}, {2, 3, 4, 4});
+}
+
+TEST_F(OnnxTest, ConvolutionPadded) {
+  CheckConvolution("padded", {1, 4, 8, 8}, {1, 8, 8, 8});
+}
+
+TEST_F(OnnxTest, ConvolutionLargeInput) {
+  CheckConvolution("large_input", {1, 2, 100, 100}, {1, 1, 50, 50});
+}
+
+TEST_F(OnnxTest, ConvolutionLargeOutput) {
+  CheckConvolution("large_output", {1, 1, 64, 64}, {1, 8, 64, 64});
+}
+
+TEST_F(OnnxTest, ConvolutionLargeFilter) {
+  CheckConvolution("large_filter", {1, 16, 4, 4}, {1, 128, 4, 4});
+}
+
+TEST_F(OnnxTest, ConvolutionLongReduction) {
+  CheckConvolution("long_reduction", {1, 32, 6, 6}, {1, 2, 6, 6});
+}
+
+TEST_F(OnnxTest, ConvolutionLongReduction512Channels) {
+  CheckConvolution("long_reduction_512", {1, 512, 4, 4}, {1, 4, 4, 4}, 1e-4f);
+}
+
+TEST_F(OnnxTest, ConvolutionAsymmetricDilated) {
+  CheckConvolution("asymmetric_dilated", {2, 3, 11, 9}, {2, 5, 5, 7});
+}
+
+TEST_F(OnnxTest, ConvolutionBias) {
+  CheckConvolution("bias", {2, 4, 8, 8}, {2, 8, 8, 8});
+}
+
+TEST_F(OnnxTest, RejectsGroupedConvolution) {
+  RejectConvolution("grouped", "ONNX Conv with group 2 is not supported");
+}
+
+TEST_F(OnnxTest, RejectsConvolutionAutoPadding) {
+  RejectConvolution("same_padding",
+                    "ONNX Conv with auto_pad SAME_UPPER is not supported");
 }
 
 TEST_F(OnnxTest, DivideFusedProduct) {
@@ -584,6 +699,38 @@ TEST_F(OnnxTest, GraphOutputConstant) {
   const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
   const OutputBinding outputs[] = {{"y", {3, 4}, 0, 0}};
   CheckPorts("graph_outputs", inputs, outputs, {}, 180, "constant_output");
+}
+
+TEST_F(OnnxTest, ResizeNearestAsymmetricUpsample) {
+  CheckResize("asymmetric_floor", {1, 3, 5, 4}, {1, 3, 10, 8});
+}
+
+TEST_F(OnnxTest, ResizeNearestOpset19Upsample) {
+  CheckResize("opset19", {2, 3, 5, 4}, {2, 3, 10, 8});
+}
+
+TEST_F(OnnxTest, ResizeNearestHalfPixelUpsample) {
+  CheckResize("half_pixel", {1, 2, 4, 6}, {1, 2, 8, 12});
+}
+
+TEST_F(OnnxTest, ResizeNearestPyTorchHalfPixelUpsample) {
+  CheckResize("pytorch_half_pixel", {1, 2, 3, 3}, {1, 2, 9, 9});
+}
+
+TEST_F(OnnxTest, ResizeNearestAsymmetricDownsample) {
+  CheckResize("downsample_asymmetric", {1, 2, 8, 6}, {1, 2, 4, 6});
+}
+
+TEST_F(OnnxTest, ResizeNearestHalfPixelDownsample) {
+  CheckResize("downsample_offset", {1, 2, 8, 6}, {1, 2, 4, 3});
+}
+
+TEST_F(OnnxTest, ResizeNearestOutputSizes) {
+  CheckResize("sizes", {1, 2, 3, 5}, {1, 2, 6, 10});
+}
+
+TEST_F(OnnxTest, ResizeNearestMaximumDeviceBuffer) {
+  CheckResize("largest_buffer", {1, 256, 256, 256}, {1, 256, 512, 512}, 420);
 }
 
 } // namespace

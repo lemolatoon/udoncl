@@ -5,6 +5,7 @@
 // cost) from the library kernel contract below, which holds the element
 // limits the ONNX Host planner and the OpenCL AOT runtime check before they
 // dispatch the kernel.
+#include "VRC/ABI/DeviceWordLimits.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "udoncl/onnx_device_limits.h"
@@ -62,17 +63,29 @@ enum class SiteContract {
   GatherAxis0,
 };
 
-/// A guarded logical prefix in words. All operands name signed i32 kernel
-/// arguments. Packed factors each contribute two positive unsigned dimensions
-/// encoded in the argument's low and high halfwords. The physical draw may
+/// A guarded logical prefix in words. Packed dimensions read one or both
+/// positive unsigned halfwords of an i32 argument. The physical draw may
 /// also zero padding on its output.
 struct BufferWordLimit {
   unsigned bufferArg;
   std::vector<unsigned> factors;
   std::optional<unsigned> ceilDivisor = std::nullopt;
   std::vector<unsigned> scaleFactors = {};
-  std::vector<unsigned> packedU16Factors = {};
+  std::vector<PackedU16Factor> packedU16Factors = {};
+  std::vector<PackedU16Factor> packedU16Divisors = {};
+  std::vector<PackedU16Factor> packedU16ScaleFactors = {};
+  std::optional<unsigned> zeroF32DisablesRead = std::nullopt;
+  std::optional<StridedBatch> stridedBatch = std::nullopt;
 };
+
+std::vector<BufferWordLimit> stridedSgemmWordLimits() {
+  // Each transposed or untransposed input occupies the same dense matrix.
+  // A zero input stride broadcasts that matrix to all batches.
+  std::vector<BufferWordLimit> limits{{0, {3, 5}}, {1, {4, 5}}, {2, {3, 4, 9}}};
+  limits[0].stridedBatch = StridedBatch{9, 6};
+  limits[1].stridedBatch = StridedBatch{9, 7};
+  return limits;
+}
 
 /// The Unity access contract of one UdonCL Device library kernel, which the
 /// OpenCL AOT intrinsic lowering dispatches by its fixed kernel id
@@ -117,7 +130,25 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        {{0, {3, 5}}, {1, {4, 5}}, {2, {3, 4}}}},
       {222, "udononnx_unary_f32", {}, {}, std::nullopt},
       {231, "udondnn_large_pooling_forward", {}, {}, std::nullopt},
-      {232, "udondnn_large_convolution_forward", {}, {}, std::nullopt},
+      {232,
+       "udondnn_large_convolution_forward",
+       {},
+       {},
+       std::nullopt,
+       SiteContract::Fixed,
+       // large_convolution.cl reads complete input batches up to the highest
+       // output batch touched. The filter spans the selected output channels.
+       // Previous is sampled only when beta is nonzero.
+       {{0, {4}, 8, {6}, {}, {{7}}, {{5}}},
+        {1,
+         {},
+         std::nullopt,
+         {},
+         {{5, PackedU16Factor::Part::Low},
+          {7, PackedU16Factor::Part::Low},
+          {9}}},
+        {2, {4}, std::nullopt, {}, {}, {}, {}, 15},
+        {3, {4}}}},
       // large_pointwise.cl masks the input and previous reads with words
       // and zeroes the physical padding of its output.
       {233,
@@ -135,8 +166,8 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        SiteContract::Fixed,
        // large_pointwise.cl derives each input index from that input's packed
        // N/C and H/W extents. The previous value and output are linear.
-       {{0, {}, std::nullopt, {}, {5, 6}},
-        {1, {}, std::nullopt, {}, {7, 8}},
+       {{0, {}, std::nullopt, {}, {{5}, {6}}},
+        {1, {}, std::nullopt, {}, {{7}, {8}}},
         {2, {4}},
         {3, {4}}}},
       // (activation, packed weights, scales, previous partials, output, m, n,
@@ -217,7 +248,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {9, 1, 16384},
         {10, 0, 1},
         {11, 0, 1}},
-       FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+       FragmentCost{0, {3, 4, 9}, {{5, 2}}},
+       SiteContract::Fixed,
+       stridedSgemmWordLimits()},
       {238,
        "udononnx_transpose_f32",
        {131072},
@@ -292,7 +325,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {9, 1, 131072},
         {10, 0, 1},
         {11, 0, 1}},
-       FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+       FragmentCost{0, {3, 4, 9}, {{5, 2}}},
+       SiteContract::Fixed,
+       stridedSgemmWordLimits()},
       // The wide and deep variants of the large kernel (the attention of a
       // 32768-token context): 1048576 output words on a launch surface of
       // 8192 x 128 words, or K up to 32768 in 512 chunks of 64.
@@ -308,7 +343,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {9, 1, 1048576},
         {10, 0, 1},
         {11, 0, 1}},
-       FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+       FragmentCost{0, {3, 4, 9}, {{5, 2}}},
+       SiteContract::Fixed,
+       stridedSgemmWordLimits()},
       {253,
        "udonblas_arena_sgemm_strided_batched_deep",
        {67108864, 67108864},
@@ -321,7 +358,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {9, 1, 131072},
         {10, 0, 1},
         {11, 0, 1}},
-       FragmentCost{0, {3, 4, 9}, {{5, 2}}}},
+       FragmentCost{0, {3, 4, 9}, {{5, 2}}},
+       SiteContract::Fixed,
+       stridedSgemmWordLimits()},
       // ATen normal_: numel and the PyTorch thread count within one
       // 16384-word row; the previous words past numel are its input.
       {254,
@@ -381,17 +420,26 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
            cast<StringAttr>(kinds[index]).getValue() == kind;
   };
   auto isI32 = [&](unsigned index) { return hasKind(index, "i32"); };
+  auto isPackedI32 = [&](PackedU16Factor factor) {
+    return isI32(factor.argument);
+  };
   if (!hasKind(limit.bufferArg, "buffer") ||
       (limit.factors.empty() && limit.packedU16Factors.empty()) ||
       !llvm::all_of(limit.factors, isI32) ||
       !llvm::all_of(limit.scaleFactors, isI32) ||
-      !llvm::all_of(limit.packedU16Factors, isI32) ||
+      !llvm::all_of(limit.packedU16Factors, isPackedI32) ||
+      !llvm::all_of(limit.packedU16Divisors, isPackedI32) ||
+      !llvm::all_of(limit.packedU16ScaleFactors, isPackedI32) ||
+      (limit.zeroF32DisablesRead &&
+       !hasKind(*limit.zeroF32DisablesRead, "f32")) ||
+      (limit.stridedBatch && (!isI32(limit.stridedBatch->countArgument) ||
+                              !isI32(limit.stridedBatch->strideArgument))) ||
       (limit.ceilDivisor && !isI32(*limit.ceilDivisor)))
     return dispatch.emitError(
         "Device buffer word limit ABI does not match the kernel");
 
-  std::optional<uint64_t> product = 1;
-  auto multiply = [&](ArrayRef<unsigned> factors, int64_t minimum) {
+  auto multiply = [&](std::optional<uint64_t> &product,
+                      ArrayRef<unsigned> factors, int64_t minimum) {
     for (unsigned index : factors) {
       auto value = constantArgument(dispatch, index);
       if (!value) {
@@ -413,44 +461,75 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
     }
     return success();
   };
-  if (failed(multiply(limit.factors, 0)))
+  auto multiplyPacked = [&](std::optional<uint64_t> &product,
+                            ArrayRef<PackedU16Factor> factors) {
+    for (PackedU16Factor factor : factors) {
+      auto value = constantArgument(dispatch, factor.argument);
+      if (!value) {
+        product.reset();
+        continue;
+      }
+      uint64_t dimensions = factor.value(static_cast<uint32_t>(*value));
+      if (!dimensions) {
+        dispatch.emitError(
+            "Device buffer word limit has a zero packed dimension");
+        return failure();
+      }
+      if (product) {
+        if (*product > UINT64_MAX / dimensions) {
+          dispatch.emitError("Device buffer word limit overflows");
+          return failure();
+        }
+        *product *= dimensions;
+      }
+    }
+    return success();
+  };
+  std::optional<uint64_t> product = 1;
+  if (failed(multiply(product, limit.factors, 0)) ||
+      failed(multiplyPacked(product, limit.packedU16Factors)))
     return failure();
-  for (unsigned index : limit.packedU16Factors) {
-    auto value = constantArgument(dispatch, index);
-    if (!value) {
-      product.reset();
-      continue;
-    }
-    uint32_t packed = static_cast<uint32_t>(*value);
-    uint64_t dimensions = uint64_t(packed & 0xffffu) * (packed >> 16);
-    if (!dimensions)
-      return dispatch.emitError(
-          "Device buffer word limit has a zero packed dimension");
-    if (product) {
-      if (*product > UINT64_MAX / dimensions)
-        return dispatch.emitError("Device buffer word limit overflows");
-      *product *= dimensions;
-    }
-  }
+  std::optional<uint64_t> divisor = 1;
   if (limit.ceilDivisor) {
-    auto divisor = constantArgument(dispatch, *limit.ceilDivisor);
-    if (divisor && *divisor <= 0)
+    auto factor = constantArgument(dispatch, *limit.ceilDivisor);
+    if (factor && *factor <= 0)
       return dispatch.emitError(
           "Device buffer word limit divisor is not positive");
-    if (!divisor)
-      product.reset();
-    else if (product)
-      *product = *product / *divisor + (*product % *divisor != 0);
+    divisor = factor;
   }
-  if (failed(multiply(limit.scaleFactors, 1)))
+  if (failed(multiplyPacked(divisor, limit.packedU16Divisors)))
+    return failure();
+  if (!divisor)
+    product.reset();
+  else if (product)
+    *product = *product / *divisor + (*product % *divisor != 0);
+  if (failed(multiply(product, limit.scaleFactors, 1)) ||
+      failed(multiplyPacked(product, limit.packedU16ScaleFactors)))
     return failure();
   unsigned resource = llvm::count_if(
       kinds.getValue().take_front(limit.bufferArg), [](Attribute kind) {
         return cast<StringAttr>(kind).getValue() == "buffer";
       });
-  if (product && *product > launchWords &&
-      cast<StringAttr>(dispatch.getResourceAccesses()[resource]).getValue() ==
-          "write")
+  const auto access =
+      cast<StringAttr>(dispatch.getResourceAccesses()[resource]).getValue();
+  if (limit.zeroF32DisablesRead && access != "read")
+    return dispatch.emitError(
+        "Device float read guard requires a read argument");
+  if (limit.stridedBatch) {
+    const auto count =
+        constantArgument(dispatch, limit.stridedBatch->countArgument);
+    const auto stride =
+        constantArgument(dispatch, limit.stridedBatch->strideArgument);
+    if (access != "read" || (count && *count <= 0) || (stride && *stride < 0))
+      return dispatch.emitError(
+          "Device buffer word limit has an invalid batch stride");
+    if (product && count && stride) {
+      const uint64_t offset = uint64_t(*count - 1) * uint64_t(*stride);
+      if (*product > UINT64_MAX - offset)
+        return dispatch.emitError("Device buffer word limit overflows");
+    }
+  }
+  if (product && *product > launchWords && access == "write")
     return dispatch.emitError(
         "guarded Device word count is outside its launch extent");
   return success();
@@ -761,6 +840,23 @@ struct DescribeUnityDeviceKernelsPass
         entry.push_back(
             builder.getNamedAttr("input_words", integers(inputWords)));
       if (!contract->bufferWordLimits.empty()) {
+        auto packed = [&](ArrayRef<PackedU16Factor> factors) {
+          SmallVector<Attribute> attributes;
+          for (PackedU16Factor factor : factors) {
+            if (factor.part == PackedU16Factor::Part::Both)
+              attributes.push_back(integer(factor.argument));
+            else
+              attributes.push_back(builder.getDictionaryAttr({
+                  builder.getNamedAttr("arg", integer(factor.argument)),
+                  builder.getNamedAttr(
+                      "half",
+                      builder.getStringAttr(
+                          factor.part == PackedU16Factor::Part::Low ? "low"
+                                                                    : "high")),
+              }));
+          }
+          return builder.getArrayAttr(attributes);
+        };
         SmallVector<Attribute> limits;
         for (const auto &limit : contract->bufferWordLimits) {
           for (runtime::DispatchOp dispatch : kernelSites.dispatches)
@@ -777,7 +873,26 @@ struct DescribeUnityDeviceKernelsPass
                 "scale_factors", integers(limit.scaleFactors)));
           if (!limit.packedU16Factors.empty())
             fields.push_back(builder.getNamedAttr(
-                "packed_u16_factors", integers(limit.packedU16Factors)));
+                "packed_u16_factors", packed(limit.packedU16Factors)));
+          if (!limit.packedU16Divisors.empty())
+            fields.push_back(builder.getNamedAttr(
+                "packed_u16_divisors", packed(limit.packedU16Divisors)));
+          if (!limit.packedU16ScaleFactors.empty())
+            fields.push_back(
+                builder.getNamedAttr("packed_u16_scale_factors",
+                                     packed(limit.packedU16ScaleFactors)));
+          if (limit.zeroF32DisablesRead)
+            fields.push_back(builder.getNamedAttr(
+                "zero_f32_disables_read", integer(*limit.zeroF32DisablesRead)));
+          if (limit.stridedBatch)
+            fields.push_back(builder.getNamedAttr(
+                "strided_batch",
+                builder.getDictionaryAttr({
+                    builder.getNamedAttr(
+                        "count", integer(limit.stridedBatch->countArgument)),
+                    builder.getNamedAttr(
+                        "stride", integer(limit.stridedBatch->strideArgument)),
+                })));
           limits.push_back(builder.getDictionaryAttr(fields));
         }
         entry.push_back(builder.getNamedAttr("buffer_word_limits",
