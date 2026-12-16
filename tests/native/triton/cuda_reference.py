@@ -1,10 +1,13 @@
 """Check real CUDA Triton load/store masking without a PyTorch dependency."""
 
 import ctypes as c
+from pathlib import Path
+import sys
 
 import triton
 import triton.language as tl
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infrastructure/triton"))
 from vector_add import add_kernel
 
 

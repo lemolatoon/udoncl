@@ -33,7 +33,7 @@ def load(name: str, path: Path):
     return module
 
 
-bundles = load("tokenizer_synthetic_bundles", root / "tests/boundary/tokenizer_synthetic_bundles.py")
+bundles = load("tokenizer_synthetic_bundles", root / "tests/infrastructure/tokenizer_synthetic_bundles.py")
 fetch = load("fetch_clip_tokenizer", root / "scripts/fetch_clip_tokenizer.py")
 table_compiler = load("compile_tokenizer_tables", root / "scripts/compile_tokenizer_tables.py")
 bundle = fetch.ensure(fetch.default_cache())

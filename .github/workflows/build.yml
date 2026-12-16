@@ -177,7 +177,7 @@ jobs:
           -DUDONCL_TRITON_PYTHON_EXECUTABLE=${{ runner.os == 'Linux' && 'python' || '' }}
       - name: Verify Triton test registration
         if: ${{ !inputs.vpm_release }}
-        run: python tests/triton/check_ctest_coverage.py build/udoncl --native-fragment ${{ runner.os == 'Linux' && '--python-frontend' || '' }}
+        run: python tests/infrastructure/triton/check_ctest_coverage.py build/udoncl --native-fragment ${{ runner.os == 'Linux' && '--python-frontend' || '' }}
       - name: Verify Native reference test registration
         if: ${{ !inputs.vpm_release }}
         run: python tests/native/check_reference_ctest.py build/udoncl ${{ runner.os == 'Linux' && '--triton' || '' }}

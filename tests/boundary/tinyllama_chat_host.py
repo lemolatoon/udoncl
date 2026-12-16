@@ -4,7 +4,7 @@ tests/runtime/tinyllama_chat_host.c runs tinyllama_chat.c against a fake
 OpenCL implementation and a fake UdonONNX session, with the real tokenizer
 tables compiled from the pinned tokenizer files. This script computes what
 the Host must do from Hugging Face `tokenizers` and the chat template, as
-tests/boundary/tinyllama_chat_oracle.py does for the model:
+tests/unity/tinyllama_chat_oracle.py does for the model:
 
 * the first message is BOS + the chat template's user turn + the
   generation prompt; a later message is the template text after the

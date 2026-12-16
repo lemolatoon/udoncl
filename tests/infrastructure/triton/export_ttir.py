@@ -9,7 +9,7 @@ import tempfile
 
 
 def main():
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[3]
     exporter = repo / 'scripts/triton/export_ttir.py'
     require_python = runpy.run_path(str(exporter))['require_compatible_python']
     for supported in ((3, 11, 0), (3, 15, 0)):

@@ -11,7 +11,7 @@ on Linux or in WSL.
 python3 -m venv ~/.local/share/udoncl-triton
 ~/.local/share/udoncl-triton/bin/python -m pip install triton==3.9.0
 ~/.local/share/udoncl-triton/bin/python scripts/triton/export_ttir.py \
-  tests/triton/vector_add.py --kernel-name add_kernel \
+  tests/infrastructure/triton/vector_add.py --kernel-name add_kernel \
   --signature '*fp32,*fp32,*fp32,i32,256' --num-warps 4 \
   --grid 'arg3 / 256 + (arg3 % 256 != 0),1,1' \
   --output vector_add.ttir --launch-metadata vector_add.json
@@ -19,7 +19,7 @@ python3 -m venv ~/.local/share/udoncl-triton
 
 The signature uses Triton scalar and pointer spellings and numeric literals for specialized arguments. In this example the literal `256` specializes `BLOCK_SIZE`, while `i32` leaves `n_elements` as a launch argument. The three grid expressions can refer to scalar Python parameters by name or by zero-based position among the remaining launch arguments. The exporter writes positional references to the optional JSON sidecar. The TTIR file is independent of the sidecar.
 
-Verify the export with `~/.local/share/udoncl-triton/bin/python tests/triton/export_ttir.py`.
+Verify the export with `~/.local/share/udoncl-triton/bin/python tests/infrastructure/triton/export_ttir.py`.
 
 ## Use a Triton library from Host C
 
@@ -119,7 +119,7 @@ extern cl_int add_kernel_launch(cl_program program, cl_command_queue queue,
 
 The launcher is linked from LLVM-dialect MLIR. It sets each kernel argument,
 enqueues the proven Device grid, and releases the temporary `cl_kernel`. See
-[`launch.c`](../../tests/triton/launch.c) for the full C example. A Host that
+[`launch.c`](../../tests/infrastructure/triton/launch.c) for the full C example. A Host that
 manages its own handle can call `clCreateKernel(program, "add_kernel", &status)`
 and set the same arguments in order. In this example the OpenCL dispatch uses
 one dimension, a global size of 259 and a local size of 1. The Triton grid

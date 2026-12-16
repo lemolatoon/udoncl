@@ -111,7 +111,7 @@ ORACLE_CAPACITY = 512
 # The pinned two-turn chat oracle (TINYLLAMA_AOT_CONVERSATION_PLAN.md 6.11).
 CHAT_USER = "What is your name?"
 CHAT_NEXT_USER = "Repeat your name."
-# The pinned two-turn LFM2 chat oracle (tests/boundary/lfm2_chat_oracle_check.py):
+# The pinned two-turn LFM2 chat oracle (tests/unity/lfm2_chat_oracle_check.py):
 # both replies end with <|im_end|> within the reply limit, with top-2 margins
 # of about 1.
 LFM2_CHAT_USER = "こんにちは"
@@ -641,7 +641,7 @@ def sd_vae_oracle_command(source: Path, example: Path, output: Path) -> list:
     """The ORT oracle of the sd-vae target: the decoder graph and the raw
     fixed latent of the configured example tree."""
     return [
-        sys.executable, source / "tests/boundary/sd_vae_oracle.py",
+        sys.executable, source / "tests/unity/sd_vae_oracle.py",
         example / "sd_vae_decoder.onnx", example / "sd_latent.bin", output,
     ]
 
@@ -658,7 +658,7 @@ def sd_unet_oracle_command(source: Path, example: Path, output: Path) -> list:
     """The ORT oracle of the sd-unet target: the UNet graph and the raw fixed
     inputs of the configured example tree."""
     return [
-        sys.executable, source / "tests/boundary/sd_unet_oracle.py",
+        sys.executable, source / "tests/unity/sd_unet_oracle.py",
         example / "sd_unet.onnx", str(example / "sd_unet_inputs"), output,
     ]
 
@@ -678,7 +678,7 @@ def sd_text_encoder_oracle_command(
     and the prompts of the configured example tree, tokenized by Hugging
     Face with the CLIP tokenizer the tree was configured with."""
     return [
-        sys.executable, source / "tests/boundary/sd_text_encoder_oracle.py",
+        sys.executable, source / "tests/unity/sd_text_encoder_oracle.py",
         example / "sd_text_encoder.onnx", example / "sd_prompts.json", tokenizer, output,
     ]
 
@@ -686,7 +686,7 @@ def sd_text_encoder_oracle_command(
 def lfm2_chat_oracle_command(source: Path, output: Path) -> list:
     """The pinned two-turn ORT oracle of the lfm2-chat target."""
     return [
-        sys.executable, source / "tests/boundary/lfm2_chat_oracle.py", source, output,
+        sys.executable, source / "tests/unity/lfm2_chat_oracle.py", source, output,
         "--user", LFM2_CHAT_USER, "--next-user", LFM2_CHAT_NEXT_USER,
         "--capacity", str(LFM2_CAPACITY),
     ]
@@ -977,7 +977,7 @@ def build_main(args) -> int:
                 real = oracles / "real"
                 if not (real / "m1-oracle.json").is_file() or not (real / "oracle.json").is_file():
                     run_logged(
-                        [sys.executable, source / "tests/boundary/tinyllama_real_onnx.py", source, real],
+                        [sys.executable, source / "tests/unity/tinyllama_real_onnx.py", source, real],
                         logs / "oracle-real.log", cwd=source, env=environment,
                         timeout=ORACLE_TIMEOUT,
                     )
@@ -987,7 +987,7 @@ def build_main(args) -> int:
                 if not (chat / "chat-oracle.json").is_file():
                     run_logged(
                         [
-                            sys.executable, source / "tests/boundary/tinyllama_chat_oracle.py",
+                            sys.executable, source / "tests/unity/tinyllama_chat_oracle.py",
                             source, chat, "--user", CHAT_USER, "--next-user", CHAT_NEXT_USER,
                             "--capacity", str(args.capacity),
                         ],
@@ -1000,7 +1000,7 @@ def build_main(args) -> int:
                 if not (real / "m1-oracle.json").is_file():
                     run_logged(
                         [
-                            sys.executable, source / "tests/boundary/tinyllama_real_onnx.py",
+                            sys.executable, source / "tests/unity/tinyllama_real_onnx.py",
                             source, real, "--capacity", str(CONTEXT_4K),
                             "--skip-step-sidecars",
                         ],
@@ -1013,7 +1013,7 @@ def build_main(args) -> int:
                 if not (chat / "chat-oracle.json").is_file():
                     run_logged(
                         [
-                            sys.executable, source / "tests/boundary/tinyllama_chat_oracle.py",
+                            sys.executable, source / "tests/unity/tinyllama_chat_oracle.py",
                             source, chat, "--user", CHAT_USER, "--next-user", CHAT_NEXT_USER,
                             "--capacity", str(CONTEXT_4K),
                         ],
@@ -1026,7 +1026,7 @@ def build_main(args) -> int:
                 if not (chat / "chat-oracle.json").is_file():
                     run_logged(
                         [
-                            sys.executable, source / "tests/boundary/tinyllama_chat_oracle.py",
+                            sys.executable, source / "tests/unity/tinyllama_chat_oracle.py",
                             source, chat, "--user", CHAT_USER, "--next-user", CHAT_NEXT_USER,
                             "--capacity", str(CHAT_EXAMPLE_CAPACITY),
                         ],

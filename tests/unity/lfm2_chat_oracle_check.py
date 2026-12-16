@@ -2,7 +2,7 @@
 
 usage: lfm2_chat_oracle_check.py ROOT OUTPUT
 
-Runs tests/boundary/lfm2_chat_oracle.py with the two user messages that
+Runs tests/unity/lfm2_chat_oracle.py with the two user messages that
 scripts/tinyllama_gates.py pins for the lfm2-chat target and checks its
 result against independent references:
 
@@ -43,7 +43,7 @@ SECOND = [55194, 14638, 6790, 1425, 20374, 2551, 1147, EOS]
 SECOND_TEXT = "日本の首都は東京です。"
 
 subprocess.run(
-    [sys.executable, root / "tests/boundary/lfm2_chat_oracle.py", root, output,
+    [sys.executable, root / "tests/unity/lfm2_chat_oracle.py", root, output,
      "--user", USER, "--next-user", NEXT_USER, "--capacity", "32768"],
     check=True, timeout=1800,
 )

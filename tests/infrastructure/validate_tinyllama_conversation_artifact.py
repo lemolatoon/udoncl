@@ -155,7 +155,7 @@ class TinyLlamaConversationArtifactValidatorTests(unittest.TestCase):
             encoding="utf-8")
         assembly = (package / "AssemblyInfo.cs").read_text(encoding="utf-8")
         precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
-        oracle = (ROOT / "tests/boundary/tinyllama_real_onnx.py").read_text(
+        oracle = (ROOT / "tests/unity/tinyllama_real_onnx.py").read_text(
             encoding="utf-8")
         cmake = (ROOT / "tests/infrastructure/fixtures/onnx-transformer-tiny/CMakeLists.txt").read_text(
             encoding="utf-8")
@@ -513,7 +513,7 @@ class TinyLlamaConversationArtifactValidatorTests(unittest.TestCase):
         importer = (package / "UdonclPackagedExampleImporter.cs").read_text(
             encoding="utf-8")
         precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
-        oracle = (ROOT / "tests/boundary/tinyllama_chat_oracle.py").read_text(
+        oracle = (ROOT / "tests/unity/tinyllama_chat_oracle.py").read_text(
             encoding="utf-8")
         for name in ("test-controller", "lifecycle-test"):
             self.assertTrue((

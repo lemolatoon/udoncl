@@ -22,10 +22,6 @@ add_test(NAME onnxruntime-test-sdk
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnxruntime_test_sdk.py")
 set_tests_properties(onnxruntime-test-sdk PROPERTIES LABELS infrastructure)
-if(TARGET TritonIR)
-  add_test(NAME triton-parse-ttir
-    COMMAND "$<TARGET_FILE:vrc-opt>" "${CMAKE_CURRENT_SOURCE_DIR}/triton/vector_add.ttir")
-endif()
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/lit/lit.site.cfg.py.in"
   "${CMAKE_CURRENT_BINARY_DIR}/lit/lit.site.cfg.py"
@@ -306,14 +302,6 @@ set_target_properties(udondnn-large-pooling-kernel PROPERTIES
   CXX_EXTENSIONS OFF)
 add_test(NAME udondnn-large-pooling-kernel
   COMMAND udondnn-large-pooling-kernel)
-if(TARGET VRCTritonToGather)
-  add_test(NAME triton-lower-to-gather
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/triton/lower_to_gather.py"
-      "$<TARGET_FILE:vrc-opt>")
-endif()
-add_test(NAME onnx-rms-norm-device-variant
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/rms_norm_import.py"
-    $<TARGET_FILE:vrc-opt>)
 # Use tools from the exact SDK that provided the linked libraries, never PATH.
 function(vrc_find_test_tool variable tool)
   # Do not retain a tool path from an SDK selected by an earlier configure.
@@ -331,15 +319,15 @@ if(UDONCL_TEST_TRITON_PYTHON AND
 endif()
 if(TARGET VRCTritonToGather AND CMAKE_GENERATOR MATCHES "^Ninja")
   add_test(NAME triton-ttir-sdk-consumer
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/cmake_consumer.py"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/cmake_consumer.py"
       --ttir-only --compiler $<TARGET_FILE:vrccl> --opt $<TARGET_FILE:vrc-opt>
       --clang "${VRC_TEST_CLANG}" --llvm-link "${VRC_TEST_LLVM_LINK}"
       --ninja "${CMAKE_MAKE_PROGRAM}")
   if(UDONCL_TEST_TRITON_PYTHON)
     add_test(NAME triton-python-export
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/export_ttir.py")
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/export_ttir.py")
     add_test(NAME triton-python-sdk-consumer
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/cmake_consumer.py"
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/cmake_consumer.py"
         --python "${Python3_EXECUTABLE}"
         --compiler $<TARGET_FILE:vrccl> --opt $<TARGET_FILE:vrc-opt>
         --clang "${VRC_TEST_CLANG}" --llvm-link "${VRC_TEST_LLVM_LINK}"
@@ -371,7 +359,7 @@ add_test(NAME host-runtime-lowering
     "${PROJECT_BINARY_DIR}/tests/host-runtime"
 )
 add_test(NAME c-boundary-example
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/c_example.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/c_example.py"
     $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
     "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/c-boundary"
@@ -441,12 +429,12 @@ add_test(NAME unity-device-kernel-derivation
 )
 if(TARGET VRCTritonToGather)
   add_test(NAME triton-multi-output
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/multi_output.py"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/multi_output.py"
       $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
       "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
       "${PROJECT_BINARY_DIR}/tests/triton-multi-output")
   add_test(NAME triton-in-place
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/in_place.py"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/in_place.py"
       $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
       "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
       "${PROJECT_BINARY_DIR}/tests/triton-in-place")
@@ -456,7 +444,7 @@ if(TARGET VRCTritonToGather)
       "${PROJECT_SOURCE_DIR}/cmake" "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}")
   endif()
   add_test(NAME triton-long-row-sum-launch
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_launch.py"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/triton/long_row_sum_launch.py"
       $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
       "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-launch" ${triton_reduction_sdk})
 endif()
@@ -491,7 +479,7 @@ add_test(NAME udondnn-large-pointwise-lowering
 )
 add_test(NAME tinyllama-real-onnx-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_real_onnx.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/unity/tinyllama_real_onnx.py"
     "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/tests/tinyllama-real-onnx"
 )
 set_tests_properties(tinyllama-real-onnx-oracle PROPERTIES TIMEOUT 600)
@@ -510,13 +498,13 @@ add_test(NAME onnx-op-cases-selftest
 )
 add_test(NAME tinyllama-real-onnx-frontend
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_onnx_frontend.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/tinyllama_onnx_frontend.py"
     "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/tests/tinyllama-real-onnx-frontend"
     $<TARGET_FILE:udoncl-onnx-frontend>
 )
 set_tests_properties(tinyllama-real-onnx-frontend PROPERTIES TIMEOUT 600)
 add_test(NAME mnist-unity-reference
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/mnist_reference.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/unity/mnist_reference.py"
     "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/tests/mnist-unity-reference"
 )
 set_tests_properties(mnist-unity-reference PROPERTIES
@@ -604,92 +592,92 @@ add_test(NAME tokenizer-table-compiler
 )
 add_test(NAME byte-level-split-classes
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/byte_level_split_classes.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/byte_level_split_classes.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tokenizer-normalizer-tables
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tokenizer_normalizer_tables.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/tokenizer_normalizer_tables.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tinyllama-tokenizer-tables
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_tokenizer_tables.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/tinyllama_tokenizer_tables.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/tinyllama-tokenizer-tables"
 )
 add_test(NAME lfm2-tokenizer-tables
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_tables.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/lfm2_tokenizer_tables.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-tables"
 )
 add_test(NAME tinyllama-tokenizer-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_tokenizer_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/tinyllama_tokenizer_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/tinyllama-tokenizer-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME lfm2-tokenizer-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/lfm2_tokenizer_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME udontokenizers-normalizer-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_normalizer_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_normalizer_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-normalizer-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME udontokenizers-normalized-encode-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_normalized_encode_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_normalized_encode_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-normalized-encode-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME udontokenizers-words-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_words_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_words_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-words-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME udontokenizers-end-of-word-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_end_of_word_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_end_of_word_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-end-of-word-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME udontokenizers-post-processor-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_post_processor_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_post_processor_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-post-processor-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME clip-tokenizer-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/clip_tokenizer_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/clip_tokenizer_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/clip-tokenizer-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME udontokenizers-padding-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udontokenizers_padding_oracle.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_padding_oracle.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/udontokenizers-padding-oracle"
     "${CMAKE_C_COMPILER}"
 )
 add_test(NAME lfm2-tokenizer-chat
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_tokenizer_chat.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/lfm2_tokenizer_chat.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/lfm2-tokenizer-chat"
     "${CMAKE_C_COMPILER}"
@@ -747,7 +735,7 @@ set_tests_properties(lfm2-prepare-tokenizer PROPERTIES TIMEOUT 1800
 # (scripts/tinyllama_gates.py), pinned against lfm2_real_onnx.py's reply.
 add_test(NAME lfm2-chat-oracle
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_chat_oracle_check.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/unity/lfm2_chat_oracle_check.py"
     "${PROJECT_SOURCE_DIR}"
     "${PROJECT_BINARY_DIR}/tests/lfm2-chat-oracle"
 )

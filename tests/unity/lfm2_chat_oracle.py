@@ -28,7 +28,7 @@ accuracy_level 0 (float activations, as UdonCL computes it); the shipped
 graph's accuracy_level 4 quantizes the activations to int8. Both must
 select the same token at every position, so a pinned token never depends
 on that difference. The output is chat-oracle.json with the fields of
-tests/boundary/tinyllama_chat_oracle.py: the top-level fields describe the
+tests/unity/tinyllama_chat_oracle.py: the top-level fields describe the
 first turn, ``turns`` the later ones; the decoded reply skips special
 tokens.
 """

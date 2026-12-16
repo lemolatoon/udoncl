@@ -7,8 +7,7 @@ import subprocess
 
 
 CORE_TESTS = {
-    "triton-parse-ttir",
-    "triton-lower-to-gather",
+    "mlir-lit",
     "triton-ttir-sdk-consumer",
     "triton-multi-output",
 }

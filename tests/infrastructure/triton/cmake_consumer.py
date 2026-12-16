@@ -23,7 +23,7 @@ def main():
     if not args.ttir_only and not args.python:
         parser.error('--python is required to test SOURCE')
     fixtures = Path(__file__).resolve().parent
-    package = args.cmake_package_dir or fixtures.parents[1] / 'cmake'
+    package = args.cmake_package_dir or fixtures.parents[2] / 'cmake'
     variants = ('from_ttir',) if args.ttir_only else ('from_python', 'from_ttir')
 
     with tempfile.TemporaryDirectory(prefix='udoncl-triton-cmake-') as directory:
@@ -31,7 +31,7 @@ def main():
         build = project / 'build'
         for name in ('launch.c', 'vector_add.py', 'vector_add.ttir'):
             shutil.copyfile(fixtures / name, project / name)
-        tiled = fixtures.parent / 'lit/TritonToGather/dot-tiled-2d.mlir'
+        tiled = fixtures.parents[1] / 'lit/TritonToGather/dot-tiled-2d.mlir'
         shutil.copyfile(tiled, project / 'tiled_dot.ttir')
         tiled_launch = {
             'schema_version': 1,

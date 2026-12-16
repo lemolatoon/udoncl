@@ -294,7 +294,7 @@ class GateTests(unittest.TestCase):
             latent = generator.fixed_latent(16)
             generator.write_latent(latent, 2, raw=directory / "l.bin")
             subprocess.run(
-                [sys.executable, ROOT / "tests/boundary/sd_vae_oracle.py",
+                [sys.executable, ROOT / "tests/unity/sd_vae_oracle.py",
                  directory / "m.onnx", directory / "l.bin", directory / "o"],
                 check=True, capture_output=True,
             )
@@ -380,7 +380,7 @@ class UnetGateTests(unittest.TestCase):
             for name, array in arrays.items():
                 (directory / f"in.{name}.bin").write_bytes(array.tobytes())
             subprocess.run(
-                [sys.executable, ROOT / "tests/boundary/sd_unet_oracle.py", directory / "m.onnx",
+                [sys.executable, ROOT / "tests/unity/sd_unet_oracle.py", directory / "m.onnx",
                  str(directory / "in"), directory / "o"],
                 check=True, capture_output=True,
             )
@@ -431,7 +431,7 @@ class UnetGateTests(unittest.TestCase):
             (directory / "in.timestep.bin").write_bytes(np.array([981.0], "<f4").tobytes())
             (directory / "in.context.bin").write_bytes(np.zeros(2 * 77 * 768, "<f4").tobytes())
             subprocess.run(
-                [sys.executable, ROOT / "tests/boundary/sd_unet_oracle.py", directory / "m.onnx",
+                [sys.executable, ROOT / "tests/unity/sd_unet_oracle.py", directory / "m.onnx",
                  str(directory / "in"), directory / "o"],
                 check=True, capture_output=True,
             )

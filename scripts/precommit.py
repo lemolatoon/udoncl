@@ -307,7 +307,7 @@ def artifact_program(artifact) -> str:
 
 def tinyllama_chat_oracle_turns(oracle: Path) -> int:
     """Number of later turns in a chat oracle written by
-    tests/boundary/tinyllama_chat_oracle.py."""
+    tests/unity/tinyllama_chat_oracle.py."""
     turns = json.loads(oracle.read_text(encoding="utf-8")).get("turns") or []
     if not isinstance(turns, list):
         raise RuntimeError(f"invalid TinyLlama chat oracle turns: {oracle}")
@@ -1517,7 +1517,7 @@ def configure_commit_snapshot(root: Path, build: Path):
     run(
         [
             sys.executable,
-            root / "tests/triton/check_ctest_coverage.py",
+            root / "tests/infrastructure/triton/check_ctest_coverage.py",
             build,
             "--native-fragment",
             *(["--python-frontend"] if python_frontend else []),
@@ -1622,7 +1622,7 @@ def main():
         "--tinyllama-chat-oracle",
         type=Path,
         help=(
-            "chat-oracle.json written by tests/boundary/tinyllama_chat_oracle.py; "
+            "chat-oracle.json written by tests/unity/tinyllama_chat_oracle.py; "
             "with later turns (--next-user) the multi-turn chat test runs too"
         ),
     )
@@ -1639,7 +1639,7 @@ def main():
         type=Path,
         help=(
             "chat-oracle.json with a later turn, written by "
-            "tests/boundary/tinyllama_chat_oracle.py at the example's capacity"
+            "tests/unity/tinyllama_chat_oracle.py at the example's capacity"
         ),
     )
     parser.add_argument(
@@ -1655,7 +1655,7 @@ def main():
         type=Path,
         help=(
             "chat-oracle.json with a later turn, written by "
-            "tests/boundary/lfm2_chat_oracle.py"
+            "tests/unity/lfm2_chat_oracle.py"
         ),
     )
     parser.add_argument(
@@ -1669,7 +1669,7 @@ def main():
     parser.add_argument(
         "--sd-vae-oracle",
         type=Path,
-        help="oracle directory written by tests/boundary/sd_vae_oracle.py",
+        help="oracle directory written by tests/unity/sd_vae_oracle.py",
     )
     parser.add_argument(
         "--sd-unet-artifact",
@@ -1682,7 +1682,7 @@ def main():
     parser.add_argument(
         "--sd-unet-oracle",
         type=Path,
-        help="oracle directory written by tests/boundary/sd_unet_oracle.py",
+        help="oracle directory written by tests/unity/sd_unet_oracle.py",
     )
     parser.add_argument(
         "--sd-text-encoder-artifact",
@@ -1695,7 +1695,7 @@ def main():
     parser.add_argument(
         "--sd-text-encoder-oracle",
         type=Path,
-        help="oracle directory written by tests/boundary/sd_text_encoder_oracle.py",
+        help="oracle directory written by tests/unity/sd_text_encoder_oracle.py",
     )
     parser.add_argument(
         "--tinyllama-m1-step-oracles",

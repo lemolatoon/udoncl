@@ -569,7 +569,7 @@ class TokenizerTableCompilerTests(unittest.TestCase):
 
     def test_byte_level_rejects_unsupported_normalizers(self):
         # NFC, Replace(\s+) and Lowercase in this order are supported
-        # (tests/boundary/udontokenizers_normalizer_oracle.py); others are not.
+        # (tests/infrastructure/udontokenizers_normalizer_oracle.py); others are not.
         for normalizer in (
             {"type": "NFKC"},
             {"type": "Sequence", "normalizers": [{"type": "Lowercase"}, {"type": "NFC"}]},

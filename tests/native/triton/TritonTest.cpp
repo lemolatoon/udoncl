@@ -69,7 +69,7 @@ protected:
     const auto result = RunTriton(
         {PythonPath(script), PythonPath(source), PythonPath(reference)}, true);
     ASSERT_EQ(result.exitCode, 0) << result;
-    TritonKernel kernel{"../../triton/dual_output_kernel.py",
+    TritonKernel kernel{"dual_output_kernel.py",
                         "dual_output",
                         "*fp32,*fp32,*fp32,16",
                         "1,1,1",
@@ -94,12 +94,8 @@ protected:
         {PythonPath(script), PythonPath(source), PythonPath(reference)}, true);
     ASSERT_EQ(result.exitCode, 0) << result;
 
-    TritonKernel kernel{"../../triton/in_place_kernel.py",
-                        "increment",
-                        "*fp32,16",
-                        "1,1,1",
-                        "16",
-                        {}};
+    TritonKernel kernel{
+        "in_place_kernel.py", "increment", "*fp32,16", "1,1,1", "16", {}};
     kernel.numWarps = 1;
     const auto device = directory / "device.mlir";
     std::filesystem::path metadata;
@@ -186,7 +182,7 @@ protected:
 #ifdef UDONCL_TEST_TRITON_PYTHON_ENABLED
     ASSERT_NO_FATAL_FAILURE(RunKernel(kernel, 1, outputWords, inputs));
 #else
-    const auto fixture = sourceDirectory() / "tests/triton";
+    const auto fixture = sourceDirectory() / "tests/native/triton";
     ASSERT_NO_FATAL_FAILURE(RunKernel(kernel, 1, outputWords, inputs,
                                       fixture / "lfm2_argmax.ttir",
                                       fixture / "lfm2_argmax.json"));
@@ -485,7 +481,7 @@ protected:
                        std::to_string(count), "--checked-ir", "--stage-width",
                        stageWidth});
     ASSERT_EQ(result.exitCode, 0) << result;
-    const auto fixture = sourceDirectory() / "tests/triton";
+    const auto fixture = sourceDirectory() / "tests/infrastructure/triton";
     RunAgainstReference(kernel, count, {rows}, {input},
                         fixture / "long_row_sum.ttir",
                         fixture / "long_row_sum.json");

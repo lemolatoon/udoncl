@@ -1,11 +1,9 @@
 """Evaluate the real dual-output Triton kernel on two independent outputs."""
 
-from pathlib import Path
 import sys
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "triton"))
 from dual_output_kernel import dual_output
 
 

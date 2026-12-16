@@ -36,7 +36,7 @@ def check_snapshot_configuration(directory):
     references.assert_called_once_with(checkout, build)
     assert run.call_args_list[1:] == [
         call(
-            [sys.executable, checkout / "tests/triton/check_ctest_coverage.py", build,
+            [sys.executable, checkout / "tests/infrastructure/triton/check_ctest_coverage.py", build,
              "--native-fragment", "--python-frontend"],
             cwd=checkout,
         ),

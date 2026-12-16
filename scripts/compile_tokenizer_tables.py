@@ -41,7 +41,7 @@ BYTE_LEVEL_SPLIT_PATTERN = (
 # The word split of CLIP-style tokenizers, with behavior Removed and invert:
 # the matches are the pieces and the whitespace between them is dropped. Its
 # classes are those of BYTE_LEVEL_SPLIT_PATTERN, \s being space or newline
-# (tests/boundary/udontokenizers_words_oracle.py checks every code point).
+# (tests/infrastructure/udontokenizers_words_oracle.py checks every code point).
 # ByteLevel's own regex (use_regex) keeps each of these pieces whole: a
 # contraction, a letter run, a number or a run of other characters is one
 # match of 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+.

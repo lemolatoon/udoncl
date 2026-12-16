@@ -10,7 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def run(*command, error=None):
@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
             f'-DRECIPE_ROOT={crlf_checkout}')
         run('cmake', '--build', temp / 'consumer', '--parallel', '2')
         executable = temp / 'consumer' / ('parse.exe' if sys.platform == 'win32' else 'parse')
-        run(executable, ROOT / 'tests/triton/vector_add.ttir')
+        run(executable, ROOT / 'tests/infrastructure/triton/vector_add.ttir')
         run(*configure, '-DUDONCL_ENABLE_TRITON=OFF', '-DTEST_TRITON_DISABLED=ON')
         header = moved / 'include/triton/Dialect/Triton/IR/Dialect.h.inc'
         header.write_text('corrupted SDK', encoding='utf-8')

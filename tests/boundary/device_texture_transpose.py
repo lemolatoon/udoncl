@@ -115,7 +115,7 @@ def main():
     render(renderer, vertex, bundle, manifest, 4, "transpose", rows, columns)
 
     if args.triton_optimizer:
-        ttir = fixture.parents[1] / "triton" / "layout_transpose.ttir"
+        ttir = fixture.parents[1] / "infrastructure/triton" / "layout_transpose.ttir"
         lowered = run([
             args.triton_optimizer, ttir,
             "--vrc-lower-triton-to-gather=buffer-sizes=2048,2048 program-grid=64,1,1",

@@ -1,11 +1,9 @@
 """Evaluate the real Triton increment twice and preserve the last four words."""
 
-from pathlib import Path
 import sys
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "triton"))
 from in_place_kernel import increment
 
 

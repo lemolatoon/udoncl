@@ -279,7 +279,7 @@ class OracleTests(unittest.TestCase):
             run_generator(directory, tensors, "--weight-type", "float32", "--prompt", "a cat on the mat dog",
                           "--prompt-json", str(directory / "p.json"))
             subprocess.run(
-                [sys.executable, ROOT / "tests/boundary/sd_text_encoder_oracle.py", directory / "m.onnx",
+                [sys.executable, ROOT / "tests/unity/sd_text_encoder_oracle.py", directory / "m.onnx",
                  directory / "p.json", bundle, directory / "o"],
                 check=True, capture_output=True,
             )

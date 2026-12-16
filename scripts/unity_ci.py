@@ -147,7 +147,7 @@ def prepare_fixtures(root: Path, build: Path, output: Path) -> dict[str, str]:
     run(
         [
             sys.executable,
-            root / "tests/boundary/mnist_reference.py",
+            root / "tests/unity/mnist_reference.py",
             root,
             output / "mnist-reference",
         ],

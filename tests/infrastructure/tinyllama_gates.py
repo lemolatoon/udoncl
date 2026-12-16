@@ -146,11 +146,11 @@ with tempfile.TemporaryDirectory() as tmp:
         None, (reduction.resolve(), finalization.resolve()),
     )
     assert gates.lfm2_triton_kernel_paths(["chat"], None, None) == (None, None)
-# The pinned two-turn LFM2 conversation (tests/boundary/lfm2_chat_oracle_check.py).
+# The pinned two-turn LFM2 conversation (tests/unity/lfm2_chat_oracle_check.py).
 assert gates.LFM2_CHAT_USER == "こんにちは"
 assert gates.LFM2_CHAT_NEXT_USER == "日本の首都はどこですか？"
 command = gates.lfm2_chat_oracle_command(Path("s"), Path("o"))
-assert command[1:3] == [Path("s") / "tests/boundary/lfm2_chat_oracle.py", Path("s")], command
+assert command[1:3] == [Path("s") / "tests/unity/lfm2_chat_oracle.py", Path("s")], command
 assert command[3:] == [
     Path("o"), "--user", "こんにちは", "--next-user", "日本の首都はどこですか？",
     "--capacity", "32768",
@@ -197,7 +197,7 @@ command = gates.sd_example_configure_command(
 assert "-DUDONCL_SD_UNET_WEIGHTS=u.safetensors" in command, command
 command = gates.sd_unet_oracle_command(Path("s"), Path("e"), Path("o"))
 assert command[1:] == [
-    Path("s") / "tests/boundary/sd_unet_oracle.py",
+    Path("s") / "tests/unity/sd_unet_oracle.py",
     Path("e") / "sd_unet.onnx", str(Path("e") / "sd_unet_inputs"), Path("o"),
 ], command
 # The text encoder shares the examples/sd tree too, configured with its
@@ -221,12 +221,12 @@ assert "-DUDONCL_SD_TOKENIZER_DIRECTORY=clip" in command, command
 assert not any("UNET" in item for item in command), command
 command = gates.sd_text_encoder_oracle_command(Path("s"), Path("e"), Path("clip"), Path("o"))
 assert command[1:] == [
-    Path("s") / "tests/boundary/sd_text_encoder_oracle.py",
+    Path("s") / "tests/unity/sd_text_encoder_oracle.py",
     Path("e") / "sd_text_encoder.onnx", Path("e") / "sd_prompts.json", Path("clip"), Path("o"),
 ], command
 command = gates.sd_vae_oracle_command(Path("s"), Path("e"), Path("o"))
 assert command[1:] == [
-    Path("s") / "tests/boundary/sd_vae_oracle.py",
+    Path("s") / "tests/unity/sd_vae_oracle.py",
     Path("e") / "sd_vae_decoder.onnx", Path("e") / "sd_latent.bin", Path("o"),
 ], command
 with contextlib.redirect_stderr(io.StringIO()) as stderr:

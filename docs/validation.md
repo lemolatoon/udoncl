@@ -23,7 +23,7 @@ weights: blocked int4 convolution and linear weights (32 input channels per
 scale), conv_in and conv_out int8 per output channel. Gate `sdunet` runs
 `PublicSdUnetLifecycleTests` on the fixed `sample`, `timestep` and
 `encoder_hidden_states` of the configured tree, and its oracle (`sd-unet`) is
-`tests/boundary/sd_unet_oracle.py`: ONNX Runtime without graph
+`tests/unity/sd_unet_oracle.py`: ONNX Runtime without graph
 optimizations on the same int4 graph. The fixture requires every one of the
 32768 output words within 0.005 + 0.005 |expected|. It passed in Unity
 2022.3.22f1 with the Worlds SDK (D3D11, unpaced) on 5bed5ab7 (largest error
@@ -35,7 +35,7 @@ optimizations on the same int4 graph. The fixture requires every one of the
 decoder example: build target `sd-vae` (`examples/sd` at a 64 x 64 latent,
 a 512 x 512 image, configured in its own tree with the cached weights of
 `scripts/fetch_sd15_vae.py`) and gate `sdvae`. Its oracle (`sd-vae`) is
-`tests/boundary/sd_vae_oracle.py`: ONNX Runtime on the decoder graph and the
+`tests/unity/sd_vae_oracle.py`: ONNX Runtime on the decoder graph and the
 fixed latent of the configured tree. The fixture decodes the fixed latent
 through `UdonclSdVaeBinding` (StartInitialize, StartRun, StartReadSample of
 786432 words, TryDispose) and requires every word within
@@ -52,7 +52,7 @@ the Device every run.
 build target `lfm2-chat` (`examples/lfm2-chat` at 32768 tokens, configured
 in its own tree with the cached q4 model and tokenizer, checked by
 `scripts/validate_lfm2_chat_artifact.py`) and gate `lfm2chat`. Its oracle
-(`lfm2-chat`) is `tests/boundary/lfm2_chat_oracle.py`: ONNX Runtime with the
+(`lfm2-chat`) is `tests/unity/lfm2_chat_oracle.py`: ONNX Runtime with the
 chat template and no system prompt, the ArgMax of the first 64400 logits, and
 every token selected identically with the shipped int8 activations and with
 float activations. The user messages are "こんにちは" and
@@ -87,7 +87,7 @@ template. The gates are `prefill`, `step`, `conv`, `chat`, `multiturn`,
 artifacts) and `tinychat` (build target `tinyllama-chat`, the
 `tests/infrastructure/fixtures/tinyllama-chat` artifact at 2048 tokens, checked by
 `scripts/validate_tinyllama_chat_artifact.py`). The `tinychat` oracle
-(`chat-2k`) is `tests/boundary/tinyllama_chat_oracle.py --capacity 2048` with
+(`chat-2k`) is `tests/unity/tinyllama_chat_oracle.py --capacity 2048` with
 the user messages "What is your name?" and "Repeat your name.".
 
 The `tinychat` fixture runs both turns through `UdonclTinyllamaChatBinding`

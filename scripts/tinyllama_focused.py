@@ -102,7 +102,7 @@ def prepare(case: str, root: Path, build: Path) -> dict[str, str]:
         run(
             [
                 sys.executable,
-                root / "tests/boundary/tinyllama_real_onnx.py",
+                root / "tests/unity/tinyllama_real_onnx.py",
                 root,
                 oracle_root,
             ],

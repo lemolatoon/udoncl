@@ -32,7 +32,7 @@ def load(name: str, path: Path):
     return module
 
 
-bundles = load("tokenizer_synthetic_bundles", root / "tests/boundary/tokenizer_synthetic_bundles.py")
+bundles = load("tokenizer_synthetic_bundles", root / "tests/infrastructure/tokenizer_synthetic_bundles.py")
 table_compiler = load("compile_tokenizer_tables", root / "scripts/compile_tokenizer_tables.py")
 CLIP_NORMALIZER = {"type": "Sequence", "normalizers": [bundles.NFC, bundles.WHITESPACE, bundles.LOWERCASE]}
 SPECIAL_TOKENS = {

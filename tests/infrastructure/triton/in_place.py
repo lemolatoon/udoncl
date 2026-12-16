@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 import re
-import subprocess
 import sys
 from tempfile import mkdtemp
 
@@ -19,29 +18,8 @@ def main():
         "--canonicalize",
     ]
     device = run(optimizer, source, *options)
-    assert "vrc.opencl_in_place" in device and "memref.store" in device, device
-    proof = subprocess.run(
-        [optimizer, "--vrc-prove-synthesized-gather-kernels", "-"],
-        input=device, text=True, capture_output=True,
-    )
-    assert proof.returncode == 0, proof.stderr
-    assert "vrc.gather_proven" in proof.stdout, proof.stdout
-
-    shifted = source.read_text(encoding="utf-8").replace(
-        "%7 = tt.load %6",
-        "%shifted = tt.addptr %5, %2 : tensor<16x!tt.ptr<f32>>, tensor<16xi32>\n"
-        "    %7 = tt.load %shifted",
-    )
-    rejected = subprocess.run(
-        [optimizer, *options, "-"], input=shifted, text=True, capture_output=True,
-    )
-    assert rejected.returncode != 0, rejected.stdout
-    assert "in-place Triton requires unmasked same-address loads" in rejected.stderr
-
-    if not tools:
-        return
     compiler, clang, llvm_link, output = tools
-    root = directory.parents[1]
+    root = directory.parents[2]
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     kernel = output / "increment.mlir"
