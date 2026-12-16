@@ -334,9 +334,19 @@ class ContainedProcess:
 
     def __init__(self, command, **options):
         if os.name == "nt":
-            options["creationflags"] = options.get("creationflags", 0) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            # CTest, its runners, and build tools inherit the worker console.
+            # CREATE_NO_WINDOW would leave descendants without one to inherit.
+            startup = options.get("startupinfo") or subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+            options["startupinfo"] = startup
+            flags = options.get("creationflags", 0)
+            flags &= ~(
+                subprocess.CREATE_NO_WINDOW
+                | subprocess.DETACHED_PROCESS
+                | subprocess.CREATE_NEW_PROCESS_GROUP
             )
+            options["creationflags"] = flags | subprocess.CREATE_NEW_CONSOLE
         else:
             options["start_new_session"] = True
         self.process = subprocess.Popen([str(item) for item in command], **options)

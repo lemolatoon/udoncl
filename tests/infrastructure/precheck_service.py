@@ -1,6 +1,7 @@
 from contextlib import closing
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import stat
@@ -14,6 +15,7 @@ ROOT = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from precheck_service import (  # noqa: E402
+    ContainedProcess,
     MAX_WORKERS,
     ValidationDatabase,
     coordinator,
@@ -27,6 +29,71 @@ from precheck_service import (  # noqa: E402
     stop_service,
     validation_fingerprint,
 )
+
+
+def check_hidden_worker_console(directory):
+    if os.name != "nt":
+        return
+    with (
+        patch("precheck_service.subprocess.Popen") as spawn,
+        patch("precheck_service._create_windows_kill_job"),
+    ):
+        ContainedProcess([sys.executable], stdout=subprocess.PIPE)
+        options = spawn.call_args.kwargs
+        assert options.get("creationflags", 0) & subprocess.CREATE_NEW_CONSOLE, (
+            "the worker has no private console for nested test commands"
+        )
+        startup = options["startupinfo"]
+        assert startup.dwFlags & subprocess.STARTF_USESHOWWINDOW
+        assert startup.wShowWindow == subprocess.SW_HIDE
+        assert options["stdout"] == subprocess.PIPE
+
+    probe = directory / "console_probe.py"
+    probe.write_text(
+        """import ctypes
+from ctypes import wintypes
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+kernel = ctypes.windll.kernel32
+kernel.GetConsoleWindow.restype = wintypes.HWND
+window = kernel.GetConsoleWindow()
+windows = ctypes.windll.user32
+windows.IsWindowVisible.argtypes = [wintypes.HWND]
+assert window and not windows.IsWindowVisible(window), (sys.argv[1], window)
+members = (wintypes.DWORD * 32)()
+count = kernel.GetConsoleProcessList(members, len(members))
+assert os.getpid() in members[:count]
+print(f'console {sys.argv[1]} {window} {count}', flush=True)
+if sys.argv[1] == 'worker':
+    subprocess.run([shutil.which('ctest'), '--test-dir', str(Path(__file__).parent),
+                    '--verbose'], check=True)
+""",
+        encoding="utf-8",
+    )
+    (directory / "CTestTestfile.cmake").write_text(
+        f"add_test(console-child [=[{sys.executable}]=] [=[{probe}]=] child)\n",
+        encoding="utf-8",
+    )
+    assert shutil.which("ctest"), "CTest is required for the worker console probe"
+    worker = ContainedProcess(
+        [sys.executable, probe, "worker"], stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        output, _ = worker.process.communicate(timeout=15)
+        assert worker.poll() == 0, output
+        consoles = [line.split("console ", 1)[1].split()
+                    for line in output.splitlines() if "console " in line]
+        assert len(consoles) == 2, output
+        worker_info, child_info = consoles
+        assert worker_info[0] == "worker" and child_info[0] == "child", output
+        assert worker_info[1] == child_info[1] and int(child_info[2]) >= 3, output
+    finally:
+        worker.close()
 
 
 def run(command, cwd):
@@ -171,6 +238,7 @@ def check_mixed_queue_writers(repository, path, commits):
 
 with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
     temporary = Path(temporary)
+    check_hidden_worker_console(temporary)
     repository = temporary / "repository with spaces 日本語"
     cache = temporary / "state"
     repository.mkdir()
