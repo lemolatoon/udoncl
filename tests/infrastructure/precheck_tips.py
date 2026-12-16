@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -11,6 +12,7 @@ ROOT = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import precheck_hooks  # noqa: E402
+import precheck_service  # noqa: E402
 from precheck_service import (  # noqa: E402
     ValidationDatabase,
     claim_ready_job,
@@ -20,6 +22,28 @@ from precheck_service import (  # noqa: E402
 
 
 ZERO_OID = "0" * 40
+
+
+def check_git_console():
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    result = subprocess.CompletedProcess([], 0, stdout="refs/heads/main\n")
+    with (
+        patch.object(precheck_service, "os", SimpleNamespace(name="nt")),
+        patch.object(subprocess, "CREATE_NO_WINDOW", flag, create=True),
+        patch.object(subprocess, "run", return_value=result) as invoked,
+    ):
+        assert precheck_service.git(ROOT, "for-each-ref") == "refs/heads/main"
+        assert invoked.call_args.kwargs.get("creationflags", 0) & flag, (
+            "Git can open a console"
+        )
+        assert precheck_service.head_branch(ROOT) == "refs/heads/main"
+        assert invoked.call_args.kwargs.get("creationflags", 0) & flag
+    with (
+        patch.object(precheck_service, "os", SimpleNamespace(name="posix")),
+        patch.object(subprocess, "run", return_value=result) as invoked,
+    ):
+        precheck_service.git(ROOT, "for-each-ref")
+        assert "creationflags" not in invoked.call_args.kwargs
 
 
 def git(repository, *args):
@@ -226,12 +250,35 @@ def check_explicit_push(repository, cache):
         assert state(database, other_remote)[:2] == ("cancelled", 0)
 
 
+def check_idle_refresh(repository, cache):
+    init(repository)
+    old = commit(repository, "old tip")
+    latest = commit(repository, "new tip")
+    with closing(ValidationDatabase(cache / "queue.sqlite3")) as database:
+        database.enqueue(repository, old)
+        database.enqueue(repository, latest)
+        with (
+            patch.object(precheck_service.time, "monotonic", return_value=123.0),
+            patch.object(precheck_service, "git", wraps=precheck_service.git) as refs,
+        ):
+            database.sync_tip_queue(repository)
+            assert state(database, old)[0] == "cancelled"
+            assert state(database, latest)[0] == "queued"
+            database.sync_tip_queue(repository)
+            assert refs.call_count == 1, "idle reconciliation reopened Git for a valid queued tip"
+            git(repository, "reset", "--hard", old)
+            assert database.claim(0, "worker", root=repository) == old
+            assert refs.call_count == 2, "claim must read current refs before starting work"
+            assert state(database, latest)[0] == "cancelled"
+
+
 checks = []
 with tempfile.TemporaryDirectory(prefix="udoncl precheck tips ") as temporary:
     sandbox = Path(temporary)
     for name, check in (
         ("push", check_push),
         ("explicit push", check_explicit_push),
+        ("idle refresh", check_idle_refresh),
         ("fifo", lambda repo, cache: check_queue(repo, cache, "fifo")),
         ("lifo", lambda repo, cache: check_queue(repo, cache, "lifo")),
     ):
@@ -241,4 +288,5 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck tips ") as temporary:
             checks.append(f"{name}: {error}")
     assert not checks, "\n".join(checks)
 
+check_git_console()
 print("precheck_tips=passed")

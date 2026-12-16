@@ -113,6 +113,9 @@ def now() -> str:
 
 
 def run(command, *, cwd=None, check=True, capture_output=False, env=None):
+    # The Windows coordinator has no console. A default child launch would
+    # create a new terminal window even when stdout and stderr are captured.
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     return subprocess.run(
         [str(item) for item in command],
         cwd=cwd,
@@ -122,6 +125,7 @@ def run(command, *, cwd=None, check=True, capture_output=False, env=None):
         errors="replace",
         capture_output=capture_output,
         env=env,
+        **options,
     )
 
 
@@ -388,7 +392,7 @@ class ContainedProcess:
 class ValidationDatabase:
     def __init__(self, path: Path):
         self.path = path
-        self._next_idle_tip_refresh = 0.0
+        self._next_tip_refresh = 0.0
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.connection.row_factory = sqlite3.Row
@@ -689,7 +693,7 @@ class ValidationDatabase:
         with self.immediate():
             return self._retry(commit, previous_state)
 
-    def _sync_tip_queue(self, root: Path):
+    def _sync_tip_queue(self, root: Path, *, before_claim=False):
         rows = self.connection.execute(
             """SELECT commit_sha, state FROM jobs WHERE state='queued'
                  OR (state='cancelled' AND error_summary=?)""",
@@ -698,11 +702,10 @@ class ValidationDatabase:
         if not rows:
             return
         current = time.monotonic()
-        if current < self._next_idle_tip_refresh and all(
-            row["state"] == "cancelled" for row in rows
-        ):
+        has_queued = any(row["state"] == "queued" for row in rows)
+        if current < self._next_tip_refresh and not (before_claim and has_queued):
             return
-        self._next_idle_tip_refresh = current + HEARTBEAT_SECONDS
+        self._next_tip_refresh = current + HEARTBEAT_SECONDS
 
         branches = {
             row["refname"] for row in self.connection.execute(
@@ -757,7 +760,7 @@ class ValidationDatabase:
     def claim(self, slot: int, worker_token: str, *, root: Path | None = None):
         with self.immediate():
             if root is not None:
-                self._sync_tip_queue(root)
+                self._sync_tip_queue(root, before_claim=True)
             order, _ = self.queue_order_setting()
             if order == "fifo":
                 # Older databases had only timestamps. Drain those jobs first,
