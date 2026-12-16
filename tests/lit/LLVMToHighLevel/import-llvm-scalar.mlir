@@ -14,4 +14,4 @@
 // MISSING: missing.ll
 // METADATA: "schema_version": 1
 // EMPTY-NOT: {{.}}
-// WRITE-ERROR: no such file or directory
+// WRITE-ERROR: {{[Nn]}}o such file or directory

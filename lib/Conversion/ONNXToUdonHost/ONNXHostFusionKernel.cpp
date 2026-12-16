@@ -101,16 +101,18 @@ void structureKey(const DeviceFusion &fusion, ArrayRef<unsigned> leaves,
   } else if (kind == DeviceFusionKind::Softmax) {
     os << '{' << softmaxAxis(graph, node) << '}';
   } else if (kind == DeviceFusionKind::Resize) {
+    SmallVector<DeviceResizeAxis> axes = *deviceResizeAxes(graph, node);
     os << '{';
-    for (const DeviceResizeAxis &axis : *deviceResizeAxes(graph, node))
+    for (const DeviceResizeAxis &axis : axes)
       os << axis.kind << ':' << axis.factor << '+' << axis.offset << ',';
     os << '}';
   } else if (kind == DeviceFusionKind::LayerNorm) {
     os << '{' << integerAttribute(node, "axis", -1) << ';'
        << llvm::bit_cast<uint32_t>(layerNormEpsilon(node)) << '}';
   } else if (kind == DeviceFusionKind::ReduceMean) {
+    DeviceReduceMean reduction = *deviceReduceMean(graph, node);
     os << '{';
-    for (bool reduced : deviceReduceMean(graph, node)->reduced)
+    for (bool reduced : reduction.reduced)
       os << (reduced ? 'r' : 'k');
     os << '}';
   } else if (kind == DeviceFusionKind::Gather) {

@@ -259,7 +259,7 @@ class NativeDeviceTests(unittest.TestCase):
                                  "import os; print(os.environ['UDONCL_NATIVE_D3D11_DEVICE'])"])
             self.assertEqual(result.stdout.strip(), "hardware:RTX")
 
-    def test_runner_refuses_warp_before_compiling(self):
+    def test_runner_refuses_unsupported_renderer_before_compiling(self):
         import os
 
         with tempfile.TemporaryDirectory() as directory:
@@ -270,7 +270,12 @@ class NativeDeviceTests(unittest.TestCase):
                 capture_output=True, text=True, env={**os.environ, "UDONCL_NATIVE_D3D11_DEVICE": "warp"},
             )
             self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn("WARP cannot finish it", result.stderr)
+            expected = (
+                "WARP cannot finish it" if sys.platform == "win32"
+                else "needs the Windows D3D11 hardware renderer"
+            )
+            self.assertIn(expected, result.stderr)
+            self.assertFalse((Path(directory) / "no-build").exists())
             self.assertFalse((Path(directory) / "out").exists())
 
 class GateTests(unittest.TestCase):

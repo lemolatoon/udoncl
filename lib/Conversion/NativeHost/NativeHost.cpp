@@ -190,9 +190,10 @@ struct GlobalImage {
   }
 
   LogicalResult relocate(host::GlobalOp global) {
-    if (!global.getRelocations())
+    ArrayAttr relocations = global.getRelocationsAttr();
+    if (!relocations)
       return success();
-    for (Attribute attr : *global.getRelocations()) {
+    for (Attribute attr : relocations) {
       auto relocation = host::GlobalRelocation::parse(attr);
       if (!relocation || !relocation->symbol)
         return global.emitError("expected a native Host symbol relocation");
