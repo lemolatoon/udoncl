@@ -167,10 +167,11 @@ void createModelMetadataGlobals(ModuleOp module, const GraphRecord &graph,
   // dimension bounds of the registry.
   for (bool output : {false, true}) {
     ArrayRef<unsigned> tensors = output ? graph.outputs : graph.inputs;
+    const auto &names = output ? graph.outputNames : graph.inputNames;
     for (auto [index, tensorIndex] : llvm::enumerate(tensors)) {
       const TensorRecord &tensor = graph.tensors[tensorIndex];
       createStringGlobal(module, onnxHostIoNameSymbol(output, index),
-                         tensor.name);
+                         names[index]);
       SmallVector<int64_t> dimensions(tensor.type.getShape());
       if (tensor.dynamic) {
         SmallVector<int64_t> bounds(dimensions.size(), 0);

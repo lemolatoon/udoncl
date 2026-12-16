@@ -223,9 +223,9 @@ NumPy broadcasting. A constant scalar exponent that ATen's
 other exponent is `exp(y log |x|)`, negated for a negative base and an
 odd integer exponent, NaN for a negative base and a fractional exponent,
 and 1 for a zero exponent or a base of 1, as C `pow` defines them. Its
-error grows with `|y log |x||` (a few ulp for the magnitudes
-`onnx-elementwise-execution` checks against ONNX Runtime). Integer
-exponent tensors are not Device tensors of this provider.
+error grows with `|y log |x||`. Native ONNX Device tests compare the
+range of errors against CPU ONNX Runtime for the supported floating-point
+exponents. [Native ONNX Device cases](../../tests/native/onnx/OnnxTest.cpp)
 
 ONNX `ReduceMean` of f32 tensors is ATen `mean.dim(self, dim, keepdim)`,
 a TensorIterator reduction (`mean_kernel_cuda` sums and multiplies by

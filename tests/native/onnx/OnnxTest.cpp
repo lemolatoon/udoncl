@@ -16,6 +16,18 @@
 namespace udoncl::testing {
 namespace {
 
+struct OutputBinding {
+  std::string name;
+  std::vector<size_t> shape;
+  float atol;
+  float rtol;
+
+  size_t words() const {
+    return std::accumulate(shape.begin(), shape.end(), size_t{1},
+                           std::multiplies{});
+  }
+};
+
 template <typename Size>
 void WriteBinding(std::ostream &header, const char *slot,
                   const std::string &name, std::span<const Size> shape,
@@ -38,11 +50,22 @@ protected:
                   const std::vector<std::filesystem::path> &deviceSources = {},
                   unsigned runtimeTimeout = 180,
                   const std::string &variant = {}) {
+    const OutputBinding outputs[] = {{"return_val", outputShape, atol, rtol}};
+    CheckPorts(name, inputs, outputs, deviceSources, runtimeTimeout, variant);
+  }
+
+  void CheckPorts(const std::string &name, std::span<const OnnxInput> inputs,
+                  std::span<const OutputBinding> outputs,
+                  const std::vector<std::filesystem::path> &deviceSources = {},
+                  unsigned runtimeTimeout = 180,
+                  const std::string &variant = {}) {
     const auto source = sourceDirectory();
     const auto directory = outputDirectory();
     const auto fixtures = source / "tests/native/onnx";
     ASSERT_FALSE(inputs.empty());
     ASSERT_LE(inputs.size(), 2u);
+    ASSERT_FALSE(outputs.empty());
+    ASSERT_LE(outputs.size(), 2u);
     std::ofstream header(directory / "fixture-model.h");
     if (inputs.size() == 2)
       header << "#define SECOND_INPUT\n";
@@ -66,10 +89,15 @@ protected:
                    input.shape, bytes / sizeof(uint32_t));
       inputFiles.push_back(file);
     }
-    const size_t outputWords = std::accumulate(
-        outputShape.begin(), outputShape.end(), size_t{1}, std::multiplies{});
-    WriteBinding(header, "output", "return_val",
-                 std::span<const size_t>(outputShape), outputWords);
+    if (outputs.size() == 2)
+      header << "#define SECOND_OUTPUT\n";
+    size_t outputWords = 0;
+    for (size_t index = 0; index < outputs.size(); ++index) {
+      const auto &output = outputs[index];
+      WriteBinding(header, index == 0 ? "output" : "second_output", output.name,
+                   std::span<const size_t>(output.shape), output.words());
+      outputWords += output.words();
+    }
     header.close();
     ASSERT_TRUE(header);
 
@@ -146,7 +174,7 @@ protected:
         artifactOptions,
         {"-DUDONCL_AOT_ENABLE_ONNX=1", "-I", (onnxRuntime / "src").string()}, 1,
         outputWords, inputFiles, runtimeTimeout));
-    CompareReference(inputs, outputShape, atol, rtol);
+    CompareReference(inputs, outputs, outputWords);
   }
 
   void CheckReduceMean(
@@ -182,27 +210,60 @@ protected:
     CheckModel("gather", inputs, outputShape, 0.0f, 0.0f, {}, 180, variant);
   }
 
+  void CheckConstantPower(float exponent, bool positiveValues, float atol,
+                          float rtol) {
+    std::uniform_real_distribution<float> magnitude(0.05f, 4.0f);
+    std::vector<float> data(3 * 1000);
+    auto &generator = random();
+    for (float &value : data) {
+      value = magnitude(generator);
+      if (!positiveValues && generator() % 2)
+        value = -value;
+    }
+    Tensor<float>({}, {exponent}).Write(outputDirectory() / "initializer.f32");
+    constexpr int64_t shape[] = {3, 1000};
+    const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+    CheckModel("elementwise", inputs, {3, 1000}, atol, rtol, {}, 180,
+               "pow_constant");
+  }
+
 private:
   void CompareReference(std::span<const OnnxInput> inputs,
-                        const std::vector<size_t> &outputShape, float atol,
-                        float rtol) {
+                        std::span<const OutputBinding> outputs,
+                        size_t outputWords) {
     const auto root = outputDirectory();
     const auto results = runOnnxReference(root / "model.onnx", inputs);
-    ASSERT_EQ(results.size(), 1u);
-    ASSERT_EQ(results[0].name, "return_val");
-    const std::vector<int64_t> expectedShape(outputShape.begin(),
-                                             outputShape.end());
-    ASSERT_EQ(results[0].shape, expectedShape);
-    const auto *reference = std::get_if<std::vector<float>>(&results[0].data);
-    ASSERT_NE(reference, nullptr);
-    const Tensor<float> expected(outputShape, *reference);
+    ASSERT_EQ(results.size(), outputs.size());
     const auto sync =
-        Tensor<float>::Read(root / "sync-output.f32", outputShape);
+        Tensor<float>::Read(root / "sync-output.f32", {outputWords});
     const auto async =
-        Tensor<float>::Read(root / "async-output.f32", outputShape);
-    EXPECT_TRUE(ExpectNear(sync, expected, atol, rtol)) << "Before async";
-    EXPECT_TRUE(ExpectNear(async, expected, atol, rtol)) << "After async";
+        Tensor<float>::Read(root / "async-output.f32", {outputWords});
     EXPECT_TRUE(ExpectBitwiseEqual(sync, async));
+    auto firstSync = sync.values().begin();
+    auto firstAsync = async.values().begin();
+    for (size_t index = 0; index < outputs.size(); ++index) {
+      const auto &port = outputs[index];
+      SCOPED_TRACE(port.name);
+      ASSERT_EQ(results[index].name, port.name);
+      const std::vector<int64_t> expectedShape(port.shape.begin(),
+                                               port.shape.end());
+      ASSERT_EQ(results[index].shape, expectedShape);
+      const auto *reference =
+          std::get_if<std::vector<float>>(&results[index].data);
+      ASSERT_NE(reference, nullptr);
+      const Tensor<float> expected(port.shape, *reference);
+      const size_t words = port.words();
+      const Tensor<float> syncPort(
+          port.shape, std::vector<float>(firstSync, firstSync + words));
+      const Tensor<float> asyncPort(
+          port.shape, std::vector<float>(firstAsync, firstAsync + words));
+      EXPECT_TRUE(ExpectNear(syncPort, expected, port.atol, port.rtol))
+          << "Before async";
+      EXPECT_TRUE(ExpectNear(asyncPort, expected, port.atol, port.rtol))
+          << "After async";
+      firstSync += words;
+      firstAsync += words;
+    }
   }
 };
 
@@ -365,6 +426,164 @@ TEST_F(OnnxTest, GatherInt32Ids) {
   ids[2] = 499;
   constexpr int64_t shape[] = {2, 2, 77};
   CheckGather("int32", 500, 64, shape, std::span<int32_t>(ids), {2, 2, 77, 64});
+}
+
+TEST_F(OnnxTest, SubtractBroadcastInputs) {
+  std::normal_distribution<float> distribution;
+  std::vector<float> a(77 * 64), b(77);
+  for (float &value : a)
+    value = distribution(random());
+  for (float &value : b)
+    value = distribution(random());
+  constexpr int64_t leftShape[] = {1, 77, 64}, rightShape[] = {1, 77, 1};
+  const OnnxInput inputs[] = {{"a", leftShape, std::span<float>(a)},
+                              {"b", rightShape, std::span<float>(b)}};
+  CheckModel("elementwise", inputs, {1, 77, 64}, 0.0f, 1e-6f, {}, 180,
+             "sub_broadcast");
+}
+
+TEST_F(OnnxTest, SubtractConstant) {
+  std::normal_distribution<float> distribution;
+  std::vector<float> a(4 * 20000), b(20000);
+  for (float &value : a)
+    value = distribution(random());
+  for (float &value : b)
+    value = distribution(random());
+  Tensor<float>({20000}, std::move(b))
+      .Write(outputDirectory() / "initializer.f32");
+  constexpr int64_t shape[] = {4, 20000};
+  const OnnxInput inputs[] = {{"a", shape, std::span<float>(a)}};
+  CheckModel("elementwise", inputs, {4, 20000}, 0.0f, 1e-6f,
+             {OpTensorDeviceSource()}, 180, "sub_constant");
+}
+
+TEST_F(OnnxTest, SqrtMagnitudesAndZeros) {
+  std::uniform_real_distribution<float> exponent(-80.0f, 80.0f);
+  std::vector<float> data(4096);
+  for (float &value : data)
+    value = std::exp(exponent(random()));
+  data.insert(data.end(), {0.0f, -0.0f, 1.0f, 4.0f, 1.2e-38f, 3.4e38f});
+  constexpr int64_t shape[] = {4102};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  CheckModel("elementwise", inputs, {4102}, 0.0f, 2.5e-7f, {}, 180,
+             "sqrt_values");
+}
+
+TEST_F(OnnxTest, SqrtOfVariance) {
+  std::uniform_real_distribution<float> distribution(0.0f, 3.0f);
+  std::vector<float> data(77);
+  for (float &value : data)
+    value = distribution(random());
+  constexpr int64_t shape[] = {1, 77, 1};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  CheckModel("elementwise", inputs, {1, 77, 1}, 0.0f, 2.5e-7f, {}, 180,
+             "sqrt_of_variance");
+}
+
+TEST_F(OnnxTest, PowOne) { CheckConstantPower(1.0f, false, 0.0f, 2.5e-7f); }
+
+TEST_F(OnnxTest, PowThree) { CheckConstantPower(3.0f, false, 0.0f, 4e-7f); }
+
+TEST_F(OnnxTest, PowNegativeOne) {
+  CheckConstantPower(-1.0f, false, 0.0f, 2.5e-7f);
+}
+
+TEST_F(OnnxTest, PowNegativeTwo) {
+  CheckConstantPower(-2.0f, false, 0.0f, 4e-7f);
+}
+
+TEST_F(OnnxTest, PowHalf) { CheckConstantPower(0.5f, true, 0.0f, 2.5e-7f); }
+
+TEST_F(OnnxTest, PowNegativeHalf) {
+  CheckConstantPower(-0.5f, true, 0.0f, 4e-7f);
+}
+
+TEST_F(OnnxTest, PowZero) { CheckConstantPower(0.0f, false, 0.0f, 2.5e-7f); }
+
+TEST_F(OnnxTest, PowFour) { CheckConstantPower(4.0f, false, 1e-6f, 2e-6f); }
+
+TEST_F(OnnxTest, PowNegativeThree) {
+  CheckConstantPower(-3.0f, false, 1e-6f, 2e-6f);
+}
+
+TEST_F(OnnxTest, PowFractionalConstant) {
+  CheckConstantPower(1.7f, true, 1e-6f, 2e-6f);
+}
+
+TEST_F(OnnxTest, PowNegativeFractionalConstant) {
+  CheckConstantPower(-2.25f, true, 1e-6f, 2e-6f);
+}
+
+TEST_F(OnnxTest, PowBroadcastIntegers) {
+  std::uniform_real_distribution<float> magnitude(0.05f, 3.0f);
+  std::uniform_int_distribution<int> exponent(-3, 4);
+  std::vector<float> x(64 * 16), e(16);
+  auto &generator = random();
+  for (float &value : x)
+    value = magnitude(generator) * (generator() % 2 ? 1.0f : -1.0f);
+  for (float &value : e)
+    value = static_cast<float>(exponent(generator));
+  constexpr int64_t baseShape[] = {64, 16}, exponentShape[] = {16};
+  const OnnxInput inputs[] = {{"x", baseShape, std::span<float>(x)},
+                              {"e", exponentShape, std::span<float>(e)}};
+  CheckModel("elementwise", inputs, {64, 16}, 1e-6f, 2e-6f, {}, 180,
+             "pow_integer_exponents");
+}
+
+TEST_F(OnnxTest, PowBroadcastFractional) {
+  std::uniform_real_distribution<float> base(0.1f, 3.0f), exponent(-2.5f, 2.5f);
+  std::vector<float> x(64 * 16), e(64);
+  for (float &value : x)
+    value = base(random());
+  for (float &value : e)
+    value = exponent(random());
+  constexpr int64_t baseShape[] = {64, 16}, exponentShape[] = {64, 1};
+  const OnnxInput inputs[] = {{"x", baseShape, std::span<float>(x)},
+                              {"e", exponentShape, std::span<float>(e)}};
+  CheckModel("elementwise", inputs, {64, 16}, 1e-6f, 2e-6f, {}, 180,
+             "pow_fractional_exponents");
+}
+
+TEST_F(OnnxTest, GraphOutputForwardsInput) {
+  std::vector<float> data = {0, 1, 2, 3, 4, 5};
+  constexpr int64_t shape[] = {2, 3};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"y", {2, 3}, 0, 0}};
+  CheckPorts("graph_outputs", inputs, outputs, {}, 180, "identity");
+}
+
+TEST_F(OnnxTest, GraphOutputsInputAndProduct) {
+  std::vector<float> data(12);
+  for (size_t index = 0; index < data.size(); ++index)
+    data[index] = 2.0f * index / 11.0f - 1.0f;
+  constexpr int64_t shape[] = {3, 4};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"copy", {3, 4}, 0, 0},
+                                   {"square", {3, 4}, 0, 0}};
+  CheckPorts("graph_outputs", inputs, outputs, {OpTensorDeviceSource()}, 180,
+             "input_and_product");
+}
+
+TEST_F(OnnxTest, GraphOutputsRepeatProduct) {
+  std::vector<float> data(12);
+  for (size_t index = 0; index < data.size(); ++index)
+    data[index] = 2.0f * index / 11.0f - 1.0f;
+  constexpr int64_t shape[] = {3, 4};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"square", {3, 4}, 0, 0},
+                                   {"again", {3, 4}, 0, 0}};
+  CheckPorts("graph_outputs", inputs, outputs, {OpTensorDeviceSource()}, 180,
+             "repeated_output");
+}
+
+TEST_F(OnnxTest, GraphOutputConstant) {
+  std::vector<float> data(12);
+  for (size_t index = 0; index < data.size(); ++index)
+    data[index] = 2.0f * index / 11.0f - 1.0f;
+  constexpr int64_t shape[] = {3, 4};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"y", {3, 4}, 0, 0}};
+  CheckPorts("graph_outputs", inputs, outputs, {}, 180, "constant_output");
 }
 
 } // namespace

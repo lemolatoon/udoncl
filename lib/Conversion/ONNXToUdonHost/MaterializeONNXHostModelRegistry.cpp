@@ -22,10 +22,10 @@ namespace {
 namespace host = ::vrc::udonhl;
 
 LogicalResult validateModelMetadata(ModuleOp module, const GraphRecord &graph) {
-  auto validate = [&](ArrayRef<unsigned> indices) {
-    for (unsigned tensorIndex : indices) {
+  auto validate = [&](ArrayRef<unsigned> indices, ArrayRef<std::string> names) {
+    for (auto [tensorIndex, name] : llvm::zip_equal(indices, names)) {
       const TensorRecord &tensor = graph.tensors[tensorIndex];
-      if (tensor.name.empty()) {
+      if (name.empty()) {
         module.emitError("ONNX model input/output name must not be empty");
         return failure();
       }
@@ -36,7 +36,8 @@ LogicalResult validateModelMetadata(ModuleOp module, const GraphRecord &graph) {
     }
     return success();
   };
-  if (failed(validate(graph.inputs)) || failed(validate(graph.outputs)))
+  if (failed(validate(graph.inputs, graph.inputNames)) ||
+      failed(validate(graph.outputs, graph.outputNames)))
     return failure();
   return success();
 }

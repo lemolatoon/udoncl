@@ -2118,26 +2118,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-gemm")
   set_tests_properties(onnx-gemm-execution PROPERTIES TIMEOUT 600)
-  # The per-element primitives of a decomposed normalization (Sub, Pow,
-  # Sqrt) as synthesized nodes against ONNX Runtime.
-  add_test(NAME onnx-elementwise-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_elementwise.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-elementwise")
-  set_tests_properties(onnx-elementwise-execution PROPERTIES TIMEOUT 600)
-  # Graph outputs that are graph inputs or repeat an output are copied into
-  # their bound buffers.
-  add_test(NAME onnx-graph-outputs-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_graph_outputs.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-graph-outputs")
-  set_tests_properties(onnx-graph-outputs-execution PROPERTIES TIMEOUT 600)
   # Attention scores beyond one Device buffer, computed in head chunks by
   # udoncl-split-onnx-oversized-batched-products, against ONNX Runtime.
   add_test(NAME onnx-attention-split-execution

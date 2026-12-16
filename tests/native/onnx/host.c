@@ -14,6 +14,9 @@ static cl_mem input, output;
 #ifdef SECOND_INPUT
 static cl_mem second_input;
 #endif
+#ifdef SECOND_OUTPUT
+static cl_mem second_output;
+#endif
 static udononnxSession_t *session;
 
 UDONCL_EXPORT cl_int fixture_set_input(cl_int port, cl_int index,
@@ -34,6 +37,11 @@ UDONCL_EXPORT cl_int fixture_set_input(cl_int port, cl_int index,
 }
 
 UDONCL_EXPORT uint32_t fixture_get_output(cl_int index) {
+#ifdef SECOND_OUTPUT
+  const size_t first_count = sizeof(output_words) / sizeof(uint32_t);
+  if ((size_t)index >= first_count)
+    return second_output_words[(size_t)index - first_count];
+#endif
   return output_words[index];
 }
 
@@ -46,6 +54,12 @@ static cl_int release(cl_int status) {
     clReleaseMemObject(output);
     output = 0;
   }
+#ifdef SECOND_OUTPUT
+  if (second_output) {
+    clReleaseMemObject(second_output);
+    second_output = 0;
+  }
+#endif
 #ifdef SECOND_INPUT
   if (second_input) {
     clReleaseMemObject(second_input);
@@ -91,6 +105,12 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
                           &status);
   if (status != CL_SUCCESS)
     return release(status);
+#ifdef SECOND_OUTPUT
+  second_output = clCreateBuffer(context, CL_MEM_WRITE_ONLY,
+                                 sizeof(second_output_words), 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+#endif
 #ifdef SECOND_INPUT
   second_input = clCreateBuffer(context, CL_MEM_READ_ONLY, sizeof(second_words),
                                 0, &status);
@@ -115,6 +135,12 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
                                    output_dims, 0);
   if (onnx_status != UDONONNX_STATUS_SUCCESS)
     return release(onnx_status);
+#ifdef SECOND_OUTPUT
+  onnx_status = udononnxBindOutput(session, second_output_name, second_output,
+                                   second_output_rank, second_output_dims, 0);
+  if (onnx_status != UDONONNX_STATUS_SUCCESS)
+    return release(onnx_status);
+#endif
   status = clEnqueueWriteBuffer(queue, input, CL_TRUE, 0, sizeof(input_words),
                                 input_words, 0, 0, 0);
   if (status != CL_SUCCESS)
@@ -130,5 +156,12 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
     return release(onnx_status);
   status = clEnqueueReadBuffer(queue, output, CL_TRUE, 0, sizeof(output_words),
                                output_words, 0, 0, 0);
+#ifdef SECOND_OUTPUT
+  if (status != CL_SUCCESS)
+    return release(status);
+  status = clEnqueueReadBuffer(queue, second_output, CL_TRUE, 0,
+                               sizeof(second_output_words), second_output_words,
+                               0, 0, 0);
+#endif
   return release(status);
 }

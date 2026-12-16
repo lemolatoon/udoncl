@@ -26,7 +26,6 @@ struct ONNXHostTensor {
   mlir::RankedTensorType type;
   mlir::DenseElementsAttr initialValue;
   std::string symbol;
-  std::string name;
   int64_t staticResourceId = -1;
   int64_t staticByteLength = 0;
   /// Set for a tensor with an axis of a bounded dimension.
@@ -49,6 +48,9 @@ struct ONNXHostGraph {
   llvm::SmallVector<ONNXHostTensor> tensors;
   llvm::SmallVector<unsigned> inputs;
   llvm::SmallVector<unsigned> outputs;
+  /// Public names follow port order. Several ports can refer to one tensor.
+  llvm::SmallVector<std::string> inputNames;
+  llvm::SmallVector<std::string> outputNames;
   llvm::SmallVector<ONNXHostNode> nodes;
 };
 

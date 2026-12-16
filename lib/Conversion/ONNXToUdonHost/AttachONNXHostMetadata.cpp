@@ -20,7 +20,8 @@ namespace vrc {
 namespace {
 void attachBindingMetadata(ModuleOp module, const GraphRecord &graph) {
   Builder builder(module.getContext());
-  auto ioMetadata = [&](ArrayRef<unsigned> tensors) {
+  auto ioMetadata = [&](ArrayRef<unsigned> tensors,
+                        ArrayRef<std::string> names) {
     SmallVector<Attribute> entries;
     entries.reserve(tensors.size());
     for (auto [index, tensorIndex] : llvm::enumerate(tensors)) {
@@ -45,7 +46,7 @@ void attachBindingMetadata(ModuleOp module, const GraphRecord &graph) {
       }
       SmallVector<NamedAttribute> fields({
           builder.getNamedAttr("index", builder.getI32IntegerAttr(index)),
-          builder.getNamedAttr("name", builder.getStringAttr(tensor.name)),
+          builder.getNamedAttr("name", builder.getStringAttr(names[index])),
           builder.getNamedAttr("data_type",
                                builder.getStringAttr(onnxHostDataTypeName(
                                    tensor.type.getElementType()))),
@@ -74,8 +75,10 @@ void attachBindingMetadata(ModuleOp module, const GraphRecord &graph) {
           "model_name", module->hasAttr(onnxHostModelNameAttr)
                             ? module->getAttr(onnxHostModelNameAttr)
                             : builder.getStringAttr(onnxHostDefaultModelName)),
-      builder.getNamedAttr("inputs", ioMetadata(graph.inputs)),
-      builder.getNamedAttr("outputs", ioMetadata(graph.outputs)),
+      builder.getNamedAttr("inputs",
+                           ioMetadata(graph.inputs, graph.inputNames)),
+      builder.getNamedAttr("outputs",
+                           ioMetadata(graph.outputs, graph.outputNames)),
   };
   // The graph outputs a session may bind to the buffer of their Concat's
   // first operand (inPlaceConcats): {input, output, axis}.

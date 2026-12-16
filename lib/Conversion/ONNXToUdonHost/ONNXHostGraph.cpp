@@ -95,13 +95,9 @@ FailureOr<GraphRecord> readONNXHostGraph(ModuleOp module) {
              << "ONNX Host ABI does not support tensor element type "
              << type.getElementType();
     unsigned id = result.tensors.size();
-    result.tensors.push_back({type,
-                              initial,
-                              ("__udon_onnx_" + stem + "_" + Twine(id)).str(),
-                              {},
-                              staticResourceId,
-                              staticByteLength,
-                              std::move(dynamic)});
+    result.tensors.push_back(
+        {type, initial, ("__udon_onnx_" + stem + "_" + Twine(id)).str(),
+         staticResourceId, staticByteLength, std::move(dynamic)});
     values.try_emplace(value, id);
     return id;
   };
@@ -123,9 +119,9 @@ FailureOr<GraphRecord> readONNXHostGraph(ModuleOp module) {
       return failure();
     auto name =
         dyn_cast_or_null<StringAttr>(graph.getArgAttr(index, "onnx.name"));
-    result.tensors[*id].name =
-        name ? name.str() : ("input_" + Twine(index)).str();
     result.inputs.push_back(*id);
+    result.inputNames.push_back(name ? name.str()
+                                     : ("input_" + Twine(index)).str());
   }
 
   for (Operation &operation : graph.front()) {
@@ -230,9 +226,9 @@ FailureOr<GraphRecord> readONNXHostGraph(ModuleOp module) {
         unsigned outputIndex = result.outputs.size();
         auto name = dyn_cast_or_null<StringAttr>(
             graph.getResultAttr(outputIndex, "onnx.name"));
-        result.tensors[found->second].name =
-            name ? name.str() : ("output_" + Twine(outputIndex)).str();
         result.outputs.push_back(found->second);
+        result.outputNames.push_back(
+            name ? name.str() : ("output_" + Twine(outputIndex)).str());
       }
       continue;
     }
