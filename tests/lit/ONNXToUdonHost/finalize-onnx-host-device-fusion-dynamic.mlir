@@ -1,7 +1,7 @@
 // RUN: %vrc-opt --udoncl-validate-onnx-host-graph --udoncl-plan-onnx-host-graph --udoncl-materialize-onnx-host-globals --udoncl-materialize-onnx-host-model-registry --udoncl-attach-onnx-host-metadata --udoncl-finalize-onnx-host --udoncl-cleanup-onnx-host-source --canonicalize %s | %FileCheck --implicit-check-not=EnqueueRun --implicit-check-not=__udon_onnx_resolved --implicit-check-not=udononnxSession %s
 // RUN: %vrc-opt --udoncl-validate-onnx-host-graph --udoncl-plan-onnx-host-graph --udoncl-materialize-onnx-host-globals --udoncl-materialize-onnx-host-model-registry --udoncl-attach-onnx-host-metadata --udoncl-finalize-onnx-host --udoncl-cleanup-onnx-host-source --canonicalize %s | %vrc-opt --vrc-assign-synthesized-kernel-ids=first-id=4096 --vrc-prove-synthesized-gather-kernels | %FileCheck %s --check-prefix=PROVEN
 
-// The decoder attention layer of tests/boundary/onnx_bounded_kv_fixture.py
+// The decoder attention layer of tests/native/onnx/onnx_bounded_kv_fixture.py
 // with a past bounded by 8, as udoncl-lower-onnx-to-host leaves it. The
 // fused kernels index at the largest extents and take the value of `past`
 // (and the pitch of every bound graph input or output they read or write)

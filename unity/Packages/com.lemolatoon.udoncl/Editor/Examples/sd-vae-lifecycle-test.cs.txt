@@ -12,7 +12,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 {
     // The examples/sd artifact decodes its fixed latent through the
     // generated binding; the image must match the ONNX Runtime oracle of
-    // the same graph and latent (tests/boundary/sd_vae_oracle.py).
+    // the same graph and latent (tests/unity/sd_vae_oracle.py).
     public sealed class PublicSdVaeLifecycleTests
     {
         private const string GeneratedRoot = "Assets/udoncl-generated/sd_vae";

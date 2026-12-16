@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "kernel": "long_row_sum",
+  "grid": ["3", "2", "1"],
+  "arguments": [{"type": "*fp32"}, {"type": "*fp32"}, {"type": "i32"}]
+}

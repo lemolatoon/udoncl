@@ -12,7 +12,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 {
     // The LFM2 chat example (examples/lfm2-chat) through its generated U#
     // binding: a two-turn conversation of the LFM2 chat oracle
-    // (tests/boundary/lfm2_chat_oracle.py). Each turn's message is
+    // (tests/unity/lfm2_chat_oracle.py). Each turn's message is
     // tokenized in slices (BeginMessage, then ContinueMessage every frame),
     // Generate replies greedily while the reply text is polled every frame,
     // and the reply's tokens (ReadGeneratedTokens) and text must equal the

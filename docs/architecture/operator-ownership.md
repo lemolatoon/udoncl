@@ -302,8 +302,9 @@ with equal K, bits and block size, constant weights and no zero points,
 rows, and each original result is an ONNX `Slice` of its last axis. ONNX
 Runtime defines every output column from its own weight row and scales, so
 the merged node computes each column from the same operands in the same
-order; `udononnx-matmul-nbits-kernel` checks the stacked kernel bit for bit
-against the separate ones under one split schedule. The Device may choose a
+order. The ONNX lit tests check the merged graph and its column slices.
+Native ONNX and packed-texel tests exercise the Device dot product and
+split reduction. The Device may choose a
 different split-K schedule for the merged node than for the separate ones,
 which changes only the rounding order. The Slices are re-indexing nodes and fuse into
 their readers like any other.
@@ -471,12 +472,12 @@ bit operations.
 PyTorch caps the grid at the resident blocks of the GPU it runs on, so its
 values depend on that GPU once `numel` exceeds the cap. Below the cap,
 `threads` is `numel` rounded up to 256 and the values do not depend on the
-GPU. The CPU test
-(`tests/boundary/udonaten_normal.cpp`) checks the Random123 known answers,
-PyTorch's `TestPhiloxDeterministic` values, `torch.manual_seed(0);
-torch.randn(10, device="cuda")`, PyTorch's scattering loop for capped grids
-and counter carries, and the moments and Kolmogorov-Smirnov distance of the
-samples. The `double` path (`curand_normal2_double`) is not implemented.
+GPU. The Native Device tests in `tests/native/opencl/PackedWordTexelTest.cpp`
+compare the emitted shader with Random123 known answers, PyTorch's
+`TestPhiloxDeterministic` reference, and `torch.randn(10, device="cuda")` with
+seed 0. They check capped grids, counter carries, coverage beyond the logical
+output and the distribution of 262,144 samples. The `double` path
+(`curand_normal2_double`) is not implemented.
 
 The public call is `udonatenNormal_(handle, self_descriptor, self, mean, std,
 generator)`. `udonatenGenerator_t` is the state of `at::CUDAGeneratorImpl`:
@@ -491,9 +492,8 @@ The kernel is UdonCL Device library kernel 254. The Host dispatches it with
 threads, seed_lo, seed_hi, offset_lo, offset_hi, mean, std, ...)`. The kernel
 runs over one 16384-word row, so `numel` and `threads` are at most 16384. The
 offset must be a multiple of four, `std` must not be negative, and `output`
-must not alias `previous`. `word-texel-execution` runs the shader on the
-native renderer and checks the PyTorch values above, a full row, a capped grid
-with a counter carry, and the copied words past `numel`.
+must not alias `previous`. `PackedWordTexelTest.NormalPreservesTheTailAndMatchesPhilox`
+runs both texture formats and checks the copied words past `numel`.
 
 # Device-resident model I/O and Host transfers
 

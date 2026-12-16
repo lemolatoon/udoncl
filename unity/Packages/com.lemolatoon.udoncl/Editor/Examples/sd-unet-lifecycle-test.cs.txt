@@ -12,7 +12,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 {
     // The examples/sd UNet step predicts the noise of its fixed inputs
     // through the generated binding; it must match the ONNX Runtime oracle
-    // of the same graph and inputs (tests/boundary/sd_unet_oracle.py).
+    // of the same graph and inputs (tests/unity/sd_unet_oracle.py).
     public sealed class PublicSdUnetLifecycleTests
     {
         private const string GeneratedRoot = "Assets/udoncl-generated/sd_unet";

@@ -14,12 +14,17 @@ WINDOWS = sys.platform == "win32"
 SUFFIX = ".exe" if WINDOWS else ""
 
 
-def hardware_device():
-    device = os.environ.get("UDONCL_NATIVE_D3D11_DEVICE", "hardware") or "hardware"
-    if not WINDOWS:
+def hardware_device(environment=None, platform=None):
+    environment = os.environ if environment is None else environment
+    platform = sys.platform if platform is None else platform
+    device = environment.get("UDONCL_NATIVE_D3D11_DEVICE", "hardware") or "hardware"
+    if platform != "win32":
         raise RuntimeError("the full SD example needs the Windows D3D11 hardware renderer")
     if device != "hardware" and not (device.startswith("hardware:") and len(device) > 9):
-        raise RuntimeError("select hardware or hardware:NAME in UDONCL_NATIVE_D3D11_DEVICE")
+        raise RuntimeError(
+            "the full SD example needs the hardware adapter (WARP cannot finish it). "
+            "Select hardware or hardware:NAME in UDONCL_NATIVE_D3D11_DEVICE"
+        )
     return device
 
 

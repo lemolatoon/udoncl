@@ -250,16 +250,14 @@ should be held. This adds no CPU readback.
 
 ## Tests
 
-`lfm2-chat-host` (`tests/boundary/lfm2_chat_host.py`) runs `lfm2_chat.c`
-natively against a fake OpenCL and UdonONNX session with the real tokenizer
-tables and the real ArgMax kernel, and checks every export against Hugging
-Face `tokenizers` and the chat template, including the conv state copies,
-both restore paths and the ArgMax over the first 64400 logits.
-The focused `lfm2-real-onnx-native` test decodes the real q4 graph natively
-and compares all logits against CPU ONNX Runtime. Enable it with
-`cmake --preset udoncl -DUDONCL_ENABLE_LFM2_LOGIT_ORACLE=ON` and run
-`ctest --preset udoncl -R '^lfm2-real-onnx-native$'` after building the
-compiler. `lfm2-chat-unity-library`
+The focused `lfm2-real-onnx-native` test builds the real q4 graph and chat
+Host as a Native artifact and links the Host with Clang. It checks all
+65,536 logits at each of 28 prompt and greedy reply positions against CPU
+ONNX Runtime float activations at an absolute tolerance of `1e-3`. The
+shipped ONNX Runtime `accuracy_level=4` graph also checks the reply tokens.
+Enable it with `cmake --preset udoncl -DUDONCL_ENABLE_LFM2_LOGIT_ORACLE=ON`
+and run `ctest --preset udoncl -R '^lfm2-real-onnx-native$'` after building
+the compiler and the Native runtime. `lfm2-chat-unity-library`
 (`tests/infrastructure/lfm2_chat_unity_library.py`) builds this example against the
 installed SDK with the cached model and tokenizer, and fails if the Unity
 library stops compiling to Udon assembly; it does not run it.

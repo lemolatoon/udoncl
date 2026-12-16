@@ -14,7 +14,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
     // tokenizer in the C Host and encodes them through the generated
     // binding; the token IDs must equal Hugging Face's and the hidden states
     // must match the ONNX Runtime oracle of the same graph on those IDs
-    // (tests/boundary/sd_text_encoder_oracle.py).
+    // (tests/unity/sd_text_encoder_oracle.py).
     public sealed class PublicSdTextEncoderLifecycleTests
     {
         private const string GeneratedRoot = "Assets/udoncl-generated/sd_text_encoder";

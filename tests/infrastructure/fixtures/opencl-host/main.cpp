@@ -3,7 +3,8 @@
 #include "Bindings.h"
 #include <CL/cl.h>
 #ifdef UDONCL_BUILD_RUNTIME_TESTS
-extern "C" int run_opencl_runtime_tests(void);
+extern "C" int run_opencl_runtime_tests(const char *, const char *,
+                                        void (*)(float *, float));
 #endif
 #include <cstring>
 #include <iostream>
@@ -43,7 +44,8 @@ int main(int argc, char **argv) {
     if (udoncl_cl_live_objects())
       throw std::runtime_error("Host leaked OpenCL objects");
 #ifdef UDONCL_BUILD_RUNTIME_TESTS
-    int failure = run_opencl_runtime_tests();
+    int failure =
+        run_opencl_runtime_tests(deviceSource(), kernelEntry(), NATIVE_ORACLE);
     if (failure)
       throw std::runtime_error("OpenCL runtime contract test failed at line " +
                                std::to_string(failure));

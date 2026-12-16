@@ -6,7 +6,6 @@ import sys
 import numpy as np
 import onnxruntime as ort
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "boundary"))
 from onnx_bounded_kv_fixture import HEADS, HEAD_DIM, KV_HEADS, build_model, oracle
 
 

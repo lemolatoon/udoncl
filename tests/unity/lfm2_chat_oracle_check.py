@@ -6,8 +6,7 @@ Runs tests/unity/lfm2_chat_oracle.py with the two user messages that
 scripts/tinyllama_gates.py pins for the lfm2-chat target and checks its
 result against independent references:
 
-* the first prompt is the chat template's tokens of tests/boundary/
-  lfm2_real_onnx.py (BOS, the user turn of "こんにちは", the generation
+* the first prompt is the chat template's tokens of the Native LFM2 comparison (BOS, the user turn of "こんにちは", the generation
   prompt), and its reply starts with that test's ORT greedy reply, which the
   native compiled model matches;
 * both replies end with <|im_end|> within the reply limit of 32 tokens, and
@@ -32,7 +31,7 @@ if output.exists():
 
 USER = "こんにちは"
 NEXT_USER = "日本の首都はどこですか？"
-# tests/boundary/lfm2_real_onnx.py
+# tests/native/onnx/lfm2/compare.py
 PROMPT = [1, 6, 6423, 708, 55217, 1262, 3939, 1425, 7, 708, 6, 64015, 708]
 REFERENCE = [55217, 1262, 3939, 1425, 8668, 5710, 30480, 27269, 12080, 2513, 4778,
              19854, 1190, 14836, 1687, 10391]

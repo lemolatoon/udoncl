@@ -134,6 +134,15 @@ ProcessResult DeviceTest::Run(const fs::path &executable,
           readLog(stderrPath), std::move(launchError)};
 }
 
+ProcessResult DeviceTest::CompileDeviceOpenCL(const fs::path &source,
+                                              const fs::path &object) {
+  return Run(clang(),
+             {"-target", "spir-unknown-unknown", "-x", "cl", "-cl-std=CL1.2",
+              "-cl-kernel-arg-info", "-O0", "-Xclang", "-disable-O0-optnone",
+              "-fomit-frame-pointer", "-ffp-contract=off", "-emit-llvm", "-c",
+              source.u8string(), "-o", object.u8string()});
+}
+
 ProcessResult
 DeviceTest::PrepareNativeShaders(const fs::path &artifactDirectory) {
 #ifndef _WIN32

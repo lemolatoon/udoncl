@@ -12,7 +12,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 {
     // The minimal TinyLlama chat example (examples/tinyllama-chat) through its
     // generated U# binding: a two-turn conversation of the chat oracle
-    // (tests/boundary/tinyllama_chat_oracle.py). Each turn's message is
+    // (tests/unity/tinyllama_chat_oracle.py). Each turn's message is
     // tokenized in slices (BeginMessage, then ContinueMessage every frame),
     // Generate replies greedily while the reply text is polled every frame,
     // and the reply's tokens (ReadGeneratedTokens) and text must equal the

@@ -1,15 +1,14 @@
-#include "device_source.h"
 #include <CL/cl.h>
 #include <stdlib.h>
 #include <string.h>
-void UDONCL_ORACLE(float *, float);
 #define EXPECT(value)                                                          \
   do {                                                                         \
     if (!(value))                                                              \
       return __LINE__;                                                         \
   } while (0)
 #define OK(call) EXPECT((call) == CL_SUCCESS)
-int run_opencl_runtime_tests(void) {
+int run_opencl_runtime_tests(const char *text, const char *kernel_name,
+                             void (*oracle)(float *, float)) {
   cl_platform_id platform;
   cl_device_id device;
   cl_context context, other;
@@ -23,8 +22,7 @@ int run_opencl_runtime_tests(void) {
   cl_uint count;
   float scalar = 2.5f, expected = 0, actual = 0;
   size_t one = 1, two = 2, offset = 1, required;
-  const char *text = UDONCL_DEVICE_SOURCE,
-             *unknown = "__kernel void unknown(){}";
+  const char *unknown = "__kernel void unknown(){}";
   char *copy = (char *)malloc(strlen(text) + 1);
   unsigned char bytes[4] = {1, 2, 3, 4}, copied[4] = {0};
   unsigned char sub_bytes[4] = {0, 1, 2, 3};
@@ -64,7 +62,7 @@ int run_opencl_runtime_tests(void) {
   }
   copy[0] = '?';
   free(copy); /* Program owns a copy of all input strings. */
-  EXPECT(!clCreateKernel(program, UDONCL_KERNEL_ENTRY, &error) &&
+  EXPECT(!clCreateKernel(program, kernel_name, &error) &&
          error == CL_INVALID_PROGRAM_EXECUTABLE);
   EXPECT(clBuildProgram(program, 1, &device, "-cl-fast-relaxed-math", NULL,
                         NULL) == CL_INVALID_BUILD_OPTIONS);
@@ -82,7 +80,7 @@ int run_opencl_runtime_tests(void) {
                            &required));
   EXPECT(required > 1);
   OK(clReleaseProgram(bad));
-  kernel = clCreateKernel(program, UDONCL_KERNEL_ENTRY, &error);
+  kernel = clCreateKernel(program, kernel_name, &error);
   EXPECT(kernel && !error);
   EXPECT(clBuildProgram(program, 0, NULL, NULL, NULL, NULL) ==
          CL_INVALID_OPERATION);
@@ -225,7 +223,7 @@ int run_opencl_runtime_tests(void) {
   EXPECT(clEnqueueNDRangeKernel(queue, kernel, 1, NULL, &one, &one, 1,
                                 &foreign_event, NULL) == CL_INVALID_CONTEXT);
   OK(clReleaseEvent(foreign_event));
-  UDONCL_ORACLE(&expected, scalar);
+  oracle(&expected, scalar);
   saved = buffer;
   buffer = NULL;
   scalar = -999; /* Both argument values were copied. */

@@ -129,9 +129,10 @@ Differing existing Device bundles are not overwritten.
 - `runtime-build/opencl-host[.exe]`, the original-Host comparison executable, and static runtime libraries
 - `commands.json`, `report.json`
 
-Enable `VRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON` for the CTest integration test.
-`opencl-host-execution` runs square and x+x, checks actual shader results and
-original/lowered Host equivalence, then tests runtime error codes, argument and
-source copying, partial transfers, event/context isolation, generation checks,
-parent lifetimes and zero leaked objects. `run.py --test-runtime` enables the
-same API contract checks for a manual run.
+Enable `VRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON` for the CTest integration tests.
+`OpenCLTest.PreservesSignedZeroAndAppliesHostArithmeticAfterReadback` runs square
+and x+x in both Native Host modes and checks the exact Device and Host results.
+`OpenCLRuntimeTest.ChecksPublicStatusesTransfersAndObjectLifetimes` covers
+argument and source copying, partial transfers, event and context isolation,
+stale handles, parent lifetimes and leaked objects. Use `run.py --test-runtime`
+to run the API checks with the standalone example.

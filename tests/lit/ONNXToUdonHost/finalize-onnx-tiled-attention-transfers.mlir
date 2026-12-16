@@ -4,7 +4,19 @@
 
 // The budget gives the reusable tile 16 rows of five words. Its window
 // at base 8160 spans the 8192-word row boundary of the input buffer.
-// PLAN: call @__vrc_opencl_dispatch_udononnx_attention_window_10240_80_10160(
+// PLAN-LABEL: func.func @udononnxGeneratedRun(
+// PLAN: [[LIMIT:%[^ ]+]] = arith.constant 128 : i32
+// PLAN-NEXT: arith.cmpi ult, [[ORDINAL:%[0-9]+]], [[LIMIT]]
+// PLAN: [[STRIDE:%[^ ]+]] = arith.constant 80 : i32
+// PLAN: [[OFFSET:%[0-9]+]] = arith.muli [[ORDINAL]], [[STRIDE]] : i32
+// PLAN-NEXT: {{.*}}call @__vrc_opencl_dispatch_udononnx_attention_window_10240_80_10160({{.*}}, [[OFFSET]])
+// PLAN: [[NEXT:%[0-9]+]] = arith.addi [[ORDINAL]],
+// PLAN-NEXT: cf.br ^{{bb[0-9]+}}([[NEXT]] : i32)
+// PLAN: call @__vrc_opencl_dispatch_udononnx_attention_tile_2_0(
+// PLAN: call @__vrc_opencl_dispatch_udononnx_attention_tile_2_1(
+// PLAN: call @__vrc_opencl_dispatch_udononnx_attention_tile_2_2(
+// PLAN: call @__vrc_opencl_dispatch_udononnx_attention_tile_2_3(
+// PLAN-NOT: call @__vrc_opencl_dispatch_udononnx_attention_tile_2_
 // PLAN: gpu.func @udononnx_attention_window_10240_80_10160(
 // PLAN-SAME: vrc.argument_bounds = [{index = 2 : i64, max = 10160 : i64, min = 0 : i64}]
 // PLAN-NOT: gpu.func @udononnx_attention_window_10240_80_10160(

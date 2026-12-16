@@ -46,7 +46,8 @@ static float latents[SD_LATENT_WORDS];
 static float model_input[SD_BATCH * SD_LATENT_WORDS];
 static float prediction[SD_BATCH * SD_LATENT_WORDS];
 
-static cl_mem create(size_t bytes, cl_int *error) {
+static __attribute__((always_inline)) inline cl_mem create(size_t bytes,
+                                                           cl_int *error) {
   return clCreateBuffer(context, CL_MEM_READ_WRITE, bytes, 0, error);
 }
 
@@ -88,12 +89,16 @@ udononnxStatus_t sd_initialize(int32_t step_count) {
   /* "leading" spacing: (arange(steps) * (1000 // steps))[::-1] + 1. */
   steps = step_count;
   training_sigmas(all);
-  for (index = 0; index < steps; ++index) {
+  for (index = 0; index < SD_MAX_STEPS; ++index) {
+    if (index == steps)
+      break;
     int32_t t = (steps - 1 - index) * (TRAIN_STEPS / steps) + 1;
+    if ((uint32_t)t >= TRAIN_STEPS)
+      return UDONONNX_STATUS_INVALID_VALUE;
     timesteps[index] = (float)t;
     sigmas[index] = all[t];
   }
-  sigmas[steps] = 0.0f;
+  sigmas[index] = 0.0f;
   init_noise_sigma = sqrtf(sigmas[0] * sigmas[0] + 1.0f);
 
   if (clGetPlatformIDs(1, &platform, 0) != CL_SUCCESS ||

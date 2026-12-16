@@ -361,9 +361,11 @@ The SDK test continues to check the public launcher and Unity artifact.
 Run the OpenCL Native cases with `ctest --preset udoncl -R '^OpenCLTest[.]'`.
 The [test architecture decision](adr/0006-separate-pass-native-device-and-unity-host-tests.md)
 describes MLIR pass tests, Native Device tests, Unity Host tests, and the
-infrastructure checks that support them. The Stable Diffusion example commands
-still use `onnx-native-host`, `onnx-host-trace`, and their shared Python helpers
-to run the example models on the native renderer.
+infrastructure checks that support them. The Stable Diffusion commands compile
+the example's Host C and ONNX graphs into a Native SDK artifact, link the Host
+with Clang and run the Device kernels on the hardware renderer. See the
+[Stable Diffusion example](../examples/sd/README.md) for those commands and
+the opt-in smoke test.
 
 ## Commit validation service
 

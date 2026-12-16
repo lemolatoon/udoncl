@@ -22,6 +22,8 @@ set(UDONCL_LFM2_CONTEXT_CAPACITY 32768 CACHE STRING
   "Tokens one conversation holds")
 set(UDONCL_LFM2_MAX_NEW_TOKENS 32 CACHE STRING
   "Most tokens of one reply")
+set(_UDONCL_LFM2_LOGIT_HOST "" CACHE FILEPATH "Optional focused Native logit capture Host")
+set(_UDONCL_LFM2_LOGIT_TEXEL_FORMAT rgba8_unorm CACHE STRING "Focused Native logit texel format")
 set(UDONCL_LFM2_CAPTURE_DISPATCH_SITES "" CACHE STRING
   "Optional semicolon-separated Host dispatch sites to capture")
 option(UDONCL_LFM2_TRITON "Build the Triton ArgMax and RMSNorm kernels from Python source" OFF)
@@ -95,10 +97,14 @@ target_include_directories(lfm2_model INTERFACE
 
 # The Host C file, compiled next to the tokenizer tables (lfm2_tokenizer.h)
 # that are generated from the tokenizer files at build time.
+set(chat_host lfm2_chat.c)
+if(_UDONCL_LFM2_LOGIT_HOST)
+  set(chat_host "${_UDONCL_LFM2_LOGIT_HOST}")
+endif()
 udontokenizers_add_huggingface_model(lfm2_chat_host
   TOKENIZER_DIRECTORY "${UDONCL_LFM2_TOKENIZER_DIRECTORY}"
   SYMBOL lfm2_tokenizer
-  SOURCES lfm2_chat.c)
+  SOURCES "${chat_host}")
 target_include_directories(lfm2_chat_host INTERFACE
   "${UdonONNXRuntime_INCLUDE_DIRS}")
 target_compile_definitions(lfm2_chat_host INTERFACE
@@ -125,9 +131,16 @@ endif()
 
 # The Unity library. The real model stores its Device buffers and weights as
 # four words per RGBA32 float texel.
-udoncl_add_unity_library(lfm2-chat
-  DEVICE_TEXEL_FORMAT rgba32_float
-  CAPTURE_DISPATCH_SITES ${UDONCL_LFM2_CAPTURE_DISPATCH_SITES}
+if(_UDONCL_LFM2_LOGIT_HOST)
+  set(add_artifact udoncl_add_native_library)
+  set(artifact_args DEVICE_TEXEL_FORMAT "${_UDONCL_LFM2_LOGIT_TEXEL_FORMAT}")
+else()
+  set(add_artifact udoncl_add_unity_library)
+  set(artifact_args DEVICE_TEXEL_FORMAT rgba32_float
+    CAPTURE_DISPATCH_SITES ${UDONCL_LFM2_CAPTURE_DISPATCH_SITES})
+endif()
+cmake_language(CALL "${add_artifact}" lfm2-chat
+  ${artifact_args}
   OMIT_INTERMEDIATE_IR
   HOST_LIBRARIES
     lfm2_model

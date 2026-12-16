@@ -1,4 +1,7 @@
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+add_test(NAME repository-test-layout
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/test_layout.py")
+set_tests_properties(repository-test-layout PROPERTIES LABELS infrastructure)
 option(UDONCL_ENABLE_NATIVE_ONNX_TESTS
   "Run Native Device comparisons with the pinned ONNX Runtime SDK" OFF)
 option(UDONCL_ENABLE_LFM2_LOGIT_ORACLE
@@ -183,110 +186,7 @@ if(TARGET VRCOpenCLRuntime)
   target_link_libraries(udononnx-api PRIVATE VRCOpenCLRuntime)
   add_test(NAME udononnx-api COMMAND udononnx-api)
 
-  add_executable(tinyllama-conversation-input
-    runtime/tinyllama_conversation_input.c
-    "${PROJECT_SOURCE_DIR}/tests/infrastructure/fixtures/onnx-transformer-tiny/conversation_input.c"
-    "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/src/udontokenizers.c")
-  target_compile_features(tinyllama-conversation-input PRIVATE c_std_11)
-  set_target_properties(tinyllama-conversation-input PROPERTIES
-    C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-  target_include_directories(tinyllama-conversation-input PRIVATE
-    "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
-    "${PROJECT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/tests/infrastructure/fixtures/onnx-transformer-tiny"
-    "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/include")
-  target_compile_definitions(tinyllama-conversation-input PRIVATE
-    CL_TARGET_OPENCL_VERSION=120)
-  target_link_libraries(tinyllama-conversation-input PRIVATE VRCOpenCLRuntime)
-  add_test(NAME tinyllama-conversation-input
-    COMMAND tinyllama-conversation-input)
-
-  # The Conversation Host against a fake UdonONNX session that checks the
-  # tensors every run binds.
-  add_executable(tinyllama-conversation-host
-    runtime/tinyllama_conversation_host.c
-    "${PROJECT_SOURCE_DIR}/tests/infrastructure/fixtures/onnx-transformer-tiny/conversation_host.c")
-  target_compile_features(tinyllama-conversation-host PRIVATE c_std_11)
-  target_include_directories(tinyllama-conversation-host PRIVATE
-    "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
-    "${PROJECT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/include"
-    "${PROJECT_SOURCE_DIR}/tests/infrastructure/fixtures/onnx-transformer-tiny")
-  target_compile_definitions(tinyllama-conversation-host PRIVATE
-    CL_TARGET_OPENCL_VERSION=120)
-  target_link_libraries(tinyllama-conversation-host PRIVATE VRCOpenCLRuntime)
-  add_test(NAME tinyllama-conversation-host COMMAND tinyllama-conversation-host)
 endif()
-add_executable(udononnx-matmul-nbits-kernel
-  boundary/udononnx_matmul_nbits.cpp)
-target_compile_features(udononnx-matmul-nbits-kernel PRIVATE cxx_std_20)
-set_target_properties(udononnx-matmul-nbits-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-# The test requires bit-identical results between the Q4 kernel and its
-# references of the same summation order (the K-tiled serial order for one
-# split, the documented split-K order otherwise). The Device lowering never
-# contracts (all floats are precise), so the native build must not fuse
-# multiply-adds either.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-  target_compile_options(udononnx-matmul-nbits-kernel PRIVATE /fp:precise)
-elseif(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-  target_compile_options(udononnx-matmul-nbits-kernel PRIVATE
-    /clang:-ffp-contract=off)
-else()
-  target_compile_options(udononnx-matmul-nbits-kernel PRIVATE
-    -ffp-contract=off)
-endif()
-add_test(NAME udononnx-matmul-nbits-kernel
-  COMMAND udononnx-matmul-nbits-kernel)
-add_executable(udonblas-arena-sgemm-kernel
-  boundary/udonblas_arena_sgemm.cpp)
-target_compile_features(udonblas-arena-sgemm-kernel PRIVATE cxx_std_20)
-set_target_properties(udonblas-arena-sgemm-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udonblas-arena-sgemm-kernel
-  COMMAND udonblas-arena-sgemm-kernel)
-add_executable(udononnx-reindex-kernel
-  boundary/udononnx_reindex.cpp)
-target_compile_features(udononnx-reindex-kernel PRIVATE cxx_std_20)
-set_target_properties(udononnx-reindex-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udononnx-reindex-kernel
-  COMMAND udononnx-reindex-kernel)
-add_executable(udonaten-argmax-kernel
-  boundary/udonaten_argmax.cpp)
-target_compile_features(udonaten-argmax-kernel PRIVATE cxx_std_20)
-set_target_properties(udonaten-argmax-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udonaten-argmax-kernel
-  COMMAND udonaten-argmax-kernel)
-add_executable(udonaten-normal-kernel
-  boundary/udonaten_normal.cpp)
-target_compile_features(udonaten-normal-kernel PRIVATE cxx_std_20)
-set_target_properties(udonaten-normal-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udonaten-normal-kernel
-  COMMAND udonaten-normal-kernel)
-add_executable(udondnn-large-convolution-kernel
-  boundary/udondnn_large_convolution.cpp)
-target_compile_features(udondnn-large-convolution-kernel PRIVATE cxx_std_20)
-set_target_properties(udondnn-large-convolution-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udondnn-large-convolution-kernel
-  COMMAND udondnn-large-convolution-kernel)
-add_executable(udondnn-large-pointwise-kernel
-  boundary/udondnn_large_pointwise.cpp)
-target_compile_features(udondnn-large-pointwise-kernel PRIVATE cxx_std_20)
-set_target_properties(udondnn-large-pointwise-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udondnn-large-pointwise-kernel
-  COMMAND udondnn-large-pointwise-kernel)
-add_executable(udondnn-large-pooling-kernel
-  boundary/udondnn_large_pooling.cpp)
-target_compile_features(udondnn-large-pooling-kernel PRIVATE cxx_std_20)
-set_target_properties(udondnn-large-pooling-kernel PROPERTIES
-  CXX_EXTENSIONS OFF)
-add_test(NAME udondnn-large-pooling-kernel
-  COMMAND udondnn-large-pooling-kernel)
 # Use tools from the exact SDK that provided the linked libraries, never PATH.
 function(vrc_find_test_tool variable tool)
   # Do not retain a tool path from an SDK selected by an earlier configure.
@@ -352,26 +252,6 @@ add_test(NAME c-boundary-example
     "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/c-boundary"
 )
-set(device_texture_transpose_renderer)
-if(TARGET VRCNativeOpenCLRuntime)
-  add_executable(device-texture-transpose-runner boundary/device_texture_transpose.cpp)
-  target_compile_features(device-texture-transpose-runner PRIVATE cxx_std_20)
-  set_target_properties(device-texture-transpose-runner PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(device-texture-transpose-runner PRIVATE VRCNativeOpenCLRuntime)
-  set(device_texture_transpose_renderer $<TARGET_FILE:device-texture-transpose-runner>)
-endif()
-set(device_texture_transpose_triton)
-if(TARGET VRCTritonToGather)
-  set(device_texture_transpose_triton --triton-optimizer $<TARGET_FILE:vrc-opt>)
-endif()
-add_test(NAME unity-device-texture-transpose
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/device_texture_transpose.py"
-    $<TARGET_FILE:vrccl> "${PROJECT_BINARY_DIR}/tests/unity-device-texture-transpose"
-    ${device_texture_transpose_renderer} ${device_texture_transpose_triton}
-)
-unset(device_texture_transpose_renderer)
-unset(device_texture_transpose_triton)
 add_test(NAME artifact-checkpoint
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/artifact_checkpoint.py"
@@ -403,7 +283,7 @@ if(TARGET VRCTritonToGather)
 endif()
 add_test(NAME opencl-user-kernel-declarations
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/opencl_user_kernels.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/opencl_user_kernels.py"
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
     "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-declarations"
 )
@@ -418,13 +298,6 @@ add_test(NAME onnx-oracle-sidecar
   COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_oracle_sidecar.py"
     "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/tests/onnx-oracle-sidecar"
-)
-# The generic ONNX operator cases operator tests build: every builder's
-# graph checks and its ONNX Runtime outputs match a NumPy evaluation.
-add_test(NAME onnx-op-cases-selftest
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_op_cases.py" --self-test
-    "${PROJECT_BINARY_DIR}/tests/onnx-op-cases"
 )
 add_test(NAME tinyllama-real-onnx-frontend
   COMMAND Python3::Interpreter
@@ -477,11 +350,11 @@ add_test(NAME sd15-weights-cache
 )
 add_test(NAME sd-vae-example
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/sd_vae_example.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/sd_vae_example.py"
 )
 add_test(NAME sd-text-encoder-example
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/sd_text_encoder_example.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/sd_text_encoder_example.py"
 )
 add_test(NAME lfm2-tokenizer-cache
   COMMAND Python3::Interpreter
@@ -626,32 +499,6 @@ add_test(NAME udontokenizers-cmake-byte-level
     --llvm-link "${VRC_TEST_LLVM_LINK}"
 )
 set_tests_properties(udontokenizers-cmake-byte-level PROPERTIES TIMEOUT 300)
-add_test(NAME tinyllama-conversation-text
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_conversation_text.py"
-    "${PROJECT_SOURCE_DIR}"
-    "${PROJECT_BINARY_DIR}/tests/tinyllama-conversation-text"
-    "${CMAKE_C_COMPILER}"
-)
-# The minimal TinyLlama chat Host (tests/infrastructure/fixtures/tinyllama-chat) against a fake
-# OpenCL and UdonONNX session, with the real tokenizer tables.
-add_test(NAME tinyllama-chat-host
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/tinyllama_chat_host.py"
-    "${PROJECT_SOURCE_DIR}"
-    "${PROJECT_BINARY_DIR}/tests/tinyllama-chat-host"
-    "${CMAKE_C_COMPILER}"
-)
-# The LFM2 chat Host (examples/lfm2-chat) against a fake OpenCL and UdonONNX
-# session with the conv state of the model, the real tokenizer tables and
-# the real ArgMax kernel.
-add_test(NAME lfm2-chat-host
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_chat_host.py"
-    "${PROJECT_SOURCE_DIR}"
-    "${PROJECT_BINARY_DIR}/tests/lfm2-chat-host"
-    "${CMAKE_C_COMPILER}"
-)
 # Publish each pinned cache entry once before any parallel LFM2 consumers.
 add_test(NAME lfm2-prepare-model
   COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/scripts/fetch_lfm2_onnx.py")
@@ -662,7 +509,7 @@ add_test(NAME lfm2-prepare-tokenizer
 set_tests_properties(lfm2-prepare-tokenizer PROPERTIES TIMEOUT 1800
   FIXTURES_SETUP lfm2-pinned-tokenizer)
 # The ONNX Runtime chat oracle of the real-model lfm2-chat Unity gate
-# (scripts/tinyllama_gates.py), pinned against lfm2_real_onnx.py's reply.
+# (scripts/tinyllama_gates.py), pinned against the Native LFM2 comparison.
 add_test(NAME lfm2-chat-oracle
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/unity/lfm2_chat_oracle_check.py"
@@ -672,7 +519,7 @@ add_test(NAME lfm2-chat-oracle
 set_tests_properties(lfm2-chat-oracle PROPERTIES TIMEOUT 1800
   FIXTURES_REQUIRED "lfm2-pinned-model;lfm2-pinned-tokenizer")
 set_tests_properties(lfm2-tokenizer-tables lfm2-tokenizer-oracle
-  lfm2-tokenizer-chat udontokenizers-cmake-byte-level lfm2-chat-host
+  lfm2-tokenizer-chat udontokenizers-cmake-byte-level
   PROPERTIES FIXTURES_REQUIRED lfm2-pinned-tokenizer)
 # The CartPole example's policy (examples/cartpole), trained from its fixed
 # seed; the script fails unless ONNX Runtime reproduces the trained logits and
@@ -873,15 +720,6 @@ add_test(NAME host-annotations
     --output "${PROJECT_BINARY_DIR}/tests/host-annotations"
 )
 set_tests_properties(host-annotations PROPERTIES TIMEOUT 120)
-add_test(NAME host-libc
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_libc.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-libc"
-)
-set_tests_properties(host-libc PROPERTIES TIMEOUT 120)
 add_test(NAME host-link-libraries
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/host_link_libraries.py"
@@ -936,8 +774,7 @@ add_test(NAME udonlibc-native
     ${udonlibc_native_arguments}
 )
 set_tests_properties(udonlibc-native PROPERTIES TIMEOUT 120)
-# The printf family in Udon: Host C linked with the UdonLibC link libraries
-# and run with the Udon assembly interpreter.
+# Build the UdonLibC Host semantics artifact used by the Unity SDK tests.
 set(host_semantics_library_arguments)
 foreach(include IN LISTS UDONLIBC_INCLUDE_DIRECTORIES)
   list(APPEND host_semantics_library_arguments
@@ -1059,54 +896,18 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     find_package(Vulkan REQUIRED)
     find_program(VRC_GLSLANG_VALIDATOR glslangValidator REQUIRED)
   endif()
-  add_test(NAME native-fragment-execution
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/native_fragment.py"
-      "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/native-fragment")
-  set_tests_properties(native-fragment-execution PROPERTIES TIMEOUT 600)
-  add_test(NAME opencl-host-execution
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/opencl_host.py"
-      "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/opencl-host")
-  set_tests_properties(opencl-host-execution PROPERTIES TIMEOUT 600)
-  add_test(NAME udonblas-device-execution
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udonblas_device.py"
-      "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/udonblas-device")
-  set_tests_properties(udonblas-device-execution PROPERTIES TIMEOUT 600)
-  add_test(NAME udondnn-device-execution
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/udondnn_device.py"
-      "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/udondnn-device")
-  set_tests_properties(udondnn-device-execution PROPERTIES TIMEOUT 600)
-  add_executable(synthesized-gather-kernel boundary/synthesized_gather.cpp)
-  target_compile_features(synthesized-gather-kernel PRIVATE cxx_std_20)
-  set_target_properties(synthesized-gather-kernel PROPERTIES
-    CXX_EXTENSIONS OFF)
-  target_link_libraries(synthesized-gather-kernel PRIVATE
-    VRCNativeOpenCLRuntime)
-  add_test(NAME synthesized-gather-execution
+  add_test(NAME opencl-user-kernel-artifacts
     COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/synthesized_gather.py"
-      $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-      $<TARGET_FILE:synthesized-gather-kernel>
-      "${PROJECT_BINARY_DIR}/tests/synthesized-gather")
-  set_tests_properties(synthesized-gather-execution PROPERTIES TIMEOUT 600)
-  add_executable(opencl-user-kernel-runner
-    boundary/opencl_user_kernel_execution.cpp)
-  target_compile_features(opencl-user-kernel-runner PRIVATE cxx_std_20)
-  set_target_properties(opencl-user-kernel-runner PROPERTIES
-    CXX_EXTENSIONS OFF)
-  target_link_libraries(opencl-user-kernel-runner PRIVATE
-    VRCNativeOpenCLRuntime)
-  add_test(NAME opencl-user-kernel-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/opencl_user_kernel_execution.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/opencl_user_kernel_artifacts.py"
       --cmake "${CMAKE_COMMAND}"
       --generator "${CMAKE_GENERATOR}"
       --make-program "${CMAKE_MAKE_PROGRAM}"
       --compiler $<TARGET_FILE:vrccl>
       --clang "${VRC_TEST_CLANG}"
       --llvm-link "${VRC_TEST_LLVM_LINK}"
-      --runner $<TARGET_FILE:opencl-user-kernel-runner>
-      --output "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-execution")
-  set_tests_properties(opencl-user-kernel-execution PROPERTIES TIMEOUT 600)
+      --output "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-artifacts")
+  set_tests_properties(opencl-user-kernel-artifacts PROPERTIES
+    LABELS infrastructure TIMEOUT 600 FIXTURES_SETUP opencl-user-kernel-artifacts)
   # Package the Unity artifact of the real Water MD sample.
   add_test(NAME water-md-example-unity-library
     COMMAND Python3::Interpreter
@@ -1134,56 +935,27 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       "${PROJECT_BINARY_DIR}/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact")
   set_tests_properties(water-md-sample PROPERTIES TIMEOUT 300
     FIXTURES_REQUIRED water-md-example-artifact)
-  # Four-word RGBA32 signed-integer texels; the D3D11 renderer supports them.
+  # Link the Device sources used by the Unity attention artifact ABI test.
   if(WIN32)
-    add_executable(word-texel-kernel boundary/word_texel.cpp)
-    target_compile_features(word-texel-kernel PRIVATE cxx_std_20)
-    set_target_properties(word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)
-    target_link_libraries(word-texel-kernel PRIVATE VRCNativeOpenCLRuntime)
-    add_test(NAME word-texel-execution
-      COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/word_texel.py"
-        $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-        $<TARGET_FILE:word-texel-kernel>
-        "${PROJECT_BINARY_DIR}/tests/word-texel")
-    set_tests_properties(word-texel-execution PROPERTIES TIMEOUT 1800)
-  endif()
-  # Native Stable Diffusion example commands and the focused LFM2 oracle
-  # consume this trace renderer. Ordinary ONNX cases use Native AOT in
-  # tests/native/onnx.
-  add_executable(onnx-host-trace boundary/onnx_host_trace.cpp)
-  target_compile_features(onnx-host-trace PRIVATE cxx_std_20)
-  set_target_properties(onnx-host-trace PROPERTIES CXX_EXTENSIONS OFF)
-  if(MSVC)
-    target_compile_options(onnx-host-trace PRIVATE /fp:precise)
-  endif()
-  target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
-  # The Device libraries an ONNX Host dispatches, compiled and linked as
-  # udoncl_add_device_library does for a Unity artifact
-  # (_udoncl_compile_source_target in cmake/UdonCLConfig.cmake): one module
-  # in the runner's directory (or its parent, for a multi-config
-  # generator), from which onnx_native_harness.py imports the HLSL
-  # of every library kernel a Host dispatches, as udonclc does for Unity.
-  if(WIN32)
-    file(GLOB onnx_trace_device_sources CONFIGURE_DEPENDS
+    file(GLOB onnx_artifact_device_sources CONFIGURE_DEPENDS
       "${PROJECT_SOURCE_DIR}/libraries/udonblas/device/*.cl"
       "${PROJECT_SOURCE_DIR}/libraries/udondnn/device/*.cl"
       "${PROJECT_SOURCE_DIR}/libraries/udonaten/device/*.cl"
       "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/device/*.cl")
-    list(SORT onnx_trace_device_sources)
-    set(onnx_trace_device_objects)
-    set(onnx_trace_device_directory
-      "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device")
-    foreach(source IN LISTS onnx_trace_device_sources)
+    list(SORT onnx_artifact_device_sources)
+    set(onnx_artifact_device_objects)
+    set(onnx_artifact_device_directory
+      "${CMAKE_CURRENT_BINARY_DIR}/onnx-artifact-device")
+    foreach(source IN LISTS onnx_artifact_device_sources)
       cmake_path(GET source PARENT_PATH library)
       cmake_path(GET library PARENT_PATH library)
       cmake_path(GET library FILENAME library)
       cmake_path(GET source STEM stem)
-      set(object "${onnx_trace_device_directory}/${library}-${stem}.bc")
+      set(object "${onnx_artifact_device_directory}/${library}-${stem}.bc")
       add_custom_command(
         OUTPUT "${object}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory
-          "${onnx_trace_device_directory}"
+          "${onnx_artifact_device_directory}"
         COMMAND "${VRC_TEST_CLANG}" -target spir-unknown-unknown -x cl
           -cl-std=CL1.2 -cl-kernel-arg-info -O0 -Xclang -disable-O0-optnone
           -fomit-frame-pointer -ffp-contract=off -emit-llvm -c "${source}"
@@ -1191,115 +963,41 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         DEPENDS "${source}"
         COMMENT "Compiling Device library source ${source}"
         VERBATIM)
-      list(APPEND onnx_trace_device_objects "${object}")
+      list(APPEND onnx_artifact_device_objects "${object}")
     endforeach()
     add_custom_command(
-      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc"
-      COMMAND "${VRC_TEST_LLVM_LINK}" ${onnx_trace_device_objects}
-        -o "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc"
-      DEPENDS ${onnx_trace_device_objects}
-      COMMENT "Linking the Device libraries of onnx-host-trace"
+      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/onnx-artifact-device.bc"
+      COMMAND "${VRC_TEST_LLVM_LINK}" ${onnx_artifact_device_objects}
+        -o "${CMAKE_CURRENT_BINARY_DIR}/onnx-artifact-device.bc"
+      DEPENDS ${onnx_artifact_device_objects}
+      COMMENT "Linking the Device libraries of the ONNX artifact"
       VERBATIM)
-    add_custom_target(onnx-host-trace-device DEPENDS
-      "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc")
-    add_dependencies(onnx-host-trace onnx-host-trace-device)
+    add_custom_target(onnx-artifact-device ALL DEPENDS
+      "${CMAKE_CURRENT_BINARY_DIR}/onnx-artifact-device.bc")
     add_test(NAME onnx-tiled-attention-artifact
       COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_tiled_attention.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+        "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_tiled_attention.py"
+        $<TARGET_FILE:vrccl>
         $<TARGET_FILE:udoncl-onnx-frontend>
-        "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc" "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+        "${CMAKE_CURRENT_BINARY_DIR}/onnx-artifact-device.bc" "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
         "${PROJECT_BINARY_DIR}/tests/onnx-tiled-attention")
-    set_tests_properties(onnx-tiled-attention-artifact PROPERTIES TIMEOUT 900)
-  endif()
-  # Natively compiled Host C programs with UdonONNX sessions
-  # (boundary/onnx_native_host.h): the UdonONNX runtime, the OpenCL AOT
-  # runtime and the Host libraries over replayed model files.
-  add_library(onnx-native-host STATIC
-    boundary/onnx_native_host.cpp
-    boundary/onnx_native_normal.c
-    "${PROJECT_SOURCE_DIR}/lib/Runtime/OpenCL/OpenCLAOT.c"
-    "${PROJECT_SOURCE_DIR}/lib/Runtime/OpenCL/DeviceMemory.c"
-    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src/udononnxruntime.c"
-    "${PROJECT_SOURCE_DIR}/libraries/udonblas/src/udonblas.c"
-    "${PROJECT_SOURCE_DIR}/libraries/udondnn/src/udondnn.c"
-    "${PROJECT_SOURCE_DIR}/libraries/udonaten/src/udonaten.c"
-    "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/src/matmul_nbits.c")
-  target_compile_features(onnx-native-host PUBLIC cxx_std_20)
-  set_target_properties(onnx-native-host PROPERTIES
-    CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-  if(MSVC)
-    target_compile_options(onnx-native-host PRIVATE
-      $<$<COMPILE_LANGUAGE:CXX>:/fp:precise>)
-  endif()
-  target_include_directories(onnx-native-host PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary"
-    "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
-    "${PROJECT_SOURCE_DIR}/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udonblas/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udondnn/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udonaten/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udononnxoperators/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/include"
-    "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  target_compile_definitions(onnx-native-host PUBLIC
-    CL_TARGET_OPENCL_VERSION=120
-    UDONBLAS_AOT_DIRECT_DISPATCH=1
-    UDONBLAS_DEVICE_POINTERS=1
-    UDONDNN_AOT_LARGE_ONLY=1
-    UDONDNN_DEVICE_POINTERS=1
-    UDONCL_AOT_RUNTIME_VALIDATION=1
-    UDONCL_AOT_ENABLE_DNN=1
-    UDONCL_AOT_ENABLE_ONNX=1)
-  target_link_libraries(onnx-native-host PUBLIC VRCNativeOpenCLRuntime)
-  if(NOT WIN32)
-    target_link_libraries(onnx-native-host PUBLIC m)
-  endif()
-  # The SD 1.5 pipeline of examples/sd/native_pipeline, natively, when the
-  # CLIP tokenizer files are given. It needs the SD weights and the GPU, so
-  # run_pipeline.py runs it and no test does.
-  set(UDONCL_SD_TOKENIZER_DIRECTORY "" CACHE PATH
-    "CLIP tokenizer files (scripts/fetch_clip_tokenizer.py): builds sd-pipeline-native")
-  if(UDONCL_SD_TOKENIZER_DIRECTORY)
-    set(_sd_tokenizer "${CMAKE_CURRENT_BINARY_DIR}/sd-pipeline-tokenizer")
-    add_custom_command(
-      OUTPUT "${_sd_tokenizer}/clip_tokenizer.c"
-             "${_sd_tokenizer}/clip_tokenizer.h"
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_sd_tokenizer}"
-      COMMAND "${Python3_EXECUTABLE}"
-              "${PROJECT_SOURCE_DIR}/scripts/compile_tokenizer_tables.py"
-              "${UDONCL_SD_TOKENIZER_DIRECTORY}" --output "${_sd_tokenizer}"
-              --symbol clip_tokenizer
-      DEPENDS "${PROJECT_SOURCE_DIR}/scripts/compile_tokenizer_tables.py"
-              "${UDONCL_SD_TOKENIZER_DIRECTORY}/tokenizer.json"
-      VERBATIM)
-    add_executable(sd-pipeline-native
-      "${PROJECT_SOURCE_DIR}/examples/sd/native_pipeline/sd_pipeline.c"
-      "${PROJECT_SOURCE_DIR}/examples/sd/native_pipeline/sd_pipeline_main.c"
-      "${_sd_tokenizer}/clip_tokenizer.c"
-      "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/src/udontokenizers.c")
-    set_target_properties(sd-pipeline-native PROPERTIES
-      C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-    target_include_directories(sd-pipeline-native PRIVATE
-      "${_sd_tokenizer}"
-      "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/include")
-    target_link_libraries(sd-pipeline-native PRIVATE onnx-native-host)
+    set_tests_properties(onnx-tiled-attention-artifact PROPERTIES
+      LABELS infrastructure TIMEOUT 900)
   endif()
   if(UDONCL_ENABLE_LFM2_LOGIT_ORACLE)
-    # Keep the full 32,768-token context and every per-token logit comparison
-    # runnable on demand with the original CPU ONNX Runtime oracle.
     add_test(NAME lfm2-real-onnx-native
-      COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_real_onnx.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-        $<TARGET_FILE:udoncl-onnx-frontend>
-        $<TARGET_FILE:onnx-host-trace>
-        "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
-        "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}"
-        "${PROJECT_BINARY_DIR}/tests/lfm2-real-onnx")
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/native/onnx/lfm2/compare.py"
+        "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/lfm2-real-onnx")
     set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400
-      FIXTURES_REQUIRED lfm2-pinned-model LABELS focused RUN_SERIAL TRUE)
+      FIXTURES_REQUIRED "lfm2-pinned-model;lfm2-pinned-tokenizer"
+      LABELS focused RUN_SERIAL TRUE)
+  endif()
+  if(WIN32)
+    add_test(NAME sd-native-pipeline-smoke
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/native/onnx/sd_pipeline_smoke.py"
+        "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/sd-native-pipeline-smoke")
+    set_tests_properties(sd-native-pipeline-smoke PROPERTIES
+      LABELS focused RUN_SERIAL TRUE TIMEOUT 900 SKIP_RETURN_CODE 77)
   endif()
 endif()
 

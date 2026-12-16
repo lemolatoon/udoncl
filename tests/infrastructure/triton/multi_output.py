@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -48,10 +47,6 @@ def check_host_launches(device, directory, compiler, clang, llvm_link, output):
     launcher = output / "launcher.mlir"
     run(compiler, "--emit-user-kernel-launcher", metadata,
         "--user-device-mlir", kernel, "-o", launcher)
-    assert launcher.read_text(encoding="utf-8").count(
-        "llvm.call @clEnqueueNDRangeKernel"
-    ) == 1
-
     def compile_c(source, name, *flags):
         target = output / f"{name}.bc"
         run(clang, "-target", "spir-unknown-unknown", "-std=c11", "-nostdlibinc",
@@ -69,13 +64,6 @@ def check_host_launches(device, directory, compiler, clang, llvm_link, output):
         headers = output / f"{mode}-headers"
         run(compiler, "--emit-opencl-user-kernels", host,
             "--user-device-mlir", kernel, *launcher_args, "-o", headers)
-        dispatch = (headers / "udoncl_aot_user_dispatch.h").read_text(
-            encoding="utf-8"
-        )
-        assert dispatch.count("return udoncl_finish_enqueue(") == 1, dispatch
-        for index in range(3):
-            assert f"udoncl_pending_resource_add(buffer{index})" in dispatch
-
         opencl = compile_c(
             runtime / "OpenCLAOT.c", f"{mode}-opencl",
             "-DUDONCL_AOT_BUFFER_CAPACITY=3", "-DUDONCL_DEVICE_BUFFER_CAPACITY=3",
@@ -104,20 +92,6 @@ def check_host_launches(device, directory, compiler, clang, llvm_link, output):
             "input", "output",
         }, manifest["device"]["buffers"]
 
-
-        async_host = (bundle / "host.udon-async.mlir").read_text(
-            encoding="utf-8"
-        )
-        assert "vrc.device_work_static_cost = {commands = 2 : i64, device = 544" in async_host
-        enqueue = re.search(
-            r"^  func.func private @__vrc_enqueue_user_\d+_3_dual_output[^\n]*",
-            async_host,
-            re.MULTILINE,
-        )
-        assert enqueue, async_host[-2000:]
-        body = async_host[enqueue.end():async_host.index("\n  }", enqueue.end())]
-        assert body.count("vrc.cooperative_checkpoint") == 1
-        assert body.index("vrc.cooperative_checkpoint") < body.index("vrc.dispatch ")
 
 
 if __name__ == "__main__":

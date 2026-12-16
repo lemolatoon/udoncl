@@ -175,7 +175,6 @@ def main():
         temporary = output / "output0.tmp"
         native.run([executable, artifact, temporary, *feed_paths])
         got = np.fromfile(temporary, dtype="<f4").reshape(want.shape)
-        temporary.replace(output / "output0.bin")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(2, f"run_native.py: {error}\n")
 
@@ -186,8 +185,12 @@ def main():
         "device", device, "finite", finite, "max abs err", worst, "mean err", float(np.nanmean(error)),
         "max |want|", float(np.abs(want).max()), "seconds", round(time.monotonic() - start, 1),
     )
-    if not finite or (args.atol is not None and worst > args.atol):
+    if not finite or not np.isfinite(worst) or (args.atol is not None and worst > args.atol):
         sys.exit(1)
+    try:
+        temporary.replace(output / "output0.bin")
+    except OSError as error:
+        parser.exit(2, f"run_native.py: {error}\n")
 
 
 if __name__ == "__main__":

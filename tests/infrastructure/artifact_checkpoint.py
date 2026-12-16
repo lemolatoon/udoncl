@@ -452,7 +452,7 @@ def test_two_models(output):
 
 
 def test_device(output):
-    fixture = root / 'tests/boundary'
+    fixture = root / 'tests/infrastructure/fixtures'
     kernels = (fixture / 'synthesized_rotary.mlir').read_text(encoding='utf-8')
     host = (fixture / 'unity_synthesized_dispatch.mlir').read_text(encoding='utf-8')
     host = re.sub(r'^.*udondnn_large_op_tensor.*$', '', host, flags=re.MULTILINE)

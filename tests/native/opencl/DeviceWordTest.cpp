@@ -64,12 +64,7 @@ private:
     static_assert(sizeof(Word) == sizeof(uint32_t));
     const uint32_t count = width * height;
     const auto object = outputDirectory() / "copy.bc";
-    auto result =
-        Run(clang(),
-            {"-target", "spir-unknown-unknown", "-x", "cl", "-cl-std=CL1.2",
-             "-cl-kernel-arg-info", "-O0", "-Xclang", "-disable-O0-optnone",
-             "-fomit-frame-pointer", "-ffp-contract=off", "-emit-llvm", "-c",
-             toolPath(source), "-o", toolPath(object)});
+    auto result = CompileDeviceOpenCL(source, object);
     ASSERT_EQ(result.exitCode, 0) << result;
     const auto config = outputDirectory() / "device.json";
     std::ofstream(config)

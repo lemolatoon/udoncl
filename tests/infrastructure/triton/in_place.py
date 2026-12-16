@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import re
 import sys
 from tempfile import mkdtemp
 
@@ -33,10 +32,6 @@ def main():
     launcher = output / "launcher.mlir"
     run(compiler, "--emit-user-kernel-launcher", metadata,
         "--user-device-mlir", kernel, "-o", launcher)
-    launch_ir = launcher.read_text(encoding="utf-8")
-    assert launch_ir.count("llvm.call @clSetKernelArg") == 1, launch_ir
-    assert launch_ir.count("llvm.call @clEnqueueNDRangeKernel") == 1, launch_ir
-
     def compile_c(source, name, *flags):
         target = output / f"{name}.bc"
         run(clang, "-target", "spir-unknown-unknown", "-std=c11", "-nostdlibinc",
@@ -54,12 +49,6 @@ def main():
         headers = output / f"{mode}-headers"
         run(compiler, "--emit-opencl-user-kernels", host, "--user-device-mlir",
             kernel, *launcher_args, "-o", headers)
-        dispatch = (headers / "udoncl_aot_user_dispatch.h").read_text(
-            encoding="utf-8"
-        )
-        assert dispatch.count("return udoncl_finish_enqueue(") == 1, dispatch
-        assert "CL_MEM_READ_ONLY | CL_MEM_WRITE_ONLY" in dispatch, dispatch
-
         opencl = compile_c(
             runtime / "OpenCLAOT.c", f"{mode}-opencl",
             "-DUDONCL_AOT_BUFFER_CAPACITY=1", "-DUDONCL_DEVICE_BUFFER_CAPACITY=1",
@@ -87,16 +76,6 @@ def main():
             "read", "write",
         ], manifest["dispatch_sites"]
 
-        async_host = (bundle / "host.udon-async.mlir").read_text(encoding="utf-8")
-        body = re.search(
-            r"^  func.func private @__vrc_enqueue_user_\d+_1_increment.*?\n  }",
-            async_host,
-            re.MULTILINE | re.DOTALL,
-        )[0]
-        assert body.count("vrc.cooperative_checkpoint") == 1
-        assert body.index("vrc.cooperative_checkpoint") < body.index("vrc.dispatch ")
-        assert body.index("vrc.dispatch ") < body.index("vrc.buffer_copy ")
-        assert body.index("vrc.buffer_copy ") < body.index("call @udoncl_finish_enqueue")
 
 
 if __name__ == "__main__":

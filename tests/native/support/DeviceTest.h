@@ -44,6 +44,8 @@ protected:
                     const std::vector<std::string> &arguments,
                     unsigned timeoutSeconds = 180,
                     const std::vector<std::string> &environment = {});
+  ProcessResult CompileDeviceOpenCL(const std::filesystem::path &source,
+                                    const std::filesystem::path &object);
   ProcessResult
   PrepareNativeShaders(const std::filesystem::path &artifactDirectory);
   static std::filesystem::path SoftwareVulkanIcd();

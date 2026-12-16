@@ -22,6 +22,7 @@ LOWERING_TEST_CASES = {
     "ControlFlowLoweringExecutesOnSdkUdonVm": 2,
     "FloatArrayLoadStoreLoweringExecutesOnSdkUdonVm": 1,
     "ContinuationFrameSurvivesUdonEventReturnAndResume": 1,
+    "TwoAwaitStatesAdvanceAcrossSeparateUdonInvocations": 1,
     "IntegerNarrowingPreservesSignedAndUnsignedWidths": 3,
     "OverlappingByteCopiesKeepTheirSourceValues": 1,
     "MixedHeapFieldsInitializeAndCopyTogether": 1,
@@ -118,6 +119,7 @@ def prepare_fixtures(root: Path, build: Path, output: Path) -> dict[str, str]:
             "--pass-pipeline=builtin.module("
             "vrc-lower-await-to-continuations,vrc-lower-udonhl-to-udonasm)",
         ),
+        ("async-buffer", "--vrc-lower-udonhl-to-udonasm"),
     ):
         lowered = lowering / f"{name}.udonasm.mlir"
         run([optimizer, pipeline, "--verify-each", fixtures / f"{name}.mlir", "-o", lowered])

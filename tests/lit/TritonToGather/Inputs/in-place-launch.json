@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "kernel": "increment",
+  "grid": ["1", "1", "1"],
+  "arguments": [{"name": "values", "type": "*fp32"}]
+}

@@ -69,14 +69,8 @@ protected:
     const auto headers = output / "user-kernels";
     ASSERT_NO_FATAL_FAILURE(CompileHost(
         hostSource.empty() ? existing / "host.c" : hostSource, host));
-    auto result =
-        Run(clang(),
-            {"-target", "spir-unknown-unknown", "-x", "cl", "-cl-std=CL1.2",
-             "-cl-kernel-arg-info", "-O0", "-Xclang", "-disable-O0-optnone",
-             "-fomit-frame-pointer", "-ffp-contract=off", "-emit-llvm", "-c",
-             (deviceSource.empty() ? existing / "kernels.cl" : deviceSource)
-                 .u8string(),
-             "-o", device.u8string()});
+    auto result = CompileDeviceOpenCL(
+        deviceSource.empty() ? existing / "kernels.cl" : deviceSource, device);
     ASSERT_EQ(result.exitCode, 0) << result;
     result = Run(compiler(),
                  {"--plan-host-buffer-capacity", host.u8string(),
@@ -202,6 +196,24 @@ protected:
 
 TEST_F(OpenCLTest, DispatchesOneKernelFromTwoBufferSites) {
   CheckTwoBuffers("two_buffers");
+}
+
+TEST_F(OpenCLTest, PreservesSignedZeroAndAppliesHostArithmeticAfterReadback) {
+  constexpr float samples[] = {2.5f, -3.0f, 0.0f,  -0.0f,
+                               0.5f, -0.5f, 1.25f, 17.0f};
+  std::vector<std::string> commands{"initialize"};
+  std::vector<uint32_t> expected{0};
+  for (size_t index = 0; index < std::size(samples); ++index) {
+    commands.push_back(std::to_string(index));
+    const float x = samples[index], square = x * x, twice = x + x;
+    expected.insert(expected.end(),
+                    {0, floatBits(square), floatBits(twice),
+                     floatBits(square + 1), floatBits(twice + 1)});
+  }
+  commands.emplace_back("dispose");
+  expected.push_back(0);
+  CheckLoweredHost("fragment_arithmetic", 4, commands, expected,
+                   "fragment_arithmetic.cl");
 }
 
 TEST_F(OpenCLTest, PassesSeparateBuffersThroughAHostHelper) {

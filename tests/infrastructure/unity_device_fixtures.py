@@ -37,6 +37,21 @@ def main():
                     str(host_bundle), encoding="utf-8"
                 )
                 return
+            tool = Path(command[0]).name
+            if tool == "udoncl-opt":
+                assembly = Path(command[command.index("-o") + 1])
+                fixture = Path(command[command.index("-o") - 1])
+                assert fixture.parent == source / "tests/unity/Inputs"
+                assert (ROOT / fixture.relative_to(source)).is_file()
+                assembly.write_text(fixture.name, encoding="utf-8")
+                return
+            if tool == "udoncl-translate":
+                assembly = Path(command[2])
+                output_file = Path(command[command.index("-o") + 1])
+                output_file.write_text(
+                    assembly.read_text(encoding="utf-8"), encoding="utf-8"
+                )
+                return
             script = Path(command[1])
             if script.name == "run_device.py":
                 library = script.parent.name
@@ -56,6 +71,14 @@ def main():
         )
         device_root = Path(environment["UDONCL_DEVICE_FIXTURE_ROOT"])
         assert Path(environment["UDONCL_HOST_SEMANTICS_BUNDLE"]) == host_bundle
+        scalar = Path(environment["UDONCL_LOWERED_UASM"])
+        continuation = Path(environment["UDONCL_CONTINUATION_UASM"])
+        assert scalar.read_text(encoding="utf-8") == "scalar.mlir"
+        assert continuation.read_text(encoding="utf-8") == "continuation.mlir"
+        # The NUnit setup loads the transfer fixture beside the continuation.
+        async_buffer = continuation.with_name("async-buffer.uasm")
+        assert async_buffer.is_file(), f"Unity will not find {async_buffer}"
+        assert async_buffer.read_text(encoding="utf-8") == "async-buffer.mlir"
         assert device_root.parent == output, device_root
         for library, bundle in bundles.items():
             assert (device_root / f"{library}-device-run" / bundle / "manifest.json").is_file()

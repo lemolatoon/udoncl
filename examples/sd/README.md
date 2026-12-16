@@ -157,24 +157,21 @@ when no hardware adapter exists. The SD tests in CTest need no GPU.
 `native_pipeline/` runs the whole pipeline natively on the GPU: diffusers'
 StableDiffusionPipeline with EulerDiscreteScheduler (scaled_linear betas,
 "leading" spacing, steps_offset 1), 20 steps and classifier-free guidance
-at 7.5 by default. `sd_pipeline.c` is Host C with three UdonONNX sessions
-of one ONNX Host library: with the UNet and text encoder weights given,
-this project also defines `sd_pipeline_models` (`MODEL text_encoder`,
-`MODEL unet`, `MODEL vae`). The Host tokenizes the empty prompt and the
+at 7.5 by default. The Native runner links the text encoder, UNet and VAE
+as three UdonONNX sessions in one SDK artifact. The Host tokenizes the empty prompt and the
 prompt with UdonTokenizers, draws the initial latent with
 `udonatenNormal_` (PyTorch's CUDA generator, seed 42 by default), runs the
 scheduler and the guidance in float arithmetic and decodes latent /
 0.18215.
 
-The program is compiled natively in the UdonCL build tree: configure it
-with `-DUDONCL_SD_TOKENIZER_DIRECTORY=<CLIP tokenizer>` to build
-`tests/sd-pipeline-native`, which links the Host with the UdonONNX
-runtime, the OpenCL AOT runtime and the Host libraries over
-`tests/boundary/onnx_native_host.cpp`. `run_pipeline.py` records each
-model's generated Create and Run as a model file
-(`tests/boundary/onnx_native_models.py`), runs the program on the hardware
-D3D11 adapter and writes `image.png`; `reference.py` runs the same graphs
-in ONNX Runtime and the scheduler in NumPy on the program's token IDs and
+Configure the example build with `UDONCL_SD_TOKENIZER_DIRECTORY` and
+build its ONNX models before running the pipeline. `run_pipeline.py` builds
+one Native artifact containing the ordinary C Host and all three models,
+using the SDK and compiler from `--build-dir`. Clang links the compiled
+Host to the native executable, which runs on the hardware D3D11 adapter
+and writes the scheduler results and `image.png` to `--output`.
+`reference.py` runs the same graphs in ONNX Runtime and the scheduler in
+NumPy on the program's token IDs and
 initial noise and compares every step:
 
 ```text
@@ -182,4 +179,16 @@ python examples/sd/native_pipeline/run_pipeline.py --build-dir build \
     --example-dir build-sd --output out/native
 python examples/sd/native_pipeline/reference.py --example-dir build-sd \
     --native out/native --output out/reference
+```
+
+The opt-in `sd-native-pipeline-smoke` regression generates three small ONNX
+graphs with the example's actual tensor shapes. It compares one complete
+pipeline step and its decoded image with ONNX Runtime and NumPy. On Windows
+with the Native compiler and runtime built, run it on D3D11 hardware with
+these commands.
+
+```powershell
+python scripts/fetch_clip_tokenizer.py
+$env:UDONCL_RUN_SD_PIPELINE_NATIVE = '1'
+ctest --preset udoncl -R '^sd-native-pipeline-smoke$'
 ```

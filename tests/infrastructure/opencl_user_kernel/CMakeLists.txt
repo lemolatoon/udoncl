@@ -26,7 +26,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mixed_host.c"
   CONTENT "${mixed_host}")
 udoncl_add_host_library(mixed_kernel_host "${CMAKE_CURRENT_BINARY_DIR}/mixed_host.c")
 udoncl_add_device_library(mixed_kernel_device kernels.cl
-  "${CMAKE_CURRENT_SOURCE_DIR}/../../boundary/opencl_user_device.mlir")
+  "${CMAKE_CURRENT_SOURCE_DIR}/../opencl_user_device.mlir")
 udoncl_add_unity_library(opencl-user-kernel-mixed
   HOST_LIBRARIES mixed_kernel_host UdonCL::OpenCLRuntime
   DEVICE_LIBRARIES mixed_kernel_device)

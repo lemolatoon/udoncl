@@ -501,18 +501,24 @@ static cl_mem device_result_buffer(float *output, size_t bytes, float beta,
   return clCreateBuffer(context, CL_MEM_READ_WRITE, bytes, 0, status);
 }
 
+static udondnnStatus_t finish_device_scratch(cl_mem result, float *output,
+                                             size_t bytes,
+                                             cl_int enqueue_status) {
+  cl_int status = enqueue_status;
+  if (status == CL_SUCCESS)
+    status = clEnqueueCopyBuffer(queue, result, (cl_mem)output, 0, 0, bytes, 0,
+                                 0, 0);
+  if (clReleaseMemObject(result) != CL_SUCCESS && status == CL_SUCCESS)
+    status = CL_OUT_OF_RESOURCES;
+  return device_status(status);
+}
+
 static udondnnStatus_t finish_device_operation(cl_mem result, float *output,
                                                size_t bytes,
                                                cl_int enqueue_status) {
-  cl_int status = enqueue_status;
-  if (result != (cl_mem)output) {
-    if (status == CL_SUCCESS)
-      status = clEnqueueCopyBuffer(queue, result, (cl_mem)output, 0, 0, bytes,
-                                   0, 0, 0);
-    if (clReleaseMemObject(result) != CL_SUCCESS && status == CL_SUCCESS)
-      status = CL_OUT_OF_RESOURCES;
-  }
-  return device_status(status);
+  if (result == (cl_mem)output)
+    return device_status(enqueue_status);
+  return finish_device_scratch(result, output, bytes, enqueue_status);
 }
 #endif
 
@@ -2374,19 +2380,24 @@ udondnnStatus_t udonatenBackendNormal(udondnnHandle_t handle, int numel,
     return UDONDNN_STATUS_NOT_INITIALIZED;
 #ifdef UDONDNN_DEVICE_POINTERS
   {
+    enum { NORMAL_CAPACITY = 16384 };
     size_t bytes = (size_t)numel * sizeof(float);
     cl_int cl_status;
     cl_mem result;
-    if (!self || numel < 1 || numel > 16384 || threads < 1 || threads > 16384)
+    if (!self || numel < 1 || numel > NORMAL_CAPACITY || threads < 1 ||
+        threads > NORMAL_CAPACITY)
       return UDONDNN_STATUS_BAD_PARAM;
-    result = clCreateBuffer(context, CL_MEM_READ_WRITE, bytes, 0, &cl_status);
+    // The gather shader has a fixed launch envelope, even for shorter draws.
+    // The copy below still commits only the logical number of generated words.
+    result = clCreateBuffer(context, CL_MEM_READ_WRITE,
+                            NORMAL_CAPACITY * sizeof(float), 0, &cl_status);
     if (!result || cl_status != CL_SUCCESS)
       return device_status(cl_status);
     cl_status = __vrc_enqueue_udonaten_normal_device_args(
         queue, (cl_mem)self, result, numel, threads, (cl_int)(cl_uint)seed,
         (cl_int)(cl_uint)(seed >> 32), (cl_int)(cl_uint)offset,
         (cl_int)(cl_uint)(offset >> 32), mean, std, 0, 0, 0);
-    return finish_device_operation(result, self, bytes, cl_status);
+    return finish_device_scratch(result, self, bytes, cl_status);
   }
 #else
   (void)numel;

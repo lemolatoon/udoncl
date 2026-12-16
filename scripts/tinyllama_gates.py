@@ -90,7 +90,7 @@ LFM2_CAPACITY = 32768
 # fixed latent that the configured tree generated.
 SD_TARGETS = ("sd-vae", "sd-unet", "sd-text-encoder")
 # The oracle every target is checked against: "real" and "chat" at the
-# build's capacity (the M=1 step sidecars of tests/boundary/
+# build's capacity (the M=1 step sidecars of tests/unity/
 # tinyllama_real_onnx.py exist for the example's default capacity only), and
 # their -4k counterparts at CONTEXT_4K, and the chat oracle at the chat
 # example's capacity.

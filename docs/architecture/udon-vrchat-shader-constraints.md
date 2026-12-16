@@ -154,7 +154,7 @@ stay in the investigation section.
   computed once when the four lanes do not straddle a multiple of the divisor;
   the shader checks that and recomputes the texel per lane where it fails, so
   results never depend on it. Results are bit-identical to RGBA8:
-  `word-texel-execution` runs every library kernel the ONNX transformer
+  `PackedWordTexelTest.*` runs the library kernels the ONNX transformer
   dispatches in both formats on WARP, including shapes that are not
   multiples of four.
 - Loads share texels. A lane-affine index whose base is a known multiple of
