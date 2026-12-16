@@ -803,12 +803,6 @@ set_tests_properties(lfm2-chat-oracle PROPERTIES TIMEOUT 1800
 set_tests_properties(lfm2-tokenizer-tables lfm2-tokenizer-oracle
   lfm2-tokenizer-chat udontokenizers-cmake-byte-level lfm2-chat-host
   PROPERTIES FIXTURES_REQUIRED lfm2-pinned-tokenizer)
-add_test(NAME water-md-reference
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_reference.py"
-    --header "${PROJECT_SOURCE_DIR}/examples/water-md/water_md.h"
-)
-set_tests_properties(water-md-reference PROPERTIES TIMEOUT 600)
 # The CartPole example's policy (examples/cartpole), trained from its fixed
 # seed; the script fails unless ONNX Runtime reproduces the trained logits and
 # the policy survives the held-out pushes.
@@ -1246,38 +1240,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --runner $<TARGET_FILE:opencl-user-kernel-runner>
       --output "${PROJECT_BINARY_DIR}/tests/opencl-user-kernel-execution")
   set_tests_properties(opencl-user-kernel-execution PROPERTIES TIMEOUT 600)
-  # The water MD example's Device kernels: built as a Unity library through
-  # the package, then run on the native renderer against the NumPy reference.
-  add_executable(water-md-runner boundary/water_md_runner.cpp)
-  target_compile_features(water-md-runner PRIVATE cxx_std_20)
-  set_target_properties(water-md-runner PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(water-md-runner PRIVATE VRCNativeOpenCLRuntime)
-  add_test(NAME water-md-unity-library
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md.py" build
-      --cmake "${CMAKE_COMMAND}"
-      --generator "${CMAKE_GENERATOR}"
-      --make-program "${CMAKE_MAKE_PROGRAM}"
-      --compiler $<TARGET_FILE:vrccl>
-      --clang "${VRC_TEST_CLANG}"
-      --llvm-link "${VRC_TEST_LLVM_LINK}"
-      --output "${PROJECT_BINARY_DIR}/tests/water-md")
-  set_tests_properties(water-md-unity-library PROPERTIES TIMEOUT 1800
-    FIXTURES_SETUP water-md-artifact)
-  add_test(NAME water-md-kernels
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md.py" kernels
-      --runner $<TARGET_FILE:water-md-runner>
-      --output "${PROJECT_BINARY_DIR}/tests/water-md")
-  set_tests_properties(water-md-kernels PROPERTIES TIMEOUT 1800
-    FIXTURES_REQUIRED water-md-artifact)
-  add_test(NAME water-md-dynamics
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md.py" dynamics
-      --runner $<TARGET_FILE:water-md-runner>
-      --output "${PROJECT_BINARY_DIR}/tests/water-md")
-  set_tests_properties(water-md-dynamics PROPERTIES TIMEOUT 1800
-    FIXTURES_REQUIRED water-md-artifact)
   # Package the Unity artifact of the real Water MD sample.
   add_test(NAME water-md-example-unity-library
     COMMAND Python3::Interpreter

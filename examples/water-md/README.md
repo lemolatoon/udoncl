@@ -230,15 +230,15 @@ fraction words back only in a measurement.
 
 ## Tests
 
-The NumPy reference is
-[`tests/boundary/water_md_reference.py`](../../tests/boundary/water_md_reference.py).
-The CTest tests that need the native renderer
-(`-DVRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON`) are:
+Run the native renderer tests with `-DVRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON`.
 
-- `water-md-kernels` and `water-md-dynamics`
-  ([`water_md.py`](../../tests/boundary/water_md.py)) check every kernel
-  against the reference. They also check NVE energy conservation, the bath,
-  and melting.
+- `WaterDeviceTest` reads back all eight Device kernels from the shipped
+  Water MD artifact against the independent C++ reference. These cases
+  check dense neighbor overflow, mutual lists, forces and energy, wall
+  reflections, the seeded thermostat, local order and liquid fractions.
+  The longer cases also check energy convergence, staged cooling, and
+  melting in a heated region. Run them with
+  `ctest --preset udoncl -R '^WaterDeviceTest[.]'`.
 - `water-md-example-unity-library`
   ([`build_water_md_package.py`](../../tests/infrastructure/build_water_md_package.py))
   builds this example through the package to Udon Assembly. It checks

@@ -6,8 +6,8 @@
  * J. Phys. Chem. B 113, 4008 (2009)): one particle per molecule interacting
  * through a Stillinger-Weber two-body plus three-body potential.
  *
- * tests/boundary/water_md_reference.py mirrors every value here; the
- * water-md-reference test checks that they agree. */
+ * The Native Water MD tests compare the kernels with an independent
+ * C++ reference. */
 #ifndef UDONCL_EXAMPLES_WATER_MD_H
 #define UDONCL_EXAMPLES_WATER_MD_H
 

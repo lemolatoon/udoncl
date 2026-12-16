@@ -1,5 +1,6 @@
 #include "DeviceTest.h"
 #include "Tensor.h"
+#include "WaterDeviceReference.h"
 #include "water_fixture.h"
 
 #include <algorithm>
@@ -537,11 +538,12 @@ protected:
 };
 
 TEST_F(WaterMdTest, AdvancesTwelveStepsAndRecreatesTheSimulation) {
-  const auto expected = Run(
-      python(),
-      {(sourceDirectory() / "tests/native/opencl/water_reference.py").string(),
-       outputDirectory().string()});
-  ASSERT_EQ(expected.exitCode, 0) << expected;
+  const auto lattice = water::lattice();
+  water::State reference;
+  for (const auto &position : lattice)
+    reference.push_back(water::pack(position, {}));
+  const auto forces =
+      water::forces(reference, water::findNeighbors(reference).mutual);
   std::vector<std::vector<float>> snapshots;
   ASSERT_NO_FATAL_FAILURE(
       RunWater({{WATER_CMD_STEP, 1, invalidOperation},
@@ -571,23 +573,16 @@ TEST_F(WaterMdTest, AdvancesTwelveStepsAndRecreatesTheSimulation) {
                           Tensor<float>({stateWords}, snapshots[3])));
   ASSERT_TRUE(ExpectExact(Tensor<float>({stateWords}, initial),
                           Tensor<float>({stateWords}, snapshots[5])));
-  const auto lattice = Tensor<float>::Read(
-      outputDirectory() / "ice-positions.f32", {WATER_PARTICLES, 3});
-  const auto forces =
-      Tensor<float>::Read(outputDirectory() / "ice-forces.f32",
-                          {WATER_PARTICLES, WATER_MEASURED_FORCE_WORDS});
   for (size_t particle = 0; particle < WATER_PARTICLES; ++particle) {
     SCOPED_TRACE(particle);
     const size_t word = particle * WATER_PARTICLE_WORDS;
     const size_t force = particle * WATER_MEASURED_FORCE_WORDS;
     for (size_t axis = 0; axis < 3; ++axis) {
-      EXPECT_NEAR(initial[word + axis], lattice.values()[3 * particle + axis],
-                  2e-5f);
+      EXPECT_NEAR(initial[word + axis], lattice[particle][axis], 2e-5f);
       EXPECT_EQ(initial[word + 4 + axis], 0.0f);
-      EXPECT_NEAR(snapshots[1][force + axis], forces.values()[force + axis],
-                  2e-3f);
+      EXPECT_NEAR(snapshots[1][force + axis], forces[particle][axis], 2e-3f);
     }
-    EXPECT_NEAR(snapshots[1][force + 3], forces.values()[force + 3], 2e-4f);
+    EXPECT_NEAR(snapshots[1][force + 3], forces[particle][3], 2e-4f);
   }
   EXPECT_NE(initial, snapshots[4]);
 }

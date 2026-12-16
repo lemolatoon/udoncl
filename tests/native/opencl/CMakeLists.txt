@@ -19,3 +19,10 @@ add_dependencies(native-device-renderer-test vrccl)
 gtest_add_tests(TARGET native-device-renderer-test TEST_LIST renderer_tests)
 set_tests_properties(${renderer_tests} PROPERTIES LABELS "native;opencl"
   TIMEOUT 300 SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]")
+
+add_executable(native-water-device-test WaterDeviceTest.cpp)
+target_link_libraries(native-water-device-test PRIVATE
+  udoncl-device-test-support GTest::gtest_main VRCNativeOpenCLRuntime LLVMSupport)
+gtest_add_tests(TARGET native-water-device-test TEST_LIST water_device_tests)
+set_tests_properties(${water_device_tests} PROPERTIES LABELS "native;opencl"
+  TIMEOUT 600 FIXTURES_REQUIRED water-md-example-artifact)

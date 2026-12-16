@@ -118,7 +118,7 @@ static const char kernel_source[] = "device.cl";
 
 /* ------------------------------------------------------------ ice lattice */
 
-/* The orthorhombic ice Ih cell of tests/boundary/water_md_reference.py
+/* The orthorhombic ice Ih cell used by the C++ reference test
  * (ice_ih_cell) at 0.98 g/cm^3, nearest O-O distance 2.70655 A: width a
  * along x, height c (the hexagonal axis) along y, depth sqrt(3) a along z,
  * all rounded to float. */
