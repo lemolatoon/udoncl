@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import mkdtemp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
 from unity_artifact import compile_unity_artifact
@@ -280,8 +281,11 @@ assert fallback_manifest["dispatch_sites"] == manifest["dispatch_sites"]
 # A proven independent write can be split into compact, packed RenderTextures
 # through the ordinary CLI. The original OpenCL event's await still supplies
 # the result of the assembly dispatch, and the public export ABI is unchanged.
+broadcast_output = Path(mkdtemp(prefix="broadcast-", dir=output))
+
+
 def broadcast_bundle(name, *budget):
-    bundle = output / name
+    bundle = broadcast_output / name
     result = compile_unity_artifact(
         compiler,
         bundle,

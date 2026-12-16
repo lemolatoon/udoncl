@@ -15,5 +15,8 @@ if(WIN32)
 endif()
 gtest_add_tests(TARGET native-onnx-test TEST_LIST native_onnx_cases)
 set_tests_properties(${native_onnx_cases} PROPERTIES LABELS "native;onnx")
+# The device-limit case links several large Native Host variants.
+set_tests_properties(OnnxTest.ResizeNearestMaximumDeviceBuffer PROPERTIES
+  RUN_SERIAL TRUE)
 set_tests_properties(CartPoleTest.MatchesTrainedPolicy PROPERTIES
   FIXTURES_REQUIRED cartpole-policy TIMEOUT 900)

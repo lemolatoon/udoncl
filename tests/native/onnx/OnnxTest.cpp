@@ -58,7 +58,8 @@ protected:
                   std::span<const OutputBinding> outputs,
                   const std::vector<std::filesystem::path> &deviceSources = {},
                   unsigned runtimeTimeout = 180,
-                  const std::string &variant = {}) {
+                  const std::string &variant = {},
+                  bool omitIntermediateIR = false) {
     const auto source = sourceDirectory();
     const auto directory = outputDirectory();
     const auto fixtures = source / "tests/native/onnx";
@@ -149,6 +150,8 @@ protected:
     std::vector<std::string> artifactOptions = {
         "--host-mlir", hostMlir.string(), "--static-tensor-directory",
         staticData.string(), "--device-texel-format=rgba32_float"};
+    if (omitIntermediateIR)
+      artifactOptions.emplace_back("--omit-intermediate-ir");
     if (!deviceSources.empty()) {
       const auto library = directory / "device-library.bc";
       std::vector<std::string> linkOptions;
@@ -195,7 +198,8 @@ protected:
   void CheckResize(const std::string &variant,
                    const std::vector<int64_t> &inputShape,
                    const std::vector<size_t> &outputShape,
-                   unsigned runtimeTimeout = 180) {
+                   unsigned runtimeTimeout = 180,
+                   bool omitIntermediateIR = false) {
     const size_t words = std::accumulate(inputShape.begin(), inputShape.end(),
                                          size_t{1}, std::multiplies{});
     std::uniform_real_distribution<float> distribution(-5.0f, 5.0f);
@@ -204,7 +208,8 @@ protected:
       value = distribution(random());
     const OnnxInput inputs[] = {{"x", inputShape, std::span<float>(data)}};
     const OutputBinding outputs[] = {{"y", outputShape, 0.0f, 0.0f}};
-    CheckPorts("resize", inputs, outputs, {}, runtimeTimeout, variant);
+    CheckPorts("resize", inputs, outputs, {}, runtimeTimeout, variant,
+               omitIntermediateIR);
   }
 
   void CheckNormalization(const std::string &variant,
@@ -758,7 +763,8 @@ TEST_F(OnnxTest, ResizeNearestOutputSizes) {
 }
 
 TEST_F(OnnxTest, ResizeNearestMaximumDeviceBuffer) {
-  CheckResize("largest_buffer", {1, 256, 256, 256}, {1, 256, 512, 512}, 420);
+  CheckResize("largest_buffer", {1, 256, 256, 256}, {1, 256, 512, 512}, 420,
+              /*omitIntermediateIR=*/true);
 }
 
 TEST_F(OnnxTest, NormalizeLayerLastAxis) {

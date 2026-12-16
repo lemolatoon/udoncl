@@ -96,6 +96,10 @@ protected:
     }
     result = Run(compiler(), artifactArgs);
     ASSERT_EQ(result.exitCode, 0) << result;
+    for (const auto *variant : {"sync", "async", "scheduled"})
+      EXPECT_FALSE(
+          std::filesystem::exists(artifact / variant / "artifact.mlir"))
+          << variant << " published an intermediate checkpoint";
   }
 };
 

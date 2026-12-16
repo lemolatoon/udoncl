@@ -382,7 +382,7 @@ cl::opt<bool> planHostBufferCapacity(
 cl::opt<bool> omitIntermediateIR(
     "omit-intermediate-ir",
     cl::desc(
-        "Omit diagnostic MLIR snapshots from Unity artifacts and bundles"));
+        "Omit diagnostic MLIR snapshots from linked artifacts and bundles"));
 cl::opt<bool> debugCompilerPhases(
     "debug-compiler-phases",
     cl::desc("Print coarse compiler phase boundaries for diagnostics"));
@@ -3226,12 +3226,14 @@ publishNativeArtifacts(ModuleOp host, ModuleOp device, bool gatherProfile,
     manifest["native_mode"] = label;
     files[prefix + "manifest.json"] =
         formatv("{0:2}\n", json::Value(json::Object(manifest))).str();
-    auto checkpoint = udoncl::createArtifactCheckpoint(
-        false, host, device, std::move(manifest), {}, staticTensors, false, {},
-        AsyncBudgetMode::Local);
-    if (failed(checkpoint))
-      return failure();
-    files[prefix + "artifact.mlir"] = std::move(*checkpoint);
+    if (!omitIntermediateIR) {
+      auto checkpoint = udoncl::createArtifactCheckpoint(
+          false, host, device, std::move(manifest), {}, staticTensors, false,
+          {}, AsyncBudgetMode::Local);
+      if (failed(checkpoint))
+        return failure();
+      files[prefix + "artifact.mlir"] = std::move(*checkpoint);
+    }
     files[prefix + "host.bc"] = std::move(*bitcode);
     for (const auto &[path, content] : shaders)
       files[prefix + path] = content;

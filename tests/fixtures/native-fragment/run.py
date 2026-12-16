@@ -104,7 +104,7 @@ def main():
             if validator: run([validator, binary])
         fragment, vertex = args.output / 'fragment.spv', args.output / 'vertex.spv'
     runtime_build = args.output / 'runtime-build'
-    run(['cmake', '-S', root / 'tests/fixtures/native-fragment', '-B', runtime_build, '-G', 'Ninja',
+    run(['cmake', '--fresh', '-S', root / 'tests/fixtures/native-fragment', '-B', runtime_build, '-G', 'Ninja',
          '-DCMAKE_BUILD_TYPE=Release', '-DUDONCL_HOST_OBJECT=' + host_object.as_posix(),
          '-DUDONCL_ORACLE_OBJECT=' + oracle_object.as_posix(), '-DUDONCL_BINDINGS_DIR=' + args.output.as_posix()])
     run([sys.executable, root / 'scripts/build.py', '--build-dir', runtime_build])

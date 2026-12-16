@@ -93,7 +93,7 @@ def main():
             if shutil.which('spirv-val'): run([shutil.which('spirv-val'),binary])
         fragment,vertex=output/'fragment.spv',output/'vertex.spv'
     runtime_build=output/'runtime-build'
-    run(['cmake','-S',root/'tests/fixtures/opencl-host','-B',runtime_build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
+    run(['cmake','--fresh','-S',root/'tests/fixtures/opencl-host','-B',runtime_build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
          '-DUDONCL_ORIGINAL_HOST_OBJECT='+original_obj.as_posix(),'-DUDONCL_BUILD_RUNTIME_TESTS='+('ON' if args.test_runtime else 'OFF'),'-DUDONCL_HOST_OBJECT='+host_obj.as_posix(),'-DUDONCL_ORACLE_OBJECT='+oracle_obj.as_posix(),'-DUDONCL_BINDINGS_DIR='+output.as_posix()])
     run([sys.executable,root/'scripts/build.py','--build-dir',runtime_build])
     stdout=run([runtime_build/('opencl-host'+suffix),fragment,vertex])
