@@ -1,0 +1,104 @@
+{
+  "2": [
+    [
+      "vrc.host_direct_color_allocations = [",
+      "vrc.host_literal_selected_placement_version = 1 : i32, vrc.host_literal_selected_placements = [{color = 1 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:10:literal:SystemInt32:0x16:logical:i32\", literal_key = \"SystemInt32:0x16\", logical_type = \"i32\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 5 : i32, literal_key = \"SystemInt32:0x6\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:10:operand:0\", \"function:materialization_cases:region:0:block:0:operation:10:operand:1\"], storage_domain = \"writable\"}], vrc.host_direct_color_allocations = ["
+    ]
+  ],
+  "3": [
+    [
+      "in = \"writable\"}], vrc.host_direc",
+      "in = \"writable\"}, {color = 2 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:11:literal:SystemInt32:0x16:logical:i32\", literal_key = \"SystemInt32:0x16\", logical_type = \"i32\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 5 : i32, literal_key = \"SystemInt32:0x6\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:11:operand:0\"], storage_domain = \"writable\"}, {color = 3 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:11:literal:SystemInt32:0x21:logical:i32\", literal_key = \"SystemInt32:0x21\", logical_type = \"i32\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 2 : i32, literal_key = \"SystemInt32:0x2\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:11:operand:1\"], storage_domain = \"writable\"}, {color = 1 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:12:literal:SystemInt32:0x16:logical:i32\", literal_key = \"SystemInt32:0x16\", logical_type = \"i32\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 5 : i32, literal_key = \"SystemInt32:0x6\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:12:operand:0\"], storage_domain = \"writable\"}, {color = 2 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:12:literal:SystemInt32:0x21:logical:i32\", literal_key = \"SystemInt32:0x21\", logical_type = \"i32\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 2 : i32, literal_key = \"SystemInt32:0x2\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:12:operand:1\"], storage_domain = \"writable\"}, {color = 1 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:13:literal:SystemInt32:0xFFFFFFFF:logical:i32\", literal_key = \"SystemInt32:0xFFFFFFFF\", logical_type = \"i32\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 7 : i32, literal_key = \"SystemInt32:0xF\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:13:operand:1\"], storage_domain = \"writable\"}, {color = 2 : i32, generated_version = 1 : i32, helper_scratch = 0 : i32, instance_id = \"function:materialization_cases:region:0:block:0:operation:13:literal:SystemInt32:0xFFFFFFFF:logical:i8\", literal_key = \"SystemInt32:0xFFFFFFFF\", logical_type = \"i8\", physical_type = \"SystemInt32\", placement = \"rematerialized\", recipe = \"rematerialize_i32\", required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"], seed_bindings = [{color = 4 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 7 : i32, literal_key = \"SystemInt32:0xF\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}], site_ids = [\"function:materialization_cases:region:0:block:0:operation:13:operand:0\"], storage_domain = \"writable\"}], vrc.host_direc"
+    ]
+  ],
+  "4": [
+    [
+      "vrc.host_direct_color_allocations = [",
+      "vrc.host_literal_selected_placement_version = 1 : i32, vrc.host_direct_color_allocations = ["
+    ]
+  ],
+  "5": [
+    [
+      "vrc.host_literal_selected_placement_version = 1 : i32, vrc.host_literal_selected_placements = [",
+      "vrc.host_literal_selected_placements = ["
+    ]
+  ],
+  "6": [
+    [
+      "color = 0 : i32",
+      "color = 99 : i32"
+    ]
+  ],
+  "7": [
+    [
+      "color = 1 : i32",
+      "color = 99 : i32"
+    ]
+  ],
+  "8": [
+    [
+      " \"function:materialization_cases:region:0:block:0:operation:10:operand:1\"]",
+      " ]"
+    ]
+  ],
+  "9": [
+    [
+      " instance_id = \"function:materialization_cases:region:0:block:0:operation:10:literal:SystemInt32:0x16:logical:i32\"",
+      " instance_id = \"function:branch_literal:region:0:block:0:operation:1:literal:SystemInt32:0x7:logical:i32\""
+    ]
+  ],
+  "10": [
+    [
+      " vrc.host_literal_inventory_version = 1 : i32",
+      " vrc.host_literal_inventory_version = 2 : i32"
+    ]
+  ],
+  "11": [
+    [
+      " vrc.host_literal_allocation_version = 1 : i32",
+      " vrc.host_literal_allocation_version = 2 : i32"
+    ]
+  ],
+  "12": [
+    [
+      " helper_scratch = 0 : i32",
+      " helper_scratch = 1 : i32"
+    ]
+  ],
+  "13": [
+    [
+      " generated_version = 1 : i32",
+      " generated_version = 2 : i32"
+    ]
+  ],
+  "14": [
+    [
+      " required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\"",
+      " required_externs = [\"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\""
+    ]
+  ],
+  "15": [
+    [
+      "color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}, {color = 4 : i32",
+      "color = 4 : i32"
+    ]
+  ],
+  "16": [
+    [
+      "color = 4 : i32, literal_key = \"SystemInt32:0x4\"",
+      "color = 0 : i32, literal_key = \"SystemInt32:0x1\""
+    ]
+  ],
+  "17": [
+    [
+      " instance_id = \"function:branch_literal:region:0:block:0:operation:1:literal:SystemInt32:0x7:logical:i32\"",
+      " instance_id = \"function:materialization_cases:region:0:block:0:operation:10:literal:SystemInt32:0x26:logical:i32\""
+    ]
+  ],
+  "18": [
+    [
+      "    %c22_i32 = arith.constant 22 : i32",
+      "    %c22_i32 = arith.constant 23 : i32"
+    ]
+  ]
+}

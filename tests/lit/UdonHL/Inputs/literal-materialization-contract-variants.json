@@ -1,0 +1,140 @@
+{
+  "2": [
+    [
+      "      instance_id = \"case:i32:0x0\",\n      literal = 0 : i32,\n      literal_key = \"SystemInt32:0x0\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x0\"",
+      "      instance_id = \"case:i32:0x1\",\n      literal = 1 : i32,\n      literal_key = \"SystemInt32:0x1\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\""
+    ]
+  ],
+  "3": [
+    [
+      "      instance_id = \"case:i32:0x0\",\n      literal = 0 : i32,\n      literal_key = \"SystemInt32:0x0\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x0\"",
+      "      instance_id = \"case:i32:0xF\",\n      literal = 15 : i32,\n      literal_key = \"SystemInt32:0xF\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0xF\""
+    ]
+  ],
+  "4": [
+    [
+      "      instance_id = \"case:i32:0x0\",\n      literal = 0 : i32,\n      literal_key = \"SystemInt32:0x0\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x0\"",
+      "      instance_id = \"case:i32:0x10\",\n      literal = 16 : i32,\n      literal_key = \"SystemInt32:0x10\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\"],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x1\", physical_type = \"SystemInt32\", storage_domain = \"resident\"},\n        {color = 1 : i32, literal_key = \"SystemInt32:0x4\""
+    ]
+  ],
+  "6": [
+    [
+      "      instance_id = \"case:i32:0xF\",\n      literal = 15 : i32,\n      literal_key = \"SystemInt32:0xF\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [],\n      seed_bindings = [{color = 0 : i32",
+      "      instance_id = \"case:i32:0xFFFFFFFF\",\n      literal = -1 : i32,\n      literal_key = \"SystemInt32:0xFFFFFFFF\",\n      physical_type = \"SystemInt32\",\n      recipe = \"rematerialize_i32\",\n      required_externs = [\"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"],\n      seed_bindings = [{color = 0 : i32, literal_key = \"SystemInt32:0x4\", physical_type = \"SystemInt32\", storage_domain = \"resident\"},\n        {color = 1 : i32"
+    ]
+  ],
+  "10": [
+    [
+      "      literal = 22 : i32",
+      "      literal = 23 : i32"
+    ]
+  ],
+  "11": [
+    [
+      "      literal_key = \"SystemInt32:0x16\"",
+      "      literal_key = \"SystemInt32:0x17\""
+    ]
+  ],
+  "12": [
+    [
+      "      storage_domain = \"writable\"",
+      "      storage_domain = \"resident\""
+    ]
+  ],
+  "13": [
+    [
+      "      color = 0 : i32",
+      "      color = -1 : i32"
+    ]
+  ],
+  "14": [
+    [
+      "      generated_version = 1 : i32",
+      "      generated_version = 2 : i32"
+    ]
+  ],
+  "15": [
+    [
+      "      recipe = \"rematerialize_i32\"",
+      "      recipe = \"unknown\""
+    ]
+  ],
+  "16": [
+    [
+      "      instance_id = \"function:selected_literal:consumer:0:literal:SystemInt32:0x16\"",
+      "      instance_id = \"\""
+    ]
+  ],
+  "17": [
+    [
+      "      helper_scratch = 0 : i32",
+      "      helper_scratch = 1 : i32"
+    ]
+  ],
+  "18": [
+    [
+      " literal_key = \"SystemInt32:0x4\"",
+      " literal_key = \"SystemInt32:0x5\""
+    ]
+  ],
+  "19": [
+    [
+      "color = 2 : i32",
+      "color = 1 : i32"
+    ]
+  ],
+  "20": [
+    [
+      " storage_domain = \"resident\"",
+      " storage_domain = \"writable\""
+    ]
+  ],
+  "21": [
+    [
+      " physical_type = \"SystemInt32\", storage_domain = \"writable\"",
+      " physical_type = \"SystemSingle\", storage_domain = \"resident\""
+    ]
+  ],
+  "22": [
+    [
+      "color = 1 : i32",
+      "color = -1 : i32"
+    ]
+  ],
+  "23": [
+    [
+      " literal_key = \"SystemInt32:0x1\"",
+      " literal_key = \"SystemInt32:0x6\""
+    ]
+  ],
+  "24": [
+    [
+      "        {color = 2 : i32, literal_key = \"SystemInt32:0x6\", physical_type = \"SystemInt32\", storage_domain = \"resident\"}",
+      "        "
+    ]
+  ],
+  "25": [
+    [
+      "        \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\"",
+      "        \"SystemInt32.__op_Addition__SystemInt32_SystemInt32__SystemInt32\""
+    ]
+  ],
+  "26": [
+    [
+      "        \"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\",\n        \"SystemInt32.__op_Addition__SystemInt32_SystemInt32__SystemInt32\"",
+      "        \"SystemInt32.__op_LeftShift__SystemInt32_SystemInt32__SystemInt32\""
+    ]
+  ],
+  "27": [
+    [
+      "        \"SystemInt32.__op_Addition__SystemInt32_SystemInt32__SystemInt32\"",
+      "        \"SystemInt32.__op_LogicalOr__SystemInt32_SystemInt32__SystemInt32\", \"SystemInt32.__op_Addition__SystemInt32_SystemInt32__SystemInt32\""
+    ]
+  ],
+  "28": [
+    [
+      "> : () -> i32",
+      "> : () -> i64"
+    ]
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "6": [
+    [
+      "id = 3 : i32",
+      "id = 7 : i32"
+    ]
+  ],
+  "7": [
+    [
+      " vrc.host_literal_inventory_version = 1 : i32",
+      " vrc.host_literal_inventory_version = 2 : i32"
+    ]
+  ],
+  "8": [
+    [
+      " supported = true",
+      " supported = false"
+    ]
+  ],
+  "9": [
+    [
+      " physical_type = \"SystemBoolean\", supported = true",
+      " supported = true"
+    ]
+  ],
+  "10": [
+    [
+      " value = \"0x1\"",
+      " value = \"0x2\""
+    ]
+  ],
+  "11": [
+    [
+      "context_free_recipes = []",
+      "context_free_recipes = [\"arbitrary\"]"
+    ]
+  ],
+  "12": [
+    [
+      " origin = \"backend\", use_id = \"backend:unity_buffer_id:3\"",
+      " use_id = \"backend:unity_buffer_id:3\""
+    ]
+  ],
+  "13": [
+    [
+      " vrc.host_literal_use_site_version = 3 : i32",
+      " vrc.host_literal_use_site_version = 2 : i32"
+    ]
+  ],
+  "14": [
+    [
+      " value_role = \"source_operand\"",
+      " value_role = \"unknown\""
+    ]
+  ],
+  "15": [
+    [
+      " logical_type = \"i8\", physical_type = \"SystemInt32\"",
+      " physical_type = \"SystemInt32\""
+    ]
+  ],
+  "16": [
+    [
+      " logical_type = \"i8\"",
+      " logical_type = \"i16\""
+    ]
+  ],
+  "17": [
+    [
+      " \"function:mixed_logical_literals:region:0:block:0:operation:2:literal:SystemInt32:0xFFFFFFFF:logical:i8\"]",
+      " \"function:mixed_logical_literals:region:0:block:0:operation:2:literal:SystemInt32:0xFFFFFFFF\"]"
+    ]
+  ],
+  "18": [
+    [
+      " operand_index = 0 : i32",
+      " operand_index = 99 : i32"
+    ]
+  ],
+  "19": [
+    [
+      " definition_use_id = \"function:alpha:region:0:block:0:operation:6:region:0:block:0:operation:0:result:0\"",
+      " definition_use_id = \"missing:function:alpha:region:0:block:0:operation:6:region:0:block:0:operation:0:result:0\""
+    ]
+  ],
+  "21": [
+    [
+      " member_instance_ids = [\"function:scratch_groups:region:0:block:0:operation:2:literal:SystemInt32:0x16:logical:i32\"",
+      " member_instance_ids = [\"missing:scratch:instance\""
+    ]
+  ]
+}

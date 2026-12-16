@@ -360,55 +360,10 @@ add_test(NAME mlir-lit
     "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/run_lit.py" -sv
     "${CMAKE_CURRENT_BINARY_DIR}/lit")
 add_test(NAME opencl-frontend-metadata
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/frontend/opencl.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/opencl_frontend_metadata.py"
     $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
     "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_OPT}"
     "${PROJECT_BINARY_DIR}/tests/opencl"
-)
-add_test(NAME host-to-async-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_to_async.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_to_async.mlir"
-)
-add_test(NAME host-rematerialization-inventory
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_rematerialization_inventory.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_rematerialization_inventory.mlir"
-)
-add_test(NAME host-backend-literal-exposure
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_backend_literal_exposure.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_backend_literal_exposure.mlir"
-)
-add_test(NAME literal-materialization-contract
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/literal_materialization_contract.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/literal_materialization_contract.mlir"
-)
-add_test(NAME host-storage-materialization
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_storage_materialization.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/host_storage_materialization.mlir"
-)
-add_test(NAME host-literal-materialization-codegen
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/codegen/host_literal_materialization.py"
-    $<TARGET_FILE:vrc-opt>
-)
-add_test(NAME host-literal-resident-allocation
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/codegen/host_literal_resident_allocation.py"
-    $<TARGET_FILE:vrc-opt>
-)
-add_test(NAME host-backend-literal-dispatch
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/codegen/host_backend_literal_dispatch.py"
-    $<TARGET_FILE:vrc-opt>
 )
 add_test(NAME host-runtime-lowering
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
@@ -552,14 +507,6 @@ add_test(NAME onnx-op-cases-selftest
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_op_cases.py" --self-test
     "${PROJECT_BINARY_DIR}/tests/onnx-op-cases"
-)
-add_test(NAME onnx-cpp-lowering
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_cpp_lowering.py"
-    $<TARGET_FILE:vrc-opt>
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/onnx_to_udon_host.mlir"
-    $<TARGET_FILE:udoncl-onnx-frontend>
-    "${PROJECT_BINARY_DIR}/tests/onnx-cpp-lowering"
 )
 add_test(NAME tinyllama-real-onnx-frontend
   COMMAND Python3::Interpreter

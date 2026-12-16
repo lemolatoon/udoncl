@@ -1,0 +1,158 @@
+{
+  "3": [
+    [
+      "  vrc.host_storage_pressure_request = {\n    schema_version = 1 : i32,\n    measured_data_slots = 3 : i32,\n    data_slot_capacity = 1 : i32,\n    required_resident_slot_savings = 2 : i32\n  },\n  vrc.unity_buffer_pool = [",
+      "  vrc.unity_buffer_pool = ["
+    ]
+  ],
+  "5": [
+    [
+      "    schema_version = 1 : i32",
+      "    schema_version = 2 : i32"
+    ]
+  ],
+  "6": [
+    [
+      "    schema_version = 1 : i32",
+      "    schema_version = 1 : i64"
+    ]
+  ],
+  "7": [
+    [
+      "    required_resident_slot_savings = 2 : i32",
+      "    required_resident_slot_savings = 1 : i32"
+    ]
+  ],
+  "8": [
+    [
+      "    measured_data_slots = 3 : i32,\n    data_slot_capacity = 1 : i32,\n    required_resident_slot_savings = 2 : i32",
+      "    measured_data_slots = 4 : i32,\n    data_slot_capacity = 1 : i32,\n    required_resident_slot_savings = 3 : i32"
+    ]
+  ],
+  "9": [
+    [
+      "ule attributes {\n  vrc.host_stag",
+      "ule attributes {vrc.host_literal_selected_placement_version = 1 : i32, \n  vrc.host_stag"
+    ]
+  ],
+  "14": [
+    [
+      " value_id = \"function:dispatch_static_read:region:0:block:0:operation:3:result:0\"",
+      " value_id = \"missing-value\""
+    ]
+  ],
+  "18": [
+    [
+      "vrc.host_backend_literal_use_version = 1 : i32",
+      "vrc.final_data_slot_reserve = 1048538 : i32, vrc.host_backend_literal_use_version = 1 : i32"
+    ]
+  ],
+  "19": [
+    [
+      "vrc.host_backend_literal_use_version = 1 : i32",
+      "vrc.final_data_slot_reserve = 1048538 : i32, vrc.host_backend_literal_use_version = 1 : i32"
+    ]
+  ],
+  "20": [
+    [
+      "vrc.final_data_slot_reserve = 1048538 : i32",
+      "vrc.host_storage_measurement_only"
+    ]
+  ],
+  "23": [
+    [
+      "\n  vrc.host_stage = \"udonhl\",\n  vrc.unity_buffer_pool = [\n    {id = 1 : i32, logical_bytes = 4 : i32, heap_slot = \"__udoncl_output\"},\n    {id = 2 : i32, logical_bytes = 4 : i32, heap_slot = \"__udoncl_output_2\"}\n  ]\n} {\n  func.func @entry() attributes {vrc.export_id = 71 : i32",
+      "vrc.final_data_slot_reserve = 1048538 : i32, \n  vrc.host_stage = \"udonhl\",\n  vrc.unity_buffer_pool = [\n    {id = 1 : i32, logical_bytes = 4 : i32, heap_slot = \"__udoncl_output\"},\n    {id = 2 : i32, logical_bytes = 4 : i32, heap_slot = \"__udoncl_output_2\"}\n  ]\n} {\n  func.func @entry() attributes {vrc.async_spill_slots = \"sentinel\", vrc.export_id = 71 : i32"
+    ]
+  ],
+  "28": [
+    [
+      "vrc.final_data_slot_reserve = 1048538 : i32",
+      "vrc.final_data_slot_reserve = 1048537 : i32"
+    ]
+  ],
+  "30": [
+    [
+      " final_address_count = 38 : i64",
+      " final_address_count = 39 : i64"
+    ]
+  ],
+  "31": [
+    [
+      " schema_version = 2 : i32",
+      " schema_version = 1 : i32"
+    ]
+  ],
+  "32": [
+    [
+      " baseline_required_reduction = 1 : i64",
+      " baseline_required_reduction = 2 : i64"
+    ]
+  ],
+  "33": [
+    [
+      "vrc.final_data_slot_reserve = 1048538 : i32",
+      "vrc.final_data_slot_reserve = 1048539 : i32"
+    ]
+  ],
+  "34": [
+    [
+      " expected_address_count = 38 : i64",
+      " expected_address_count = 39 : i64"
+    ]
+  ],
+  "35": [
+    [
+      "vrc.async_spill_slots = \"sentinel\", vrc.export_id = 71 : i32",
+      "vrc.export_id = 71 : i32"
+    ]
+  ],
+  "38": [
+    [
+      "vrc.final_data_slot_reserve = 1048538 : i32",
+      "vrc.final_data_slot_reserve = 1048539 : i32"
+    ]
+  ],
+  "42": [
+    [
+      "module {\n  func.func @untouched() attributes {vrc.async_spill_slots = \"sentinel\"} {",
+      "module attributes {vrc.async_stage = \"udon-static-v1\", vrc.data_slot_capacity = 1 : i32, \n  vrc.host_stage = \"udonhl\",\n  vrc.host_storage_pressure_request = {\n    schema_version = 1 : i32,\n    measured_data_slots = 3 : i32,\n    data_slot_capacity = 1 : i32,\n    required_resident_slot_savings = 2 : i32\n  },\n  vrc.unity_buffer_pool = [\n    {id = 1 : i32, logical_bytes = 4 : i32, heap_slot = \"__udoncl_output\"},\n    {id = 2 : i32, logical_bytes = 4 : i32, heap_slot = \"__udoncl_output_2\"}\n  ]\n} {\n  func.func @entry() attributes {vrc.export_id = 71 : i32} {\n    return\n  }\n  func.func private @dispatch_static_read() {\n    %id = arith.constant 1 : i32\n    %bytes = arith.constant 4 : i32\n    %seed6 = arith.constant 6 : i32\n    %output, %status = vrc.buffer_alloc %id, %bytes {\n      format = \"rgba8_unorm\", usage = \"storage\"\n    } : (i32, i32) -> (!vrc.buffer, i32)\n    %weight = \"vrc.static_buffer\"() {\n      byte_size = 4 : i32, resource_id = 22 : i32\n    } : () -> !vrc.buffer\n    %desc = vrc.dispatch_desc_create {\n      kernel_id = 1 : i32, scalar_kinds = []\n    } : () -> !vrc.dispatch_desc\n    %pressure0 = arith.constant 100 : i32\n    %pressure1 = arith.constant 101 : i32\n    %pressure2 = arith.constant 102 : i32\n    %pressure3 = arith.constant 103 : i32\n    %pressure4 = arith.constant 104 : i32\n    %pressure5 = arith.constant 105 : i32\n    %pressure6 = arith.constant 106 : i32\n    %pressure7 = arith.constant 107 : i32\n    %pressure8 = arith.constant 108 : i32\n    %pressure9 = arith.constant 109 : i32\n    %pressure10 = arith.constant 110 : i32\n    %pressure11 = arith.constant 111 : i32\n    %pressure12 = arith.constant 112 : i32\n    %pressure13 = arith.constant 113 : i32\n    %pressure14 = arith.constant 114 : i32\n    %pressure15 = arith.constant 115 : i32\n    %pressure16 = arith.constant 116 : i32\n    %event = vrc.dispatch %desc(%weight, %output) {\n      argument_kinds = [\"buffer\", \"buffer\"],\n      resource_accesses = [\"read\", \"write\"],\n      global_offset = array<i32: 0, 0, 0>,\n      global_size = array<i32: 1, 1, 1>,\n      kernel_id = 1 : i32,\n      local_size = array<i32: 1, 1, 1>,\n      vrc.static_kernel_binding_snapshot = {\n        kernel_id = 1 : i32,\n        resources = [\n          {access = \"read\", kind = \"static_tensor\", operand_index = 0 : i32, resource_id = 22 : i32},\n          {access = \"write\", kind = \"allocation\", operand_index = 1 : i32, resource_id = 1 : i32}\n        ],\n        scalars = [], schema_version = 1 : i32\n      },\n      vrc.unity_dispatch_material_slot = \"__udoncl_kernel_material_1\",\n      vrc.unity_output_resource_index = 1 : i32,\n      vrc.unity_resource_heap_slots = [\"\", \"__udoncl_output\"],\n      vrc.unity_static_tensor_ids = [22 : i32, -1 : i32]\n    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer) -> !vrc.event\n    func.call @consume_scalar_pressure(%pressure0, %pressure1, %pressure2, %pressure3, %pressure4, %pressure5, %pressure6, %pressure7, %pressure8, %pressure9, %pressure10, %pressure11, %pressure12, %pressure13, %pressure14, %pressure15, %pressure16) : (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()\n    return\n  }\n  func.func private @consume_scalar_pressure(%pressure0: i32, %pressure1: i32, %pressure2: i32, %pressure3: i32, %pressure4: i32, %pressure5: i32, %pressure6: i32, %pressure7: i32, %pressure8: i32, %pressure9: i32, %pressure10: i32, %pressure11: i32, %pressure12: i32, %pressure13: i32, %pressure14: i32, %pressure15: i32, %pressure16: i32) {\n    return\n  }\n  func.func private @dispatch_static_read_second() {\n    %id = arith.constant 2 : i32\n    %bytes = arith.constant 4 : i32\n    %output, %status = vrc.buffer_alloc %id, %bytes {\n      format = \"rgba8_unorm\", usage = \"storage\"\n    } : (i32, i32) -> (!vrc.buffer, i32)\n    %weight = \"vrc.static_buffer\"() {\n      byte_size = 4 : i32, resource_id = 33 : i32\n    } : () -> !vrc.buffer\n    %desc = vrc.dispatch_desc_create {\n      kernel_id = 2 : i32, scalar_kinds = []\n    } : () -> !vrc.dispatch_desc\n    %event = vrc.dispatch %desc(%weight, %output) {\n      argument_kinds = [\"buffer\", \"buffer\"],\n      resource_accesses = [\"read\", \"write\"],\n      global_offset = array<i32: 0, 0, 0>,\n      global_size = array<i32: 1, 1, 1>,\n      kernel_id = 2 : i32,\n      local_size = array<i32: 1, 1, 1>,\n      vrc.static_kernel_binding_snapshot = {\n        kernel_id = 2 : i32,\n        resources = [\n          {access = \"read\", kind = \"static_tensor\", operand_index = 0 : i32, resource_id = 33 : i32},\n          {access = \"write\", kind = \"allocation\", operand_index = 1 : i32, resource_id = 2 : i32}\n        ],\n        scalars = [], schema_version = 1 : i32\n      },\n      vrc.unity_dispatch_material_slot = \"__udoncl_kernel_material_2\",\n      vrc.unity_output_resource_index = 1 : i32,\n      vrc.unity_resource_heap_slots = [\"\", \"__udoncl_output_2\"],\n      vrc.unity_static_tensor_ids = [33 : i32, -1 : i32]\n    } : (!vrc.dispatch_desc, !vrc.buffer, !vrc.buffer) -> !vrc.event"
+    ]
+  ],
+  "44": [
+    [
+      "vrc.host_backend_literal_use_version = 1 : i32, vrc.host_stage = \"udonhl\"",
+      "vrc.host_stage = \"udonhl\""
+    ]
+  ],
+  "46": [
+    [
+      "resource_index\"} 22 : i32\n    %2 = vrc.di",
+      "resource_index\"} 23 : i32\n    %2 = vrc.di"
+    ]
+  ],
+  "47": [
+    [
+      "vrc.host_literal_generated_version = 1 : i32, vrc.host_literal_role = \"static_resource_index\"",
+      "vrc.host_literal_generated_version = 1 : i32"
+    ]
+  ],
+  "48": [
+    [
+      "vrc.host_literal_generated_version = 1 : i32",
+      "vrc.host_literal_generated_version = 2 : i32"
+    ]
+  ],
+  "49": [
+    [
+      " resource_id = 22 : i32",
+      " resource_id = 23 : i32"
+    ]
+  ],
+  "50": [
+    [
+      " static_resource_positions = array<i32: 0>",
+      " static_resource_positions = array<i32: 1>"
+    ]
+  ]
+}

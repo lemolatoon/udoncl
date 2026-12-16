@@ -1,0 +1,44 @@
+{
+  "3": [
+    [
+      ", vrc.unity_static_tensor_ids = [4 : i32, -1 : i32, 9 : i32]",
+      ""
+    ]
+  ],
+  "4": [
+    [
+      " vrc.unity_static_tensor_ids = [4 : i32",
+      " vrc.unity_static_tensor_ids = [5 : i32"
+    ]
+  ],
+  "8": [
+    [
+      "index = 0 : i32, resource_id = 4 : i32}], scalars = []",
+      "index = 0 : i32, resource_id = 5 : i32}], scalars = []"
+    ]
+  ],
+  "9": [
+    [
+      " resource_accesses = [\"read\", \"write\", \"read\"], vrc.static_kernel_binding_snapshot = {kernel_id = 7 : i32, resources = [{access = \"read\", kind = \"static_tensor\", operand_index = 2 : i32, resource_id = 9 : i32}, {access = \"write\", kind = \"allocation\", operand_index = 1 : i32, resource_id = 2 : i32}, {access = \"read\"",
+      " resource_accesses = [\"write\", \"read\", \"read\"], vrc.static_kernel_binding_snapshot = {kernel_id = 7 : i32, resources = [{access = \"read\", kind = \"static_tensor\", operand_index = 2 : i32, resource_id = 9 : i32}, {access = \"read\", kind = \"allocation\", operand_index = 1 : i32, resource_id = 2 : i32}, {access = \"write\""
+    ]
+  ],
+  "10": [
+    [
+      " resource_id = 5 : i32}], scalars = []",
+      " resource_id = 4 : i32}]"
+    ]
+  ],
+  "12": [
+    [
+      "resource_index\"} 4 : i32\n    %c9_i32 = a",
+      "resource_index\"} 5 : i32\n    %c9_i32 = a"
+    ]
+  ],
+  "13": [
+    [
+      "vrc.host_backend_literal_use_version = 1 : i32",
+      ""
+    ]
+  ]
+}
