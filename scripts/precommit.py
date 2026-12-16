@@ -1823,16 +1823,6 @@ def main():
             ],
             cwd=root,
         )
-        run(
-            [
-                sys.executable,
-                root / "tests/boundary/md_crystal.py",
-                args.build_dir.resolve(),
-                args.output.resolve() / "md-crystal",
-            ],
-            cwd=root,
-            timeout=1200,
-        )
     tinyllama_prefill_artifact = None
     tinyllama_prefill_oracle = None
     tinyllama_conversation_artifact = None

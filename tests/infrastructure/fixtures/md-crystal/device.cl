@@ -16,8 +16,10 @@ static inline size_t get_global_id(unsigned dim) {
 #define __global
 #define floor floorf
 #define sqrt sqrtf
-#endif
+#define INLINE static inline
+#else
 #define INLINE static inline __attribute__((always_inline))
+#endif
 INLINE float image(float x, float box) {
   return x - box * floor(x / box + 0.5f);
 }

@@ -1,3 +1,16 @@
+add_executable(native-md-crystal-test MdCrystalDeviceTest.cpp MdCrystalCpuReference.c)
+target_include_directories(native-md-crystal-test PRIVATE
+  "${PROJECT_SOURCE_DIR}/tests/infrastructure/fixtures/md-crystal")
+target_link_libraries(native-md-crystal-test PRIVATE
+  udoncl-device-test-support GTest::gtest_main VRCNativeOpenCLRuntime)
+add_dependencies(native-md-crystal-test vrccl)
+set_property(SOURCE MdCrystalCpuReference.c APPEND PROPERTY COMPILE_OPTIONS
+  "$<$<C_COMPILER_ID:MSVC>:/fp:strict>"
+  "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-ffp-contract=off>")
+gtest_add_tests(TARGET native-md-crystal-test TEST_LIST md_crystal_tests)
+set_tests_properties(${md_crystal_tests} PROPERTIES LABELS "native;opencl" TIMEOUT 300)
+set_tests_properties(MdCrystalDeviceTest.MeltsFlowsAndRefreezes PROPERTIES TIMEOUT 600)
+
 add_executable(native-opencl-test OpenCLTest.cpp)
 target_link_libraries(native-opencl-test PRIVATE
   udoncl-device-test-support GTest::gtest_main)
