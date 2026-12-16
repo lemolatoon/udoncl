@@ -18,17 +18,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         public void ImportGeneratedBundle()
         {
             AssetDatabase.DeleteAsset(GeneratedRoot);
-            UnityEditor.PackageManager.PackageInfo package =
-                UnityEditor.PackageManager.PackageInfo.FindForAssembly(
-                    typeof(UdonAtenTileArtifactLifecycleTests).Assembly
-                );
-            Assert.NotNull(package, "Could not resolve the UdonCL package root.");
-            string repository = Path.GetFullPath(
-                Path.Combine(package.resolvedPath, "..", "..", "..")
-            );
-            string bundle = Path.Combine(
-                repository,
-                "build",
+            string bundle = DeviceArtifactFixture.Bundle(
                 "udondnn-device-run",
                 "unity-udonaten-tile-bundle"
             );

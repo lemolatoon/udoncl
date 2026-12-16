@@ -907,7 +907,7 @@ def run_unity_mcp_gate(
         if not (extern_budget_bundle / "manifest.json").is_file():
             raise RuntimeError(f"Extern budget fixture is missing: {extern_budget_bundle}")
         unity_library = prepare_cmake_unity_library(build)
-        assembly = prepare_fixtures(root, build, output)
+        fixture_environment = prepare_fixtures(root, build, output)
         unity_package = staged_package_path(build)
     manifest_original = manifest_path.read_bytes()
     lock_original = lock_path.read_bytes() if lock_path.is_file() else None
@@ -918,12 +918,9 @@ def run_unity_mcp_gate(
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     environment = dict(os.environ)
     if prepare_standard_fixtures:
+        environment.update(fixture_environment)
         environment.update(
             {
-            "UDONCL_LOWERED_UASM": str(assembly),
-            "UDONCL_CONTINUATION_UASM": str(
-                (output / "lowering/continuation.uasm").resolve()
-            ),
             "UDONCL_UNITY_LIBRARY_ARTIFACT": str(unity_library),
             "UDONCL_EXTERN_ASYNC_BUDGET_BUNDLE": str(extern_budget_bundle.resolve()),
             "UDONCL_EXTERN_ASYNC_BUDGET_FIXTURE": str(extern_budget_fixture.resolve()),

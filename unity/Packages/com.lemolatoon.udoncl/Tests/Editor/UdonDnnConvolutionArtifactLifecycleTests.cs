@@ -22,15 +22,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
         public void ImportGeneratedBundle()
         {
             AssetDatabase.DeleteAsset(GeneratedRoot);
-            UnityEditor.PackageManager.PackageInfo package =
-                UnityEditor.PackageManager.PackageInfo.FindForAssembly(
-                    typeof(UdonDnnConvolutionArtifactLifecycleTests).Assembly
-                );
-            Assert.NotNull(package, "Could not resolve the UdonCL package root.");
-            string repository = Path.GetFullPath(
-                Path.Combine(package.resolvedPath, "..", "..", "..")
-            );
-            string bundle = Path.Combine(repository, "build", "udondnn-device-run", "unity-bundle");
+            string bundle = DeviceArtifactFixture.Bundle("udondnn-device-run", "unity-bundle");
             Assert.That(
                 File.Exists(Path.Combine(bundle, "manifest.json")),
                 "Run libraries/udondnn/run_device.py before this MCP lifecycle test."

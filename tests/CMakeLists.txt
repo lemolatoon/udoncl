@@ -1276,6 +1276,11 @@ add_test(NAME precommit-lifecycle-cleanup
     "${PROJECT_SOURCE_DIR}"
 )
 set_tests_properties(precommit-lifecycle-cleanup PROPERTIES TIMEOUT 300)
+add_test(NAME unity-device-fixture-staging
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/unity_device_fixtures.py"
+)
+set_tests_properties(unity-device-fixture-staging PROPERTIES LABELS infrastructure)
 add_test(NAME commit-validation-cleanup
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_cleanup.py"

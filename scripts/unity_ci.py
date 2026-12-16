@@ -86,9 +86,10 @@ def require_resolved_unity_mcp(project: Path):
     )
 
 
-def prepare_fixtures(root: Path, build: Path, output: Path):
+def prepare_fixtures(root: Path, build: Path, output: Path) -> dict[str, str]:
     output.mkdir(parents=True, exist_ok=True)
     lowering = output / "lowering"
+    device_fixtures = output / "device-fixtures"
     run(
         [
             sys.executable,
@@ -101,11 +102,11 @@ def prepare_fixtures(root: Path, build: Path, output: Path):
     artifact_commands = [
         (
             root / "libraries/udonblas/run_device.py",
-            root / "build/udonblas-device-run",
+            device_fixtures / "udonblas-device-run",
         ),
         (
             root / "libraries/udondnn/run_device.py",
-            root / "build/udondnn-device-run",
+            device_fixtures / "udondnn-device-run",
         ),
     ]
     for generator, artifact_output in artifact_commands:
@@ -129,7 +130,11 @@ def prepare_fixtures(root: Path, build: Path, output: Path):
         ],
         timeout=120,
     )
-    return (lowering / "scalar.uasm").resolve()
+    return {
+        "UDONCL_LOWERED_UASM": str((lowering / "scalar.uasm").resolve()),
+        "UDONCL_CONTINUATION_UASM": str((lowering / "continuation.uasm").resolve()),
+        "UDONCL_DEVICE_FIXTURE_ROOT": str(device_fixtures.resolve()),
+    }
 
 
 def prepare_cmake_unity_library(build: Path):
@@ -229,7 +234,7 @@ def main():
     generated_before = tree_snapshot(generated)
     serialized_before = tree_snapshot(serialized)
     unity_library = prepare_cmake_unity_library(build)
-    assembly = prepare_fixtures(root, build, output)
+    fixture_environment = prepare_fixtures(root, build, output)
     results = (output / "editor-test-results.xml").resolve()
     log = (output / "unity.log").resolve()
     manifest_original = manifest_path.read_bytes()
@@ -241,10 +246,7 @@ def main():
     )
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     environment = dict(os.environ)
-    environment["UDONCL_LOWERED_UASM"] = str(assembly)
-    environment["UDONCL_CONTINUATION_UASM"] = str(
-        (output / "lowering/continuation.uasm").resolve()
-    )
+    environment.update(fixture_environment)
     environment["UDONCL_UNITY_LIBRARY_ARTIFACT"] = str(unity_library)
     try:
         run(
