@@ -14,8 +14,17 @@ ONNX_CASES = {
     "OnnxTest.ErfBothRegions",
     "OnnxTest.ErfSmallAndBoundary",
     "OnnxTest.ErfSpecialValues",
+    "OnnxTest.GatherInt32Ids",
+    "OnnxTest.GatherInt64Ids",
     "OnnxTest.Gelu",
     "OnnxTest.MatMulRelu",
+    "OnnxTest.ReduceMeanAxesInput",
+    "OnnxTest.ReduceMeanEmptyAxesIdentity",
+    "OnnxTest.ReduceMeanEveryAxis",
+    "OnnxTest.ReduceMeanLastAxis",
+    "OnnxTest.ReduceMeanLongRows",
+    "OnnxTest.ReduceMeanNonAdjacentAxes",
+    "OnnxTest.ReduceMeanOpset18EveryAxis",
 }
 
 CORE_CASES = {

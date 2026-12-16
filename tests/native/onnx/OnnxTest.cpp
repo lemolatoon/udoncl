@@ -36,7 +36,8 @@ protected:
                   const std::vector<size_t> &outputShape, float atol,
                   float rtol,
                   const std::vector<std::filesystem::path> &deviceSources = {},
-                  unsigned runtimeTimeout = 180) {
+                  unsigned runtimeTimeout = 180,
+                  const std::string &variant = {}) {
     const auto source = sourceDirectory();
     const auto directory = outputDirectory();
     const auto fixtures = source / "tests/native/onnx";
@@ -73,8 +74,11 @@ protected:
     ASSERT_TRUE(header);
 
     const auto model = directory / "model.onnx";
-    auto result =
-        Run(python(), {(fixtures / (name + ".py")).string(), model.string()});
+    std::vector<std::string> generate = {(fixtures / (name + ".py")).string(),
+                                         model.string()};
+    if (!variant.empty())
+      generate.push_back(variant);
+    auto result = Run(python(), generate);
     ASSERT_EQ(result.exitCode, 0) << result;
 
     const auto hostMlir = directory / "model-host.mlirbc";
@@ -143,6 +147,39 @@ protected:
         {"-DUDONCL_AOT_ENABLE_ONNX=1", "-I", (onnxRuntime / "src").string()}, 1,
         outputWords, inputFiles, runtimeTimeout));
     CompareReference(inputs, outputShape, atol, rtol);
+  }
+
+  void CheckReduceMean(
+      const std::string &name, const std::vector<int64_t> &inputShape,
+      const std::vector<size_t> &outputShape, float mean,
+      const std::vector<std::filesystem::path> &deviceSources = {}) {
+    const size_t words = std::accumulate(inputShape.begin(), inputShape.end(),
+                                         size_t{1}, std::multiplies{});
+    std::normal_distribution<float> distribution(mean);
+    std::vector<float> data(words);
+    for (float &value : data)
+      value = distribution(random());
+    const OnnxInput inputs[] = {{"x", inputShape, std::span<float>(data)}};
+    CheckModel("reduce_mean", inputs, outputShape, 1e-6f, 1e-5f, deviceSources,
+               180, name);
+  }
+
+  std::filesystem::path OpTensorDeviceSource() {
+    return sourceDirectory() / "libraries/udondnn/device/large_pointwise.cl";
+  }
+
+  template <typename Index>
+  void CheckGather(const std::string &variant, size_t rows, size_t width,
+                   std::span<const int64_t> indexShape, std::span<Index> ids,
+                   const std::vector<size_t> &outputShape) {
+    std::normal_distribution<float> distribution;
+    std::vector<float> table(rows * width);
+    for (float &value : table)
+      value = distribution(random());
+    Tensor<float>({rows, width}, std::move(table))
+        .Write(outputDirectory() / "table.f32");
+    const OnnxInput inputs[] = {{"ids", indexShape, ids}};
+    CheckModel("gather", inputs, outputShape, 0.0f, 0.0f, {}, 180, variant);
   }
 
 private:
@@ -273,6 +310,61 @@ TEST_F(OnnxTest, DivideFusedProduct) {
   constexpr int64_t shape[] = {4, 300};
   const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
   CheckModel("divide_product", inputs, {4, 300}, 0.0f, 1e-6f);
+}
+
+TEST_F(OnnxTest, ReduceMeanLastAxis) {
+  CheckReduceMean("last_axis", {1, 77, 64}, {1, 77, 1}, 0.5f);
+}
+
+TEST_F(OnnxTest, ReduceMeanNonAdjacentAxes) {
+  CheckReduceMean("middle_axes", {2, 3, 4, 5}, {2, 4}, 0.5f);
+}
+
+TEST_F(OnnxTest, ReduceMeanEveryAxis) {
+  CheckReduceMean("every_axis", {3, 5, 7}, {1, 1, 1}, 0.5f);
+}
+
+TEST_F(OnnxTest, ReduceMeanLongRows) {
+  CheckReduceMean("long_rows", {8, 4096}, {8, 1}, 0.5f);
+}
+
+TEST_F(OnnxTest, ReduceMeanAxesInput) {
+  CheckReduceMean("axes_input", {4, 6, 5}, {5}, 0.0f, {OpTensorDeviceSource()});
+}
+
+TEST_F(OnnxTest, ReduceMeanOpset18EveryAxis) {
+  CheckReduceMean("v18_every_axis", {4, 6, 5}, {1, 1, 1}, 0.0f,
+                  {OpTensorDeviceSource()});
+}
+
+TEST_F(OnnxTest, ReduceMeanEmptyAxesIdentity) {
+  CheckReduceMean("noop_with_empty_axes", {4, 6, 5}, {4, 6, 5}, 0.0f,
+                  {OpTensorDeviceSource()});
+}
+
+TEST_F(OnnxTest, GatherInt64Ids) {
+  std::uniform_int_distribution<int64_t> distribution(0, 4095);
+  std::vector<int64_t> ids(3 * 100);
+  for (int64_t &id : ids)
+    id = distribution(random());
+  ids[0] = 0;
+  ids[1] = 4095;
+  ids[2] = -1;
+  ids[3] = -4096;
+  constexpr int64_t shape[] = {3, 100};
+  CheckGather("int64", 4096, 96, shape, std::span<int64_t>(ids), {3, 100, 96});
+}
+
+TEST_F(OnnxTest, GatherInt32Ids) {
+  std::uniform_int_distribution<int32_t> distribution(-500, 499);
+  std::vector<int32_t> ids(2 * 2 * 77);
+  for (int32_t &id : ids)
+    id = distribution(random());
+  ids[0] = -500;
+  ids[1] = -1;
+  ids[2] = 499;
+  constexpr int64_t shape[] = {2, 2, 77};
+  CheckGather("int32", 500, 64, shape, std::span<int32_t>(ids), {2, 2, 77, 64});
 }
 
 } // namespace
