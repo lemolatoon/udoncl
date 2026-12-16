@@ -1,0 +1,4 @@
+add_mlir_library(VRCNativeHostLowering DISABLE_INSTALL NativeHost.cpp
+  LINK_LIBS PUBLIC VRCDialectUdonHL MLIRArithDialect MLIRAsyncDialect
+    MLIRFuncDialect MLIRLLVMDialect MLIRPass)
+vrc_configure_target(VRCNativeHostLowering)

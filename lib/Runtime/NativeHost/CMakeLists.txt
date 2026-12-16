@@ -1,0 +1,3 @@
+add_library(VRCNativeHostRuntime STATIC Arena.cpp)
+target_compile_features(VRCNativeHostRuntime PRIVATE cxx_std_17)
+set_target_properties(VRCNativeHostRuntime PROPERTIES CXX_EXTENSIONS OFF)

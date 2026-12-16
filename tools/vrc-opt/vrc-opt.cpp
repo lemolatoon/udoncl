@@ -1,6 +1,7 @@
 #include "VRC/Conversion/BoundaryFrontend/Frontend.h"
 #include "VRC/Conversion/HostStoragePipeline.h"
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
+#include "VRC/Conversion/NativeHost.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/RmsNormDeviceVariant.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
@@ -59,6 +60,7 @@ int main(int argc, char **argv) {
   vrc::registerHostDeviceHandlePlanPipeline();
   vrc::registerStaticUnityResourceReadinessPipeline();
   vrc::registerVRCBoundaryPasses();
+  vrc::registerNativeHostPasses();
   vrc::registerImportRmsNormDeviceVariantPass();
 #ifdef VRC_HAS_TRITON_IR
   vrc::registerTritonToGatherPass();
