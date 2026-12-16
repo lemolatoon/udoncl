@@ -16,9 +16,6 @@ CORE_TESTS = {
 PYTHON_TESTS = {"triton-python-export", "triton-python-sdk-consumer"}
 FRAGMENT_TESTS = {
     "triton-long-row-sum-execution",
-    "triton-dot-execution",
-    "triton-tiled-dot-execution",
-    "triton-tensor-view-execution",
 }
 
 

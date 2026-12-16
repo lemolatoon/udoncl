@@ -1,4 +1,5 @@
 #include "VRC/Conversion/NativeHost.h"
+#include "VRC/Conversion/OpenCLDispatchSequence.h"
 #include "VRC/Dialect/VRC/VRCDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Async/IR/Async.h"
@@ -191,6 +192,19 @@ struct NativeDeviceLowering {
               "native immutable Device token exceeds 32-bit range");
         rewriter.replaceOp(buffer,
                            word(loc, -1 - int32_t(buffer.getResourceId())));
+      } else if (auto scratch = dyn_cast<runtime::AssignedBufferOp>(op);
+                 scratch &&
+                 scratch->getAttrOfType<UnitAttr>(kOpenCLDispatchScratchAttr)) {
+        const int64_t id = scratch.getResourceIdAttr().getInt();
+        const int64_t bytes = scratch.getCapacityBytesAttr().getInt();
+        if (id < 0 || id >= INT32_MAX || bytes <= 0 || bytes > INT32_MAX)
+          return scratch.emitError(
+              "invalid Native Device dispatch scratch extent");
+        auto token = call(loc, "__vrc_native_device_sequence_scratch", i32,
+                          {word(loc, id), word(loc, bytes)});
+        if (failed(token))
+          return failure();
+        rewriter.replaceOp(scratch, *token);
       } else if (isa<runtime::BufferAllocOp>(op)) {
         auto token =
             call(loc, "__vrc_native_device_allocate", i32, op->getOperands());

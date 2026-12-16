@@ -9,6 +9,9 @@ class Pass;
 
 namespace vrc {
 
+inline constexpr char kOpenCLDispatchScratchAttr[] =
+    "vrc.opencl_dispatch_scratch";
+
 /// Expand one logical OpenCL dispatch into one or more ordinary Device
 /// dispatch calls. Their statuses remain internal to the public enqueue.
 std::unique_ptr<mlir::Pass> createExpandOpenCLDispatchSequencesPass();

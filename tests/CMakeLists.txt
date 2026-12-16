@@ -1874,18 +1874,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_execution.py"
         $<TARGET_FILE:vrc-opt> "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-execution"
         $<TARGET_FILE:vrccl> $<TARGET_FILE:onnx-host-trace>)
-    add_test(NAME triton-dot-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/dot_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-dot-execution")
-    add_test(NAME triton-tiled-dot-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/tiled_dot_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-tiled-dot-execution")
-    add_test(NAME triton-tensor-view-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/tensor_view_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-tensor-view-execution")
   endif()
   if(WIN32 AND TARGET VRCTritonToGather)
     add_test(NAME triton-lfm2-argmax-execution

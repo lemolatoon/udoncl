@@ -130,6 +130,7 @@ public:
   ~Device() { stop(); }
   void stop();
   uint32_t allocate(uint32_t bytes);
+  uint32_t sequenceScratch(uint32_t resource, uint32_t bytes);
 
   using Action = std::function<int32_t(Device &)>;
   int32_t submit(Action action);
@@ -161,6 +162,7 @@ private:
   void run();
   Buffer &buffer(uint32_t token, uint32_t offset, size_t bytes,
                  bool write = false);
+  uint32_t allocateBuffer(uint32_t bytes);
   void addBuffer(uint32_t token, Buffer buffer);
 
   Completion policy;
@@ -168,6 +170,7 @@ private:
   std::mutex resourceMutex, queueMutex;
   std::condition_variable queueReady;
   std::unordered_map<uint32_t, Buffer> buffers;
+  std::unordered_map<uint32_t, uint32_t> sequenceScratchTokens;
   native_opencl::ResidentMemory memory;
   std::unordered_map<uint32_t, DeviceKernel> kernels;
   std::unique_ptr<native_opencl::Session> gather;
@@ -217,6 +220,23 @@ void Device::stop() {
 
 uint32_t Device::allocate(uint32_t bytes) {
   std::lock_guard lock(resourceMutex);
+  return allocateBuffer(bytes);
+}
+
+uint32_t Device::sequenceScratch(uint32_t resource, uint32_t bytes) {
+  if (!bytes)
+    return 0;
+  std::lock_guard lock(resourceMutex);
+  // All stages at this compiler-assigned enqueue site share one private
+  // buffer on the in-order queue. The Device owns it until close.
+  auto &token = sequenceScratchTokens[resource];
+  if (!token)
+    token = allocateBuffer(bytes);
+  auto buffer = buffers.find(token);
+  return buffer != buffers.end() && buffer->second.size == bytes ? token : 0;
+}
+
+uint32_t Device::allocateBuffer(uint32_t bytes) {
   if (!bytes || nextBuffer > INT32_MAX)
     return 0;
   const uint32_t token = nextBuffer++;
@@ -484,6 +504,17 @@ extern "C" uint32_t __vrc_native_device_allocate(uint32_t, uint32_t bytes) {
       return device->allocate(bytes);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "Native Device allocation: %s\n", error.what());
+  }
+  return 0;
+}
+
+extern "C" uint32_t __vrc_native_device_sequence_scratch(uint32_t resource,
+                                                         uint32_t bytes) {
+  try {
+    if (auto device = current())
+      return device->sequenceScratch(resource, bytes);
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "Native Device sequence scratch: %s\n", error.what());
   }
   return 0;
 }

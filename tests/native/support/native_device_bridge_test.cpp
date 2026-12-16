@@ -83,6 +83,19 @@ TEST_F(DeviceBridgeTest, ConsumesAnAsyncTicketExactlyOnce) {
   EXPECT_EQ(__vrc_native_device_wait(ticket), -58);
 }
 
+TEST_F(DeviceBridgeTest, KeepsSequenceScratchPrivateToItsDevice) {
+  ASSERT_NO_FATAL_FAILURE(Open("sync"));
+  const auto token = __vrc_native_device_sequence_scratch(42, 24);
+  ASSERT_NE(token, 0);
+  EXPECT_EQ(__vrc_native_device_sequence_scratch(42, 24), token);
+  EXPECT_EQ(__vrc_native_device_sequence_scratch(42, 28), 0);
+  EXPECT_NE(__vrc_native_device_sequence_scratch(43, 24), token);
+  EXPECT_NE(__vrc_native_device_allocate(42, 24), token);
+  udonclNativeDeviceClose();
+  ASSERT_NO_FATAL_FAILURE(Open("sync"));
+  EXPECT_NE(__vrc_native_device_sequence_scratch(42, 28), 0);
+}
+
 TEST_F(DeviceBridgeTest, PreservesReadOnlyStaticTensorBytes) {
   const auto payload = outputDirectory() / "tensor.bin";
   std::ofstream(payload, std::ios::binary).write("\x12\x34\x56\x78", 4);

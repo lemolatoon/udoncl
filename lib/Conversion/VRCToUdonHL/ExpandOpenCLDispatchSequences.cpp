@@ -89,6 +89,7 @@ FailureOr<Value> assignScratch(ModuleOp module, OpBuilder &builder,
   auto buffer = ::vrc::vrc::AssignedBufferOp::create(
       builder, loc, ::vrc::vrc::BufferType::get(module.getContext()), id,
       texture, capacity, format);
+  buffer->setAttr(kOpenCLDispatchScratchAttr, builder.getUnitAttr());
   return UnrealizedConversionCastOp::create(builder, loc, builder.getI32Type(),
                                             buffer.getResult())
       .getResult(0);

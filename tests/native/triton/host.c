@@ -29,6 +29,11 @@ extern cl_int transposed_affine_launch(cl_program program,
                                        cl_mem output);
 #define X_WORDS 32
 #define OUTPUT_WORDS 32
+#elif defined(UDONCL_TEST_LONG_ROW_SUM)
+extern cl_int long_row_sum_launch(cl_program program, cl_command_queue queue,
+                                  cl_mem x, cl_mem output, cl_int count);
+#define X_WORDS (3 * 8193)
+#define OUTPUT_WORDS 3
 #elif defined(UDONCL_TEST_DOT)
 extern cl_int TRITON_DOT_LAUNCH(cl_program program, cl_command_queue queue,
                                 cl_mem x, cl_mem y,
@@ -144,6 +149,9 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
 #elif defined(UDONCL_TEST_ROW_SUM)
   if (count < 0 || count > 259)
     return CL_INVALID_VALUE;
+#elif defined(UDONCL_TEST_LONG_ROW_SUM)
+  if (count < 0 || count > 8193)
+    return CL_INVALID_VALUE;
 #else
   (void)count;
 #endif
@@ -216,6 +224,8 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   status = row_square_sum_kernel_launch(program, queue, x, output);
 #elif defined(UDONCL_TEST_TENSOR_VIEW)
   status = transposed_affine_launch(program, queue, x, output);
+#elif defined(UDONCL_TEST_LONG_ROW_SUM)
+  status = long_row_sum_launch(program, queue, x, output, count);
 #elif defined(UDONCL_TEST_DOT)
 #ifdef Z_WORDS
   status = TRITON_DOT_LAUNCH(program, queue, x, y, z, output);

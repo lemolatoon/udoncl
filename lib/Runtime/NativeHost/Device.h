@@ -12,6 +12,8 @@ uint32_t udonclNativeDeviceVirtualFrames(void);
 void udonclNativeDeviceClose(void);
 
 uint32_t __vrc_native_device_allocate(uint32_t logical, uint32_t bytes);
+uint32_t __vrc_native_device_sequence_scratch(uint32_t resource,
+                                              uint32_t bytes);
 int32_t __vrc_native_device_release(uint32_t token);
 int32_t __vrc_native_device_upload(uint32_t token, uint32_t offset,
                                    uint32_t bytes, uint32_t hostOffset);

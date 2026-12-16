@@ -1,6 +1,8 @@
 #include "ModelDeviceTest.h"
 #include "Tensor.h"
 
+#include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -18,6 +20,8 @@ struct TritonKernel {
   std::string bufferSizes;
   std::vector<std::string> hostDefines;
   double absoluteTolerance = 0;
+  std::string loweringOptions;
+  bool matchNaNs = false;
 };
 
 enum class DotVariant {
@@ -281,6 +285,34 @@ protected:
         inputs);
   }
 
+  void LongRow(int count, bool splitDrawBudget) {
+    constexpr int rows = 3;
+    constexpr int width = 8193;
+    const auto input = outputDirectory() / "input.f32";
+    const auto reference = outputDirectory() / "reference.f32";
+    const auto script =
+        sourceDirectory() / "tests/native/triton/long_row_sum_reference.py";
+    std::vector<float> values(rows * width);
+    for (int row = 0; row < rows; ++row)
+      for (int column = 0; column < width; ++column)
+        values[row * width + column] = (column % 11) / 8.0f - row;
+    values[2 * width - 1] = std::numeric_limits<float>::quiet_NaN();
+    Tensor<float>({rows, width}, std::move(values)).Write(input);
+    const auto result =
+        RunTriton({PythonPath(script), PythonPath(input), PythonPath(reference),
+                   std::to_string(count)},
+                  true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    TritonKernel kernel{
+        "long_row_sum.py", "long_row_sum", "*fp32,*fp32,i32,8193,16384",
+        "3,1,1",           "24579,3",      {"-DUDONCL_TEST_LONG_ROW_SUM"}};
+    kernel.matchNaNs = count == width;
+    if (splitDrawBudget)
+      kernel.loweringOptions =
+          " reduction-draw-budget=17000 fragment-weight=256";
+    RunAgainstReference(kernel, count, {rows}, {input});
+  }
+
 private:
   void RunAgainstReference(const TritonKernel &kernel, int count,
                            const std::vector<size_t> &outputShape,
@@ -301,7 +333,8 @@ private:
     result = Run(optimizer(),
                  {ttir.string(),
                   std::string("--vrc-lower-triton-to-gather=buffer-sizes=") +
-                      kernel.bufferSizes + " program-grid=" + kernel.grid,
+                      kernel.bufferSizes + " program-grid=" + kernel.grid +
+                      kernel.loweringOptions,
                   "-o", device.string()});
     ASSERT_EQ(result.exitCode, 0) << result;
 
@@ -334,7 +367,22 @@ private:
         Tensor<float>::Read(output / "sync-output.f32", outputShape);
     const auto async =
         Tensor<float>::Read(output / "async-output.f32", outputShape);
-    if (kernel.absoluteTolerance) {
+    if (kernel.matchNaNs) {
+      for (size_t index = 0; index < expected.values().size(); ++index) {
+        const auto value = expected.values()[index];
+        if (std::isnan(value)) {
+          EXPECT_TRUE(std::isnan(sync.values()[index]))
+              << "Before async, index " << index;
+          EXPECT_TRUE(std::isnan(async.values()[index]))
+              << "After async, index " << index;
+        } else {
+          EXPECT_EQ(sync.values()[index], value)
+              << "Before async, index " << index;
+          EXPECT_EQ(async.values()[index], value)
+              << "After async, index " << index;
+        }
+      }
+    } else if (kernel.absoluteTolerance) {
       EXPECT_TRUE(ExpectNear(sync, expected, kernel.absoluteTolerance, 0))
           << "Before async";
       EXPECT_TRUE(ExpectNear(async, expected, kernel.absoluteTolerance, 0))
@@ -416,6 +464,28 @@ TEST_F(TritonTest, DotFlushesDenormalInputOnWARP) {
   GTEST_SKIP() << "Windows D3D11 denormal behavior";
 #endif
 }
+
+TEST_F(TritonTest, LongRowEmpty) { LongRow(0, false); }
+
+TEST_F(TritonTest, LongRowSingleColumn) { LongRow(1, false); }
+
+TEST_F(TritonTest, LongRowPartiallyMaskedFirstStage) { LongRow(8191, false); }
+
+TEST_F(TritonTest, LongRowFinalColumnMasked) { LongRow(8192, false); }
+
+TEST_F(TritonTest, LongRowFinalColumnNaN) { LongRow(8193, false); }
+
+TEST_F(TritonTest, BudgetedLongRowEmpty) { LongRow(0, true); }
+
+TEST_F(TritonTest, BudgetedLongRowSingleColumn) { LongRow(1, true); }
+
+TEST_F(TritonTest, BudgetedLongRowPartiallyMaskedFirstStage) {
+  LongRow(8191, true);
+}
+
+TEST_F(TritonTest, BudgetedLongRowFinalColumnMasked) { LongRow(8192, true); }
+
+TEST_F(TritonTest, BudgetedLongRowFinalColumnNaN) { LongRow(8193, true); }
 
 } // namespace
 } // namespace udoncl::testing

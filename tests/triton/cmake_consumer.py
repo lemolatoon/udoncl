@@ -31,6 +31,16 @@ def main():
         build = project / 'build'
         for name in ('launch.c', 'vector_add.py', 'vector_add.ttir'):
             shutil.copyfile(fixtures / name, project / name)
+        tiled = fixtures.parent / 'lit/TritonToGather/dot-tiled-2d.mlir'
+        shutil.copyfile(tiled, project / 'tiled_dot.ttir')
+        tiled_launch = {
+            'schema_version': 1,
+            'kernel': 'tiled_dot_kernel',
+            'num_warps': 4,
+            'grid': ['2', '2', '1'],
+            'arguments': [{'name': name, 'type': '*fp32'} for name in ('a', 'b', 'c', 'out')],
+        }
+        (project / 'tiled_dot.json').write_text(json.dumps(tiled_launch), encoding='utf-8')
         metadata = json.loads((fixtures / 'vector_add.json').read_text(encoding='utf-8'))
         dynamic_grid = metadata['grid']
         metadata['grid'] = ['2', '1', '1']
@@ -55,6 +65,9 @@ get_target_property(device from_ttir UDONCL_TRITON_DEVICE_MLIR)
 if(NOT EXISTS "${device}")
   message(FATAL_ERROR "CONFIGURE_DEVICE did not publish existing device MLIR")
 endif()
+udoncl_add_triton_library(from_tiled_ttir CONFIGURE_DEVICE
+  TTIR tiled_dot.ttir LAUNCH_METADATA tiled_dot.json
+  BUFFER_SIZES 215 311 297 273)
 udoncl_add_host_library(launch_host launch.c)
 foreach(variant IN LISTS variants)
   udoncl_add_unity_library(${variant}_artifact
@@ -80,6 +93,9 @@ endforeach()
         if args.ninja:
             configure.append(f'-DCMAKE_MAKE_PROGRAM={args.ninja}')
         subprocess.run(configure, check=True)
+        tiled_device = (build / 'udoncl-triton/from_tiled_ttir/device.mlir').read_text(encoding='utf-8')
+        assert 'gpu.func @tiled_dot_kernel' in tiled_device
+        assert 'vrc.triton_program_grid = array<i32: 2, 2, 1>' in tiled_device
 
         command = ['cmake', '--build', build, '--target', *(f'{variant}_artifact' for variant in variants)]
         subprocess.run(command, check=True)

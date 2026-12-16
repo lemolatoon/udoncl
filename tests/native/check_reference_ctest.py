@@ -69,6 +69,16 @@ CORE_CASES = {
 }
 
 TRITON_CASES = {
+    "TritonTest.BudgetedLongRowEmpty",
+    "TritonTest.BudgetedLongRowFinalColumnMasked",
+    "TritonTest.BudgetedLongRowFinalColumnNaN",
+    "TritonTest.BudgetedLongRowPartiallyMaskedFirstStage",
+    "TritonTest.BudgetedLongRowSingleColumn",
+    "TritonTest.LongRowEmpty",
+    "TritonTest.LongRowFinalColumnMasked",
+    "TritonTest.LongRowFinalColumnNaN",
+    "TritonTest.LongRowPartiallyMaskedFirstStage",
+    "TritonTest.LongRowSingleColumn",
     "TritonTest.DotWithFlattenedTiles",
     "TritonTest.DotWithLoopedInnerTiles",
     "TritonTest.DotWithStridesAndAccumulator",
