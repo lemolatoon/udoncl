@@ -1129,6 +1129,55 @@ static int test_deferred_read(cl_context context, cl_command_queue queue) {
   return 0;
 }
 
+static int test_event_pool_pressure(cl_context context,
+                                    cl_command_queue queue) {
+  cl_int error = CL_SUCCESS;
+  cl_mem input =
+      clCreateBuffer(context, CL_MEM_READ_ONLY, sizeof(float), 0, &error);
+  EXPECT(input && error == CL_SUCCESS);
+  cl_mem output =
+      clCreateBuffer(context, CL_MEM_WRITE_ONLY, sizeof(float), 0, &error);
+  EXPECT(output && error == CL_SUCCESS);
+  cl_event retained = 0;
+  await_count = 0;
+  EXPECT(__vrc_enqueue_udononnx_unary_device_args(queue, input, output, 2, 1, 0,
+                                                  0, &retained) == CL_SUCCESS);
+  EXPECT(retained);
+  for (int command = 0; command < 64; ++command)
+    EXPECT(__vrc_enqueue_udononnx_unary_device_args(queue, input, output, 2, 1,
+                                                    0, 0, 0) == CL_SUCCESS);
+  EXPECT(await_count > 0);
+  cl_int status = 0;
+  EXPECT(clGetEventInfo(retained, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                        sizeof(status), &status, 0) == CL_SUCCESS &&
+         status == CL_COMPLETE);
+  EXPECT(clReleaseEvent(retained) == CL_SUCCESS);
+  EXPECT(clFinish(queue) == CL_SUCCESS);
+
+  for (int command = 0; command < 32; ++command)
+    EXPECT(__vrc_enqueue_udononnx_unary_device_args(queue, input, output, 2, 1,
+                                                    0, 0, 0) == CL_SUCCESS);
+  EXPECT(clEnqueueMarkerWithWaitList(queue, 0, 0, &retained) == CL_SUCCESS);
+  EXPECT(clGetEventInfo(retained, CL_EVENT_COMMAND_EXECUTION_STATUS,
+                        sizeof(status), &status, 0) == CL_SUCCESS &&
+         status == CL_COMPLETE);
+  EXPECT(clReleaseEvent(retained) == CL_SUCCESS);
+
+  cl_event held[32];
+  for (int command = 0; command < 32; ++command)
+    EXPECT(clEnqueueMarkerWithWaitList(queue, 0, 0, &held[command]) ==
+           CL_SUCCESS);
+  const cl_uint previous_awaits = await_count;
+  EXPECT(clEnqueueMarkerWithWaitList(queue, 0, 0, &retained) ==
+         CL_OUT_OF_RESOURCES);
+  EXPECT(!retained && await_count == previous_awaits);
+  for (int command = 0; command < 32; ++command)
+    EXPECT(clReleaseEvent(held[command]) == CL_SUCCESS);
+  EXPECT(clReleaseMemObject(output) == CL_SUCCESS);
+  EXPECT(clReleaseMemObject(input) == CL_SUCCESS);
+  return 0;
+}
+
 int main(void) {
   cl_platform_id platform;
   cl_device_id device;
@@ -1248,6 +1297,9 @@ int main(void) {
   EXPECT(context && error == CL_SUCCESS);
   queue = clCreateCommandQueue(context, device, 0, &error);
   EXPECT(queue && error == CL_SUCCESS);
+  index = (cl_uint)test_event_pool_pressure(context, queue);
+  if (index)
+    return (int)index;
 
   /* The AOT runtime represents equivalent OpenCL contexts and queues with
    * singleton objects.  Independent library clients must receive retained

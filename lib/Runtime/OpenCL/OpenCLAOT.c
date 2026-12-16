@@ -1349,6 +1349,25 @@ static cl_int udoncl_event_wait(cl_event event) {
   return status;
 }
 
+static cl_int udoncl_event_reclaim_slots(cl_command_queue queue) {
+  cl_event latest = 0;
+  cl_bool can_reclaim = CL_FALSE;
+  for (cl_uint index = 0; index < UDONCL_AOT_EVENT_CAPACITY; ++index) {
+    cl_event event = &udoncl_events[index];
+    if (!event->active || event->queue != queue ||
+        event->execution_status <= CL_COMPLETE)
+      continue;
+    if (!latest || event->sequence > latest->sequence)
+      latest = event;
+    if (!event->refs)
+      can_reclaim = CL_TRUE;
+  }
+  // A single wait completes the older work and its marker aliases. Held
+  // events keep their slots and remain queryable until the caller releases
+  // them. A completed, unrequested enqueue may already have cleared tail.
+  return can_reclaim ? udoncl_event_wait(latest) : CL_OUT_OF_RESOURCES;
+}
+
 static cl_int udoncl_event_create(cl_command_queue queue,
                                   cl_command_type command_type, cl_int pending,
                                   cl_event *output) {
@@ -1360,6 +1379,16 @@ static cl_int udoncl_event_create(cl_command_queue queue,
   if (output)
     *output = 0;
   event = udoncl_event_take_slot();
+  if (!event) {
+    const cl_int status = udoncl_event_reclaim_slots(queue);
+    if (status != CL_SUCCESS) {
+      udoncl_pending_resources_reset();
+      return status;
+    }
+    if (command_type == CL_COMMAND_MARKER)
+      pending = CL_SUCCESS;
+    event = udoncl_event_take_slot();
+  }
   if (!event) {
     udoncl_pending_resources_reset();
     return CL_OUT_OF_RESOURCES;
