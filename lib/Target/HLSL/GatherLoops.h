@@ -1,12 +1,19 @@
 #ifndef VRC_TARGET_HLSL_GATHERLOOPS_H
 #define VRC_TARGET_HLSL_GATHERLOOPS_H
+#include "VRC/Target/HLSL/Emitter.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include <optional>
 namespace vrc::hlsl {
 // A counted loop is unrolled when its trip count times its body size stays
 // within this many operations, so the shader stays small.
-constexpr uint64_t unrollMaxTrips = 64, unrollMaxOperations = 4096;
+constexpr uint64_t unrollMaxOperations = 4096;
+
+inline unsigned unrollTripLimit(HLSLLoopPolicy policy) {
+  // Native compiles shaders on first use. Retain longer loops to bound the
+  // shader compiler's expansion without affecting dispatches or arithmetic.
+  return policy == HLSLLoopPolicy::LimitExpansion ? 16 : 64;
+}
 
 inline std::optional<uint64_t> constantInteger(mlir::Value value) {
   if (auto constant = value.getDefiningOp<mlir::arith::ConstantOp>())
@@ -58,11 +65,11 @@ inline bool containsLoop(mlir::Region &region) {
 }
 
 /// True when the loop is emitted fully unrolled.
-inline bool unrollsLoop(mlir::scf::WhileOp loop) {
+inline bool unrollsLoop(mlir::scf::WhileOp loop, HLSLLoopPolicy policy) {
   auto trips = countedTrips(loop);
   uint64_t operations = 0;
   loop.getAfter().walk([&](mlir::Operation *) { ++operations; });
-  return trips && *trips <= unrollMaxTrips &&
+  return trips && *trips <= unrollTripLimit(policy) &&
          *trips * operations <= unrollMaxOperations &&
          !containsLoop(loop.getAfter());
 }

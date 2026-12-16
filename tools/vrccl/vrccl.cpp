@@ -3139,7 +3139,8 @@ publishNativeArtifacts(ModuleOp host, ModuleOp device, bool gatherProfile,
       std::string path =
           "kernels/kernel_" + std::to_string(kernel.getKernelId()) + ".hlsl";
       raw_string_ostream out(shaders[path]);
-      if (failed(::vrc::emitFragmentHLSL(kernel, out)))
+      if (failed(::vrc::emitFragmentHLSL(
+              kernel, out, ::vrc::HLSLLoopPolicy::LimitExpansion)))
         return failure();
     }
   if (auto *kernels = base.getObject("device")->getArray("kernels"))

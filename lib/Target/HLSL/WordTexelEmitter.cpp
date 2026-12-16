@@ -370,6 +370,7 @@ struct Emitter {
   // The exact fallback body runs only where a speculation failed; it keeps
   // its loops rolled so the shader stays small.
   bool unroll = true;
+  HLSLLoopPolicy policy = HLSLLoopPolicy::Optimize;
   llvm::DenseMap<Value, std::string> names;
   // Loads shared by the words of one run, per enclosing region.
   SmallVector<llvm::StringMap<std::string>> shared;
@@ -993,7 +994,8 @@ struct Emitter {
     for (Value value : loop.getResults())
       declare(value);
     auto yield = cast<scf::YieldOp>(after.getTerminator());
-    if (auto trips = countedTrips(loop); unroll && trips && unrollsLoop(loop)) {
+    if (auto trips = countedTrips(loop);
+        unroll && trips && unrollsLoop(loop, policy)) {
       // See the one-word emitter: a short counted loop runs its body exactly
       // `trips` times, unrolled, with every conditional inside flattened.
       std::string index = fresh("u");
@@ -1077,12 +1079,14 @@ struct Emitter {
 };
 
 LogicalResult emitBody(fragment::PassOp pass, bool speculate, unsigned &next,
-                       unsigned indent, std::string &text, bool &checked) {
+                       unsigned indent, std::string &text, bool &checked,
+                       HLSLLoopPolicy policy) {
   Analysis analysis(speculate);
   analysis.block(pass.getBody().front());
   llvm::raw_string_ostream stream(text);
   Emitter emitter(stream, analysis, next, indent);
   emitter.unroll = speculate;
+  emitter.policy = policy;
   if (failed(emitter.body(pass.getBody().front())))
     return failure();
   checked = emitter.checked;
@@ -1091,7 +1095,8 @@ LogicalResult emitBody(fragment::PassOp pass, bool speculate, unsigned &next,
 } // namespace
 
 LogicalResult emitWordTexelFragmentHLSL(fragment::KernelOp kernel,
-                                        llvm::raw_ostream &out) {
+                                        llvm::raw_ostream &out,
+                                        HLSLLoopPolicy policy) {
   unsigned textureBinding = 0;
   for (auto resource : kernel.getBody().front().getOps<fragment::ResourceOp>())
     if (resource.getKind() == "texture")
@@ -1120,10 +1125,11 @@ LogicalResult emitWordTexelFragmentHLSL(fragment::KernelOp kernel,
   unsigned next = 0;
   std::string fast, exact;
   bool checked = false, unused = false;
-  if (failed(emitBody(pass, /*speculate=*/true, next, 1, fast, checked)))
+  if (failed(
+          emitBody(pass, /*speculate=*/true, next, 1, fast, checked, policy)))
     return failure();
-  if (checked &&
-      failed(emitBody(pass, /*speculate=*/false, next, 2, exact, unused)))
+  if (checked && failed(emitBody(pass, /*speculate=*/false, next, 2, exact,
+                                 unused, policy)))
     return failure();
   if (checked)
     out << "  bool _vrc_exact = true;\n";

@@ -15,8 +15,10 @@ std::string textureName(unsigned argument) {
 }
 
 struct Emitter {
-  explicit Emitter(llvm::raw_ostream &stream) : out(stream) {}
+  Emitter(llvm::raw_ostream &stream, HLSLLoopPolicy policy)
+      : out(stream), policy(policy) {}
   llvm::raw_ostream &out;
+  HLSLLoopPolicy policy;
   llvm::DenseMap<Value, std::string> names;
   unsigned next = 0, indent = 1, unrolled = 0;
   bool invalid = false;
@@ -164,7 +166,7 @@ struct Emitter {
       auto trips = countedTrips(loop);
       uint64_t operations = 0;
       loop.getAfter().walk([&](Operation *) { ++operations; });
-      if (trips && *trips <= unrollMaxTrips &&
+      if (trips && *trips <= unrollTripLimit(policy) &&
           *trips * operations <= unrollMaxOperations &&
           !containsLoop(loop.getAfter())) {
         /* A short counted loop: run its body exactly `trips` times, fully
@@ -358,10 +360,11 @@ struct Emitter {
 };
 } // namespace
 LogicalResult emitGatherFragmentHLSL(fragment::KernelOp kernel,
-                                     llvm::raw_ostream &out) {
+                                     llvm::raw_ostream &out,
+                                     HLSLLoopPolicy policy) {
   if (auto format = kernel->getAttrOfType<StringAttr>("vrc.texel_format"))
     if (fragment::gatherTexelWords(format.getValue()) > 1)
-      return emitWordTexelFragmentHLSL(kernel, out);
+      return emitWordTexelFragmentHLSL(kernel, out, policy);
   unsigned textureBinding = 0;
   for (auto resource : kernel.getBody().front().getOps<fragment::ResourceOp>())
     if (resource.getKind() == "texture")
@@ -375,7 +378,7 @@ LogicalResult emitGatherFragmentHLSL(fragment::KernelOp kernel,
       out << "  " << (resource.getValueType().isF32() ? "float" : "int")
           << " _VRC_Arg" << resource.getArgIndex() << ";\n";
   out << "};\nfloat4 frag(float4 position : SV_POSITION) : SV_Target {\n";
-  Emitter emitter{out};
+  Emitter emitter{out, policy};
   for (auto pass : kernel.getBody().front().getOps<fragment::PassOp>())
     if (failed(emitter.body(pass.getBody().front())))
       return failure();

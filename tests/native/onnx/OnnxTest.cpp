@@ -1292,6 +1292,17 @@ TEST_F(OnnxTest, ContribRmsNormAcrossHiddenAndHeadAxes) {
              {sourceDirectory() / "libraries/udonaten/device/arena_rms_norm.cl",
               OpTensorDeviceSource()},
              180, "simplified_layer_norm");
+  if (HasFatalFailure())
+    return;
+
+  // The default Native D3D compiler expands forced loops before register
+  // allocation. Keep the 64-trip reduction loop in the compiled program.
+  std::ifstream shader(outputDirectory() /
+                       "artifact/sync/kernels/kernel_217.hlsl");
+  ASSERT_TRUE(shader.is_open());
+  const std::string source{std::istreambuf_iterator<char>(shader), {}};
+  EXPECT_NE(source.find("[loop] while"), std::string::npos);
+  EXPECT_EQ(source.find("< 64u; ++"), std::string::npos);
 }
 
 TEST_F(OnnxTest, ContribSplitFeedsTwoSeparateOutputs) {

@@ -5,10 +5,10 @@ using namespace mlir;
 namespace vrc {
 namespace fragment = ::vrc::vrcgpu;
 LogicalResult emitFragmentHLSL(fragment::KernelOp kernel,
-                               llvm::raw_ostream &out) {
+                               llvm::raw_ostream &out, HLSLLoopPolicy policy) {
   if (auto profile = kernel->getAttrOfType<StringAttr>("vrc.profile"))
     if (profile == "gather-f32")
-      return emitGatherFragmentHLSL(kernel, out);
+      return emitGatherFragmentHLSL(kernel, out, policy);
   llvm::DenseMap<Value, std::string> names;
   std::string code;
   llvm::raw_string_ostream body(code);
