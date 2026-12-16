@@ -1,0 +1,36 @@
+#ifndef UDONCL_TEST_WATER_FIXTURE_H
+#define UDONCL_TEST_WATER_FIXTURE_H
+
+#include "../../../examples/water-md/water_md.h"
+
+#include <stdint.h>
+
+enum WaterMdOperation {
+  WATER_CMD_INIT,
+  WATER_CMD_STEP,
+  WATER_CMD_GRID,
+  WATER_CMD_SHORT_GRID,
+  WATER_CMD_MEASURE,
+  WATER_CMD_FRACTION,
+  WATER_CMD_PREMELT,
+  WATER_CMD_SHORT_PREMELT,
+  WATER_CMD_SAVE_PARTICLES,
+  WATER_CMD_SAVE_ORDER,
+  WATER_CMD_SAVE_GRID,
+  WATER_CMD_DISPOSE,
+  WATER_CMD_PARAMETERS,
+  WATER_CMD_SAVE_FORCES,
+};
+
+enum {
+  WATER_PARTICLE_WORDS = 8,
+  WATER_MEASURED_ORDER_WORDS = 4,
+  WATER_MEASURED_FORCE_WORDS = 4,
+};
+
+typedef struct WaterMdCommand {
+  int32_t operation;
+  int32_t count;
+} WaterMdCommand;
+
+#endif

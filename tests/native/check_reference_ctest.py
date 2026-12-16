@@ -116,6 +116,10 @@ CORE_CASES = {
     "OpenCLTest.ReadsConstantTableAtAnIndexedByteOffset",
     "OpenCLTest.RunsTwoUserKernelsWithIdenticalSyncAndAsyncResults",
     "OpenCLTest.SchedulesUserKernelsAcrossVirtualFrames",
+    "WaterMdTest.AcceptsTemperatureAndParametersAndRejectsInvalidValues",
+    "WaterMdTest.AdvancesTwelveStepsAndRecreatesTheSimulation",
+    "WaterMdTest.MeasuresLiquidFractionFromThePublishedState",
+    "WaterMdTest.RestoresTheTemperatureGridAfterPremelting",
 }
 
 TRITON_CASES = {

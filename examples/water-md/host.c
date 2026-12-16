@@ -35,8 +35,8 @@ UDONCL_PROGRAM("water_md");
 /* Defaults of the parameters U# may change: gravity (A/fs^2 toward -y; 1e-6
  * A/fs^2 adds about 4600 bar at the floor of the block) and the Langevin
  * friction (1/fs). Under them melted water slumps and spreads over the floor
- * within 20 ps (water-md-liquid-slumps); at 1e-7 A/fs^2 and 0.01 /fs it
- * stays a block. Friction of 0.001 /fs or less lets the liquid outrun the
+ * within 20 ps (LiquidSpreadsAndSlumpsOnTheFloor); at 1e-7 A/fs^2 and 0.01 /fs
+ * it stays a block. Friction of 0.001 /fs or less lets the liquid outrun the
  * neighbor list, which then misses close pairs. */
 #define WATER_DEFAULT_GRAVITY 1e-6f
 #define WATER_DEFAULT_FRICTION 0.003f
@@ -44,7 +44,7 @@ UDONCL_PROGRAM("water_md");
  * most 1000 K. The block is about 5 nm across, so its surface premelts and
  * it melts below the 274.6 K of bulk mW ice, and the default gravity presses
  * it lower: at 230 K its liquid share grows for 150 ps, at 200 K it stays
- * put (water-md-ice-holds). */
+ * put (IceHoldsAndOnlyTheHeatedCornerMelts). */
 #define WATER_DEFAULT_TEMPERATURE 2000
 #define WATER_MAX_TEMPERATURE 10000
 /* The pre-melt phase of initialize_from_liquid_fraction: 500 steps (5 ps)

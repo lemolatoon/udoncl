@@ -92,6 +92,16 @@ every code point, and `--probe-normalizer-tables` re-records it. The
 `lfm2-tokenizer-*` and `udontokenizers-cmake-byte-level` tests compare the
 generated tables with `tokenizers` and jinja2, like the TinyLlama ones.
 
+The full per-step logit comparison uses the pinned graph and CPU ONNX Runtime.
+Enable this focused test when you need to check all 65,536 logits of the
+28-token decode against the oracle.
+
+```text
+cmake --preset udoncl -DUDONCL_ENABLE_LFM2_LOGIT_ORACLE=ON
+python scripts/build.py
+ctest --preset udoncl -R '^lfm2-real-onnx-native$'
+```
+
 ### CLIP ViT-L/14 tokenizer fixture
 
 `python scripts/fetch_clip_tokenizer.py` caches the pinned

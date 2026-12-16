@@ -72,7 +72,7 @@ mW ice Ih melts at about 274.6 K in bulk. The block is about 5 nm across,
 and a third of its molecules are surface molecules, so its surface premelts
 and it melts lower; the default gravity presses on it and lowers its melting
 point further. At 200 K it stays ice: in the native long run
-(`water-md-ice-holds`) the liquid share of a resting block goes from 0.06 to
+(`LongWaterMdTest.IceHoldsAndOnlyTheHeatedCornerMelts`) the liquid share of a resting block goes from 0.06 to
 0.08 in 150 ps, mostly surface molecules whose order is below 0.8. At 230 K
 the share reaches 0.11 to 0.16 in 150 ps. At 450 K a cell melts to a liquid
 fraction of about 650 per mille within 5 ps; with a 2 × 2 × 2-cell corner at
@@ -88,7 +88,7 @@ the cold ice under the original gravity and mW forces. The integrator
 applies it in both half kicks, using the bath target of the molecule's
 current cell.
 
-In `water-md-liquid-slumps`, the whole block melts for 5 ps at 450 K, then
+In `LongWaterMdTest.LiquidSpreadsAndSlumpsOnTheFloor`, the whole block melts for 5 ps at 450 K, then
 flows for 20 ps at 300 K. The condensed layer within 5 Å of the floor covers
 about 2,688 Å² as ice, 4,000 Å² at 10 ps and 5,376 Å² at 25 ps. Its
 floor-level X/Z widths grow from 46 × 51 Å to 71 × 69 Å, and the mean height
@@ -240,28 +240,23 @@ The CTest tests that need the native renderer
   against the reference. They also check NVE energy conservation, the bath,
   and melting.
 - `water-md-example-unity-library`
-  ([`water_md_host.py`](../../tests/boundary/water_md_host.py) `build`)
+  ([`build_water_md_package.py`](../../tests/infrastructure/build_water_md_package.py))
   builds this example through the package to Udon Assembly. It checks
   `ready_for_unity`, the exports, the public buffer, the binding methods, and
   the material budget.
-- `water-md-host` (`water_md_host.py host`) links `host.c` into
-  [`water_md_host_runner.cpp`](../../tests/boundary/water_md_host_runner.cpp).
-  That runner implements the OpenCL API the Host calls, and it draws the
-  artifact's kernel shaders on the native renderer. The test checks:
-  - the lattice against the reference, within 2e-5 Å;
-  - the forces after `initialize`;
-  - `step` against the kernel-level dynamics, bit for bit;
-  - the grid, the parameters and their rejected values;
-  - the liquid-fraction readback against the reference on a known state;
-  - the pre-melt of half the cells;
-  - the dispatch trace: every step ends in `particles`.
-- `water-md-ice-holds` (`water_md_host.py host --check ice_holds`) runs the
-  Host for two 150 ps runs at the defaults: a resting block at 200 K, whose
+- `WaterMdTest` compiles the same Host C and Device sources to Native AOT
+  and compares sync and async readbacks bit for bit. The cases check the
+  lattice within 2e-5 Å, initial forces against the independent reference,
+  the simulation lifecycle, the grid and parameter status codes, the
+  measured liquid fraction, and the restored grid after pre-melting half
+  the cells. Run them with `ctest --preset udoncl -R '^WaterMdTest[.]'`.
+- `LongWaterMdTest.IceHoldsAndOnlyTheHeatedCornerMelts` runs the Host for
+  two 150 ps runs at the defaults: a resting block at 200 K, whose
   liquid share must stay below 0.10 without growing, and a block with a
   2 × 2 × 2-cell corner at 450 K, whose corner must melt (above 0.45) while
   cells past two intervening cold columns along x or z stay below 0.12 at
   every measurement.
-- `water-md-liquid-slumps` (`water_md_host.py host --check liquid_slumps`)
+- `LongWaterMdTest.LiquidSpreadsAndSlumpsOnTheFloor`
   pre-melts the whole block for 500 steps at 450 K and runs 2000 steps at
   300 K with the default gravity and friction. From the pre-melted state the
   top of the liquid (98th percentile of the height) must drop at least
@@ -269,6 +264,9 @@ The CTest tests that need the native renderer
   reach 175% of the ice block's footprint and grow at least 10 Å along
   each floor axis. The bath must hold 300 ± 15 K and fewer than 20 molecules
   may evaporate.
+
+To run both long simulations, set `UDONCL_RUN_WATER_MD_LONG=1` in the shell
+that runs `ctest --preset udoncl -R '^LongWaterMdTest[.]'`.
 
 ## Unity Package Sample
 

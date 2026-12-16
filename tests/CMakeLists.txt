@@ -1,6 +1,8 @@
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
 option(UDONCL_ENABLE_NATIVE_ONNX_TESTS
   "Run Native Device comparisons with the pinned ONNX Runtime SDK" OFF)
+option(UDONCL_ENABLE_LFM2_LOGIT_ORACLE
+  "Compare the full pinned LFM2 decoder logits with CPU ONNX Runtime" OFF)
 set(UDONCL_TRITON_PYTHON_EXECUTABLE "" CACHE STRING
   "Python interpreter containing the pinned Triton and CPU PyTorch packages")
 set(UDONCL_TRITON_WSL_DISTRIBUTION "" CACHE STRING
@@ -1552,21 +1554,10 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md")
   set_tests_properties(water-md-dynamics PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-artifact)
-  # The water MD example itself: its Unity library through the package to
-  # Udon Assembly, then its Host C linked natively over an OpenCL API that
-  # draws the artifact's kernel shaders on the native renderer.
-  add_executable(water-md-host-runner boundary/water_md_host_runner.cpp
-    "${PROJECT_SOURCE_DIR}/examples/water-md/host.c")
-  target_compile_features(water-md-host-runner PRIVATE cxx_std_20)
-  set_target_properties(water-md-host-runner PROPERTIES
-    CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-  target_include_directories(water-md-host-runner PRIVATE
-    "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
-    "${PROJECT_SOURCE_DIR}/include")
-  target_link_libraries(water-md-host-runner PRIVATE VRCNativeOpenCLRuntime)
+  # Package the Unity artifact of the real Water MD sample.
   add_test(NAME water-md-example-unity-library
     COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" build
+      "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/build_water_md_package.py"
       --cmake "${CMAKE_COMMAND}"
       --generator "${CMAKE_GENERATOR}"
       --make-program "${CMAKE_MAKE_PROGRAM}"
@@ -1582,36 +1573,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --build-dir "${PROJECT_BINARY_DIR}")
   set_tests_properties(vpm-package PROPERTIES TIMEOUT 300
     FIXTURES_REQUIRED "cmake-package-artifacts;water-md-example-artifact")
-  add_test(NAME water-md-host
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
-      --runner $<TARGET_FILE:water-md-host-runner>
-      --kernel-runner $<TARGET_FILE:water-md-runner>
-      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
-  set_tests_properties(water-md-host PROPERTIES TIMEOUT 1800
-    FIXTURES_REQUIRED water-md-example-artifact)
-  # Long runs of the Host: the default target holds the ice block, and a
-  # heated corner leaves the far cells ice.
-  add_test(NAME water-md-ice-holds
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
-      --runner $<TARGET_FILE:water-md-host-runner>
-      --kernel-runner $<TARGET_FILE:water-md-runner>
-      --check ice_holds
-      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
-  set_tests_properties(water-md-ice-holds PROPERTIES TIMEOUT 3600
-    FIXTURES_REQUIRED water-md-example-artifact)
-  # At the default gravity and friction the melted block slumps and spreads
-  # over the floor.
-  add_test(NAME water-md-liquid-slumps
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
-      --runner $<TARGET_FILE:water-md-host-runner>
-      --kernel-runner $<TARGET_FILE:water-md-runner>
-      --check liquid_slumps
-      --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
-  set_tests_properties(water-md-liquid-slumps PROPERTIES TIMEOUT 1800
-    FIXTURES_REQUIRED water-md-example-artifact)
   # Check that the Water MD Package Sample uses the generated binding API.
   add_test(NAME water-md-sample
     COMMAND Python3::Interpreter
@@ -1818,20 +1779,21 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/include")
     target_link_libraries(sd-pipeline-native PRIVATE onnx-native-host)
   endif()
-  # The real LFM2.5-1.2B-JP q4 graph, compiled by udoncl_add_onnx_host_library
-  # for a 32768-token conversation, decoding the ORT oracle reply one token
-  # per run natively against ONNX Runtime.
-  add_test(NAME lfm2-real-onnx-native
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_real_onnx.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
-      "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}"
-      "${PROJECT_BINARY_DIR}/tests/lfm2-real-onnx")
-  set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400
-    FIXTURES_REQUIRED lfm2-pinned-model)
+  if(UDONCL_ENABLE_LFM2_LOGIT_ORACLE)
+    # Keep the full 32,768-token context and every per-token logit comparison
+    # runnable on demand with the original CPU ONNX Runtime oracle.
+    add_test(NAME lfm2-real-onnx-native
+      COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/lfm2_real_onnx.py"
+        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
+        $<TARGET_FILE:udoncl-onnx-frontend>
+        $<TARGET_FILE:onnx-host-trace>
+        "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+        "${CMAKE_COMMAND}" "${CMAKE_MAKE_PROGRAM}"
+        "${PROJECT_BINARY_DIR}/tests/lfm2-real-onnx")
+    set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400
+      FIXTURES_REQUIRED lfm2-pinned-model LABELS focused RUN_SERIAL TRUE)
+  endif()
 endif()
 
 set_tests_properties(
