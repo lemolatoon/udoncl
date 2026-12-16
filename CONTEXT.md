@@ -52,3 +52,17 @@ _Avoid_: Tokenizer global state, tokenizer heap
 **Logical Tensor Binding**:
 A model input or output identified by its generated name, dtype, logical shape, and capacity independently of its physical Device storage.
 _Avoid_: Buffer slot, texture binding
+
+## Compiler Validation
+
+**Native Artifact**:
+A compiler product that pairs a native Host module with its Device kernels, immutable data, and logical public bindings.
+_Avoid_: Native Device bundle, Unity Artifact
+
+**Native Device E2E**:
+A test that runs a UdonCL Host compiled to native CPU code, executes its Device kernels, and compares their readback against an independent reference.
+_Avoid_: Host trace replay, shader-only test
+
+**Unity Host E2E**:
+A test of an imported UdonCL artifact whose Host and Device work run through the Unity SDK and whose results are checked in the Editor.
+_Avoid_: Import check, native Host test
