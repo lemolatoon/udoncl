@@ -931,18 +931,51 @@ endfunction()
 # The Unity library config file (CONFIG) and ONNX_PUBLIC_TENSOR_BUFFERS are
 # removed.
 function(udoncl_add_unity_library target)
+  _udoncl_add_linked_library("${target}" unity ${ARGN})
+endfunction()
+
+# Compile an artifact for a machine-native caller to link with Clang AOT.
+# NATIVE_MODE defaults to sync. The returned artifact directory uses the
+# same UDONCL_ARTIFACT_DIRECTORY target property as a Unity library.
+function(udoncl_add_native_library target)
+  _udoncl_add_linked_library("${target}" native ${ARGN})
+endfunction()
+
+function(_udoncl_add_linked_library target platform)
   set(_options OMIT_INTERMEDIATE_IR ONNX_PUBLIC_TENSOR_BUFFERS
       ASYNC_DEVICE_WORK_ACCOUNTING)
   set(_one_value CONFIG OUTPUT_DIRECTORY FINALIZED_ARTIFACT_DIRECTORY
       RUNTIME_VALIDATION BINDING_NAMESPACE BINDING_CLASS DEVICE_TEXEL_FORMAT
-      ASYNC_BUDGET_MODE)
+      ASYNC_BUDGET_MODE NATIVE_MODE)
   set(_multi_value LIBRARIES HOST_LIBRARIES DEVICE_LIBRARIES DEVICE_WORK_BUDGET
       CAPTURE_DISPATCH_SITES)
-  cmake_parse_arguments(PARSE_ARGV 1 ARG "${_options}" "${_one_value}" "${_multi_value}")
+  cmake_parse_arguments(PARSE_ARGV 2 ARG "${_options}" "${_one_value}" "${_multi_value}")
   list(APPEND ARG_HOST_LIBRARIES ${ARG_LIBRARIES})
   list(APPEND ARG_DEVICE_LIBRARIES ${ARG_LIBRARIES})
   if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_HOST_LIBRARIES)
-    message(FATAL_ERROR "udoncl_add_unity_library requires HOST_LIBRARIES")
+    message(FATAL_ERROR "udoncl_add_${platform}_library requires HOST_LIBRARIES")
+  endif()
+  set(_native_mode "")
+  if(platform STREQUAL "native")
+    foreach(_option IN ITEMS BINDING_NAMESPACE BINDING_CLASS
+                              CAPTURE_DISPATCH_SITES FINALIZED_ARTIFACT_DIRECTORY
+                              ASYNC_BUDGET_MODE ASYNC_DEVICE_WORK_ACCOUNTING)
+      if(ARG_${_option} OR "${_option}" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "${_option} applies only to Unity libraries")
+      endif()
+    endforeach()
+    if("NATIVE_MODE" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
+      message(FATAL_ERROR "NATIVE_MODE requires sync, async, scheduled, or all")
+    elseif(DEFINED ARG_NATIVE_MODE)
+      if(NOT ARG_NATIVE_MODE MATCHES "^(sync|async|scheduled|all)$")
+        message(FATAL_ERROR "NATIVE_MODE requires sync, async, scheduled, or all")
+      endif()
+      set(_native_mode "${ARG_NATIVE_MODE}")
+    else()
+      set(_native_mode sync)
+    endif()
+  elseif(DEFINED ARG_NATIVE_MODE OR "NATIVE_MODE" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "NATIVE_MODE applies only to Native libraries")
   endif()
   if("FINALIZED_ARTIFACT_DIRECTORY" IN_LIST ARG_KEYWORDS_MISSING_VALUES)
     message(FATAL_ERROR "FINALIZED_ARTIFACT_DIRECTORY requires an absolute directory")
@@ -961,7 +994,7 @@ function(udoncl_add_unity_library target)
     message(FATAL_ERROR "ASYNC_DEVICE_WORK_ACCOUNTING requires ASYNC_BUDGET_MODE EXTERN")
   endif()
   if(TARGET "${target}")
-    message(FATAL_ERROR "UdonCL Unity library target '${target}' already exists")
+    message(FATAL_ERROR "UdonCL ${platform} library target '${target}' already exists")
   endif()
   if(ARG_ONNX_PUBLIC_TENSOR_BUFFERS)
     message(FATAL_ERROR
@@ -1261,6 +1294,20 @@ function(udoncl_add_unity_library target)
     endif()
     set(_finalized_output "${_finalized_directory}/artifact.mlir")
   endif()
+  if(_native_mode STREQUAL "all")
+    set(_products)
+    foreach(_mode IN ITEMS sync async scheduled)
+      list(APPEND _products "${_artifact_directory}/${_mode}/manifest.json"
+                            "${_artifact_directory}/${_mode}/host.bc")
+    endforeach()
+  elseif(_native_mode)
+    set(_products "${_artifact_directory}/manifest.json"
+                  "${_artifact_directory}/host.bc")
+  else()
+    set(_products "${_artifact_directory}/manifest.json"
+                  "${_artifact_directory}/host.uasm"
+                  "${_artifact_directory}/display.shader")
+  endif()
   add_custom_command(
     OUTPUT "${_stamp}" ${_finalized_output}
     COMMAND "${CMAKE_COMMAND}"
@@ -1273,6 +1320,7 @@ function(udoncl_add_unity_library target)
             "-DUDONCL_STATIC_TENSOR_DIRECTORY=${_static_tensor_list}"
             "-DUDONCL_DEVICE_MODULE=${_device_module}"
             "-DUDONCL_USER_DEVICE_MLIR=${_user_device_mlir}"
+            "-DUDONCL_NATIVE_MODE=${_native_mode}"
             "-DUDONCL_OUTPUT_DIRECTORY=${_artifact_directory}"
             "-DUDONCL_FINALIZED_ARTIFACT_DIRECTORY=${_finalized_directory}"
             "-DUDONCL_BUILD_ROOT=${CMAKE_BINARY_DIR}"
@@ -1292,10 +1340,8 @@ function(udoncl_add_unity_library target)
             ${_runtime_module} ${_host_link_libraries}
             ${_host_mlir} ${_host_buffer_plan} ${_static_tensor_directory}
             ${_device_module} ${_user_device_mlir}
-    BYPRODUCTS "${_artifact_directory}/manifest.json"
-               "${_artifact_directory}/host.uasm"
-               "${_artifact_directory}/display.shader"
-    COMMENT "Generating importable UdonCL Unity library ${target}"
+    BYPRODUCTS ${_products}
+    COMMENT "Generating UdonCL ${platform} library ${target}"
     VERBATIM)
   add_custom_target("${target}" DEPENDS "${_stamp}" ${_finalized_output})
   set_property(TARGET "${target}" PROPERTY

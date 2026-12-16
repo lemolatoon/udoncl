@@ -7,6 +7,7 @@
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
@@ -342,6 +343,16 @@ LogicalResult lowerMemory(ModuleOp module, const GlobalImage &image,
       rewriter.replaceOp(
           op, call(rewriter, loc, name, op->getResultTypes(), op->getOperands())
                   .getResults());
+    } else if (auto external = dyn_cast<host::ExternCallOp>(op)) {
+      // UdonLibC implements sqrtf with this exact scalar extern signature.
+      // All other engine externs still require an explicit Native lowering.
+      if (external.getSignature() !=
+              "UnityEngineMathf.__Sqrt__SystemSingle__SystemSingle" ||
+          external.getArgs().size() != 1 || op->getNumResults() != 1 ||
+          !external.getArgs()[0].getType().isF32() ||
+          !op->getResult(0).getType().isF32())
+        return op->emitError("unsupported extern in native Host lowering");
+      rewriter.replaceOpWithNewOp<math::SqrtOp>(op, external.getArgs()[0]);
     } else if (auto address = dyn_cast<host::AddressOfOp>(op)) {
       auto offset = image.offsets.find(address.getGlobal());
       if (offset == image.offsets.end())
@@ -486,7 +497,7 @@ struct LowerHostToNativePass
 
   void getDependentDialects(DialectRegistry &registry) const override {
     registry.insert<arith::ArithDialect, async::AsyncDialect, func::FuncDialect,
-                    LLVM::LLVMDialect>();
+                    LLVM::LLVMDialect, math::MathDialect>();
   }
 
   void runOnOperation() override {

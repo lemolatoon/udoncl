@@ -9,6 +9,12 @@ set(UDONCL_TRITON_WSL_DISTRIBUTION "" CACHE STRING
   "Optional Windows WSL distribution containing the Triton test interpreter")
 if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   add_subdirectory(native)
+  add_test(NAME native-sdk-artifact
+    COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/native_sdk_artifact.py"
+      "${PROJECT_BINARY_DIR}" "${PROJECT_BINARY_DIR}/tests/native-sdk-artifact")
+  set_tests_properties(native-sdk-artifact PROPERTIES
+    LABELS infrastructure TIMEOUT 300)
 elseif(UDONCL_ENABLE_NATIVE_ONNX_TESTS OR UDONCL_TRITON_PYTHON_EXECUTABLE)
   message(FATAL_ERROR "Native reference tests require VRC_ENABLE_NATIVE_FRAGMENT_TESTS")
 endif()

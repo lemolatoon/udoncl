@@ -186,20 +186,35 @@ function(_udoncl_run_artifact_stage mode)
   endif()
 endfunction()
 
-_udoncl_run_artifact_stage(--emit-linked-artifact
+set(_linked_arguments
   ${_library_arguments} ${_host_arguments} ${_device_argument}
   ${_static_tensor_argument} ${_host_buffer_plan_argument}
-  ${_runtime_validation_argument} ${_intermediate_ir_argument}
-  -o "${_linked}")
-_udoncl_run_artifact_stage(--finalize-artifact
-  "${_linked}/artifact.mlir" -o "${_checkpoint_ready}")
-_udoncl_run_artifact_stage(--export-unity-artifact
-  "${_checkpoint_ready}/artifact.mlir" -o "${_bundle_ready}")
+  ${_runtime_validation_argument} ${_intermediate_ir_argument})
+if(UDONCL_NATIVE_MODE)
+  _udoncl_run_artifact_stage(--emit-linked-artifact
+    --target=native "--native-mode=${UDONCL_NATIVE_MODE}"
+    ${_linked_arguments} -o "${_bundle_ready}")
+  set(_outputs manifest.json host.bc)
+  if(UDONCL_NATIVE_MODE STREQUAL "all")
+    set(_outputs)
+    foreach(_mode IN ITEMS sync async scheduled)
+      list(APPEND _outputs "${_mode}/manifest.json" "${_mode}/host.bc")
+    endforeach()
+  endif()
+else()
+  _udoncl_run_artifact_stage(--emit-linked-artifact
+    ${_linked_arguments} -o "${_linked}")
+  _udoncl_run_artifact_stage(--finalize-artifact
+    "${_linked}/artifact.mlir" -o "${_checkpoint_ready}")
+  _udoncl_run_artifact_stage(--export-unity-artifact
+    "${_checkpoint_ready}/artifact.mlir" -o "${_bundle_ready}")
+  set(_outputs manifest.json host.uasm display.shader)
+endif()
 
-foreach(_output IN ITEMS manifest.json host.uasm display.shader)
+foreach(_output IN LISTS _outputs)
   if(NOT EXISTS "${_bundle_ready}/${_output}")
     _udoncl_remove_stages()
-    message(FATAL_ERROR "udonclc export succeeded without producing ${_output}")
+    message(FATAL_ERROR "udonclc succeeded without producing ${_output}")
   endif()
 endforeach()
 
