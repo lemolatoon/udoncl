@@ -40,12 +40,15 @@ and actions. The held-out weak push is ±0.55 rad/s after one second of warm-up.
 The controller must survive another five seconds in at least 80% of those
 trials with the simulated action delay.
 
-After building the repository's `onnx-host-trace` target, run
-`python examples/cartpole/check_native.py` from the repository root. It
-compiles the trained policy as an ONNX Host library, runs it natively, and
-compares its logits and actions with the ONNX Runtime reference cases of the
-report, including an equal-logit input that exercises the action tie break.
-The `cartpole-policy` and `cartpole-native` CTests run both steps.
+Configure the repository build with `UDONCL_ENABLE_NATIVE_ONNX_TESTS=ON` and
+build `native-onnx-test`. From the repository root, run
+`python examples/cartpole/check_native.py` with that build's path in
+`--build-dir` if it differs from `build/udoncl`. The test compiles the
+original `host.c` for synchronous and asynchronous Native execution, then
+checks the renderer's logits and actions against the ONNX Runtime reference
+in the training report, including the equal-logit tie break.
+`ctest --test-dir build/udoncl -R CartPoleTest.MatchesTrainedPolicy` also runs
+policy training through its CTest fixture.
 
 ## Unity setup
 

@@ -7,6 +7,7 @@ import subprocess
 
 
 ONNX_CASES = {
+    "CartPoleTest.MatchesTrainedPolicy",
     "OnnxLinkedSessionsTest.ChainsTwoModelsAndRecreatesSession",
     "OnnxTest.DivideBroadcastInputs",
     "OnnxTest.DivideFusedProduct",

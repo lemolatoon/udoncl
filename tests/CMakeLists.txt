@@ -2008,21 +2008,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   if(NOT WIN32)
     target_link_libraries(onnx-native-host PUBLIC m)
   endif()
-  add_executable(onnx-native-sessions runtime/onnx_native_sessions.c)
-  set_target_properties(onnx-native-sessions PROPERTIES
-    C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-  target_link_libraries(onnx-native-sessions PRIVATE onnx-native-host)
-  # Two models of one Host, found by name and chained, natively against
-  # ONNX Runtime.
-  add_test(NAME onnx-native-sessions
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_native_sessions.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      $<TARGET_FILE:onnx-native-sessions>
-      "${PROJECT_BINARY_DIR}/tests/onnx-native-sessions")
-  set_tests_properties(onnx-native-sessions PROPERTIES TIMEOUT 600)
   # The SD 1.5 pipeline of examples/sd/native_pipeline, natively, when the
   # CLIP tokenizer files are given. It needs the SD weights and the GPU, so
   # run_pipeline.py runs it and no test does.
@@ -2163,21 +2148,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-attention-split")
   set_tests_properties(onnx-attention-split-execution PROPERTIES TIMEOUT 1800)
-  # The trained CartPole policy (Gemm, Relu, Gemm) compiled as an ONNX Host
-  # library and run natively against the ONNX Runtime logits and actions of
-  # its training report, an exact logit tie included.
-  add_test(NAME cartpole-native
-    COMMAND Python3::Interpreter
-      "${PROJECT_SOURCE_DIR}/examples/cartpole/check_native.py"
-      --model "${PROJECT_BINARY_DIR}/tests/cartpole-policy/cartpole.onnx"
-      --report "${PROJECT_BINARY_DIR}/tests/cartpole-policy/report.json"
-      --compiler $<TARGET_FILE:vrccl>
-      --optimizer $<TARGET_FILE:vrc-opt>
-      --frontend $<TARGET_FILE:udoncl-onnx-frontend>
-      --runner $<TARGET_FILE:onnx-host-trace>
-      --output "${PROJECT_BINARY_DIR}/tests/cartpole-native")
-  set_tests_properties(cartpole-native PROPERTIES TIMEOUT 600
-    FIXTURES_REQUIRED cartpole-policy)
   # The real LFM2.5-1.2B-JP q4 graph, compiled by udoncl_add_onnx_host_library
   # for a 32768-token conversation, decoding the ORT oracle reply one token
   # per run natively against ONNX Runtime.

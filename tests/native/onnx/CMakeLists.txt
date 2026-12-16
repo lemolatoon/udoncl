@@ -1,7 +1,7 @@
 include("${PROJECT_SOURCE_DIR}/cmake/UdonCLTestOnnxRuntime.cmake")
 
-add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp
-  OnnxLinkedSessionsTest.cpp)
+add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp OnnxDeviceTest.cpp
+  OnnxLinkedSessionsTest.cpp CartPoleTest.cpp)
 target_compile_features(native-onnx-test PRIVATE cxx_std_20)
 target_link_libraries(native-onnx-test PRIVATE udoncl-device-test-support
   GTest::gtest_main UdonCLTest::ONNXRuntime LLVMSupport)
@@ -15,3 +15,5 @@ if(WIN32)
 endif()
 gtest_add_tests(TARGET native-onnx-test TEST_LIST native_onnx_cases)
 set_tests_properties(${native_onnx_cases} PROPERTIES LABELS "native;onnx")
+set_tests_properties(CartPoleTest.MatchesTrainedPolicy PROPERTIES
+  FIXTURES_REQUIRED cartpole-policy TIMEOUT 900)

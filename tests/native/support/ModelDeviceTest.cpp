@@ -44,7 +44,7 @@ void ModelDeviceTest::RunNativeModes(
     const std::vector<std::string> &artifactOptions,
     const std::vector<std::string> &runtimeOptions, int count,
     size_t outputWords, const std::vector<std::filesystem::path> &inputFiles,
-    unsigned runtimeTimeout) {
+    unsigned runtimeTimeout, const std::filesystem::path &mainSource) {
   const auto directory = outputDirectory();
   const auto plan = directory / "host-buffer-plan.json";
   const auto capacity = directory / "udoncl_aot_capacity.h";
@@ -89,7 +89,10 @@ void ModelDeviceTest::RunNativeModes(
   result = Run(compiler(), args);
   ASSERT_EQ(result.exitCode, 0) << result;
 
-  const auto main = sourceDirectory() / "tests/native/support/fixture_main.c";
+  const auto main =
+      mainSource.empty()
+          ? sourceDirectory() / "tests/native/support/fixture_main.c"
+          : mainSource;
   for (const auto mode : modes) {
     SCOPED_TRACE(mode);
     const auto variant = artifact / mode;
