@@ -10,6 +10,7 @@ from onnx import TensorProto, helper
 def make_model(case):
     shape = [3, 4]
     initializers = []
+    inputs = ["x"]
     if case == "identity":
         shape = [2, 3]
         nodes = [helper.make_node("Identity", ["x"], ["y"])]
@@ -26,6 +27,14 @@ def make_model(case):
             helper.make_node("Identity", ["square"], ["again"]),
         ]
         outputs = ["square", "again"]
+    elif case == "three_forwarded_inputs":
+        inputs = ["a", "b", "c"]
+        outputs = ["third", "first", "second"]
+        nodes = [
+            helper.make_node("Identity", ["c"], ["third"]),
+            helper.make_node("Identity", ["a"], ["first"]),
+            helper.make_node("Identity", ["b"], ["second"]),
+        ]
     elif case == "constant_output":
         initializers = [helper.make_tensor("zero", TensorProto.FLOAT, [], [0.0])]
         nodes = [helper.make_node("Pow", ["x", "zero"], ["y"])]
@@ -35,7 +44,7 @@ def make_model(case):
     model = helper.make_model(
         helper.make_graph(
             nodes, case,
-            [helper.make_tensor_value_info("x", TensorProto.FLOAT, shape)],
+            [helper.make_tensor_value_info(name, TensorProto.FLOAT, shape) for name in inputs],
             [helper.make_tensor_value_info(name, TensorProto.FLOAT, shape) for name in outputs],
             initializers,
         ),

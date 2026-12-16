@@ -12,8 +12,11 @@
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <numeric>
+#include <string_view>
+#include <set>
 
 namespace udoncl::testing {
 namespace {
@@ -31,7 +34,7 @@ struct OutputBinding {
 };
 
 template <typename Size>
-void WriteBinding(std::ostream &header, const char *slot,
+void WriteBinding(std::ostream &header, std::string_view slot,
                   const std::string &name, std::span<const Size> shape,
                   size_t words) {
   header << "static const char " << slot << "_name[] = " << std::quoted(name)
@@ -42,6 +45,15 @@ void WriteBinding(std::ostream &header, const char *slot,
   if (shape.empty())
     header << "0";
   header << "};\nstatic uint32_t " << slot << "_words[" << words << "];\n";
+}
+
+void WritePortList(std::ostream &header, const char *macro,
+                   std::string_view prefix, size_t ports) {
+  header << "#define " << macro << "(apply)";
+  for (size_t index = 0; index < ports; ++index)
+    header << " " << '\\' << '\n'
+           << "  apply(" << prefix << index << ", " << index << ")";
+  header << '\n';
 }
 
 class OnnxTest : public ModelDeviceTest {
@@ -70,12 +82,8 @@ protected:
     std::filesystem::create_directories(directory);
     const auto fixtures = source / "tests/native/onnx";
     ASSERT_FALSE(inputs.empty());
-    ASSERT_LE(inputs.size(), 2u);
     ASSERT_FALSE(outputs.empty());
-    ASSERT_LE(outputs.size(), 2u);
     std::ofstream header(directory / "fixture-model.h");
-    if (inputs.size() == 2)
-      header << "#define SECOND_INPUT\n";
     std::vector<std::filesystem::path> inputFiles;
     for (size_t index = 0; index < inputs.size(); ++index) {
       const auto &input = inputs[index];
@@ -92,19 +100,19 @@ protected:
           input.data);
       ASSERT_GT(bytes, 0u);
       ASSERT_EQ(bytes % sizeof(uint32_t), 0u);
-      WriteBinding(header, index == 0 ? "input" : "second", input.name,
+      WriteBinding(header, "input_" + std::to_string(index), input.name,
                    input.shape, bytes / sizeof(uint32_t));
       inputFiles.push_back(file);
     }
-    if (outputs.size() == 2)
-      header << "#define SECOND_OUTPUT\n";
     size_t outputWords = 0;
     for (size_t index = 0; index < outputs.size(); ++index) {
       const auto &output = outputs[index];
-      WriteBinding(header, index == 0 ? "output" : "second_output", output.name,
+      WriteBinding(header, "output_" + std::to_string(index), output.name,
                    std::span<const size_t>(output.shape), output.words());
       outputWords += output.words();
     }
+    WritePortList(header, "UDONCL_TEST_INPUTS", "input_", inputs.size());
+    WritePortList(header, "UDONCL_TEST_OUTPUTS", "output_", outputs.size());
     header.close();
     ASSERT_TRUE(header);
 
@@ -461,6 +469,48 @@ protected:
         "contrib", inputs, outputs,
         {sourceDirectory() / "libraries/udononnxoperators/device/reindex.cl"},
         180, variant);
+  }
+
+  void CheckFusedSoftmax(size_t rows, size_t columns,
+                         const std::string &variant) {
+    std::vector<float> data(rows * columns), mask(columns);
+    FillNormal(data);
+    for (size_t column = 0; column < columns; ++column)
+      mask[column] = column % 7 ? -std::numeric_limits<float>::infinity()
+                                : -0.25f * static_cast<float>(column % 13);
+    const int64_t shape[] = {1, static_cast<int64_t>(rows), 1,
+                             static_cast<int64_t>(columns)};
+    const int64_t maskShape[] = {1, 1, 1, static_cast<int64_t>(columns)};
+    const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)},
+                                {"mask", maskShape, std::span<float>(mask)}};
+    const OutputBinding outputs[] = {
+        {"masked", {1, rows, 1, columns}, 3e-7f, 2e-6f}};
+    CheckPorts("fusion", inputs, outputs, {}, 180, variant);
+  }
+
+  void WriteQ4Weights(std::string_view name, size_t columns, size_t depth,
+                      bool explicitZeroPoints) {
+    const size_t blocks = (depth + 31) / 32;
+    std::uniform_real_distribution<float> scale(0.005f, 0.045f);
+    std::vector<uint8_t> packed(columns * blocks * 16);
+    std::vector<float> scales(columns * blocks);
+    for (uint8_t &value : packed)
+      value = static_cast<uint8_t>(random()());
+    for (float &value : scales)
+      value = scale(random());
+    const std::string stem(name);
+    Tensor<uint8_t>({columns, blocks, 16}, std::move(packed))
+        .Write(outputDirectory() / (stem + ".u8"));
+    Tensor<float>({columns, blocks}, std::move(scales))
+        .Write(outputDirectory() / (stem + "-scales.f32"));
+    if (explicitZeroPoints) {
+      const size_t stride = (blocks + 1) / 2;
+      std::vector<uint8_t> zeros(columns * stride);
+      for (uint8_t &value : zeros)
+        value = static_cast<uint8_t>(random()());
+      Tensor<uint8_t>({columns, stride}, std::move(zeros))
+          .Write(outputDirectory() / (stem + "-zeros.u8"));
+    }
   }
 
 private:
@@ -1022,6 +1072,159 @@ TEST_F(OnnxTest, ContribRotaryEmbeddingKeyHeads) {
   CheckContribRotary("rotary_key", 512);
 }
 
+TEST_F(OnnxTest, FusionRotarySliceConcatScale) {
+  std::vector<float> data(256), cosine(64), sine(64);
+  FillNormal(data);
+  for (size_t i = 0; i < cosine.size(); ++i) {
+    cosine[i] = static_cast<float>(std::cos(double(i) / 16.0));
+    sine[i] = static_cast<float>(std::sin(double(i) / 16.0));
+  }
+  Tensor<float>({1, 1, 1, 64}, std::move(cosine))
+      .Write(outputDirectory() / "cos.f32");
+  Tensor<float>({1, 1, 1, 64}, std::move(sine))
+      .Write(outputDirectory() / "sin.f32");
+  constexpr int64_t shape[] = {1, 4, 1, 64};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"rotated", {1, 4, 1, 64}, 1e-7f, 1e-6f}};
+  CheckPorts("fusion", inputs, outputs, {}, 180, "rotated");
+}
+
+TEST_F(OnnxTest, FusionGatedProduct) {
+  std::vector<float> x(256), y(256);
+  FillNormal(x);
+  FillNormal(y);
+  x[0] = -80.0f;
+  x[1] = 80.0f;
+  constexpr int64_t shape[] = {1, 4, 1, 64};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(x)},
+                              {"y", shape, std::span<float>(y)}};
+  const OutputBinding outputs[] = {{"gated", {1, 4, 1, 64}, 1e-6f, 1e-6f}};
+  CheckPorts("fusion", inputs, outputs, {}, 180, "gated");
+}
+
+TEST_F(OnnxTest, FusionKeyExpandReshapeTransposeScale) {
+  std::vector<float> input(32);
+  FillNormal(input);
+  constexpr int64_t shape[] = {1, 1, 4, 8};
+  const OnnxInput inputs[] = {{"k", shape, std::span<float>(input)}};
+  const OutputBinding outputs[] = {{"keys", {1, 8, 12}, 0.0f, 0.0f}};
+  CheckPorts("fusion", inputs, outputs, {}, 180, "keys");
+}
+
+TEST_F(OnnxTest, FusionTrigActivationMix) {
+  std::vector<float> x(256), y(256);
+  FillNormal(x);
+  FillNormal(y);
+  constexpr int64_t shape[] = {1, 4, 1, 64};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(x)},
+                              {"y", shape, std::span<float>(y)}};
+  // Native exp, sin and cos add independent rounding errors in this graph.
+  const OutputBinding outputs[] = {{"mixed", {1, 4, 1, 64}, 1e-5f, 1e-6f}};
+  CheckPorts("fusion", inputs, outputs, {}, 180, "mixed");
+}
+
+TEST_F(OnnxTest, FusionMaskedSoftmaxSinglePass) {
+  CheckFusedSoftmax(4, 64, "masked");
+}
+
+TEST_F(OnnxTest, FusionMaskedSoftmaxTwoPasses) {
+  CheckFusedSoftmax(32, 512, "masked_two_pass");
+}
+
+TEST_F(OnnxTest, ContribMatMulNBitsPackedOddZeroPointBlock) {
+  constexpr int64_t depth = 96, columns = 40;
+  WriteQ4Weights("weight", columns, depth, true);
+  std::vector<float> data(depth);
+  FillNormal(data);
+  constexpr int64_t shape[] = {1, 1, depth};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"y", {1, 1, columns}, 1e-4f, 1e-5f}};
+  const auto device =
+      sourceDirectory() / "libraries/udononnxoperators/device/matmul_nbits.cl";
+  CheckPorts("quantized", inputs, outputs, {device}, 240, "odd_zero_point");
+}
+
+TEST_F(OnnxTest, ContribMatMulNBitsPartialWeightBlock) {
+  constexpr int64_t depth = 65, columns = 37;
+  WriteQ4Weights("weight", columns, depth, false);
+  std::vector<float> data(depth);
+  FillNormal(data);
+  constexpr int64_t shape[] = {1, 1, depth};
+  const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+  const OutputBinding outputs[] = {{"y", {1, 1, columns}, 1e-4f, 1e-5f}};
+  const auto device =
+      sourceDirectory() / "libraries/udononnxoperators/device/matmul_nbits.cl";
+  CheckPorts("quantized", inputs, outputs, {device}, 240, "partial_weight");
+}
+
+TEST_F(OnnxTest, ContribGatherBlockQuantizedThenRms) {
+  constexpr int64_t vocabulary = 4096, hidden = 2048;
+  WriteQ4Weights("embedding", vocabulary, hidden, true);
+  std::vector<float> weight(hidden);
+  FillNormal(weight);
+  Tensor<float>({hidden}, std::move(weight))
+      .Write(outputDirectory() / "rms.f32");
+  constexpr int64_t idsShape[] = {1, 4};
+  std::array<int64_t, 4> ids = {0, vocabulary - 1, -3, 1234};
+  const OnnxInput inputs[] = {{"input_ids", idsShape, std::span<int64_t>(ids)}};
+  const OutputBinding outputs[] = {
+      {"embedded", {1, ids.size(), hidden}, 0.0f, 0.0f},
+      {"normed", {1, ids.size(), hidden}, 1e-6f, 1e-5f}};
+  const auto libraries = sourceDirectory() / "libraries";
+  CheckPorts("quantized", inputs, outputs,
+             {libraries / "udononnxoperators/device/reindex.cl",
+              libraries / "udonaten/device/arena_rms_norm.cl"},
+             180, "gather_normalized");
+}
+
+TEST_F(OnnxTest, ContribTiedEmbeddingDeduplicatesStaticBytes) {
+  constexpr int64_t vocabulary = 2048, hidden = 128;
+  WriteQ4Weights("embedding", vocabulary, hidden, true);
+  std::vector<float> scale(hidden), bias(vocabulary);
+  FillNormal(scale);
+  FillNormal(bias);
+  const auto directory = outputDirectory();
+  Tensor<float>({hidden}, std::move(scale)).Write(directory / "gamma.f32");
+  Tensor<float>({vocabulary}, std::move(bias)).Write(directory / "bias.f32");
+  constexpr int64_t idsShape[] = {1, 1};
+  std::array<int64_t, 1> ids = {1234};
+  const OnnxInput inputs[] = {{"input_ids", idsShape, std::span<int64_t>(ids)}};
+  const OutputBinding outputs[] = {
+      {"embedded", {1, 1, hidden}, 0.0f, 0.0f},
+      {"copied", {1, 1, hidden}, 0.0f, 0.0f},
+      {"logits", {1, 1, vocabulary}, 1e-5f, 1e-5f}};
+  const auto libraries = sourceDirectory() / "libraries";
+  ASSERT_NO_FATAL_FAILURE(
+      CheckPorts("quantized", inputs, outputs,
+                 {libraries / "udononnxoperators/device/reindex.cl",
+                  libraries / "udononnxoperators/device/matmul_nbits.cl",
+                  OpTensorDeviceSource()},
+                 240, "tied_embedding"));
+
+  const auto staticData = directory / "static-tensors";
+  const auto read = [](const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+      throw std::runtime_error("Could not read " + path.string());
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  std::set<std::string> payloads;
+  size_t tensors = 0;
+  for (const auto &entry : std::filesystem::directory_iterator(staticData)) {
+    const auto path = entry.path();
+    if (path.extension() != ".bytes")
+      continue;
+    ++tensors;
+    EXPECT_TRUE(payloads.insert(read(path)).second) << path;
+  }
+  for (size_t index = 0; index < tensors; ++index)
+    EXPECT_TRUE(std::filesystem::exists(
+        staticData / ("tensor_" + std::to_string(index) + ".bytes")));
+  for (const char *name : {"embedding.u8", "embedding-scales.f32",
+                           "embedding-zeros.u8", "gamma.f32", "bias.f32"})
+    EXPECT_TRUE(payloads.count(read(directory / name))) << name;
+}
+
 TEST_F(OnnxTest, GraphOutputForwardsInput) {
   std::vector<float> data = {0, 1, 2, 3, 4, 5};
   constexpr int64_t shape[] = {2, 3};
@@ -1052,6 +1255,19 @@ TEST_F(OnnxTest, GraphOutputsRepeatProduct) {
                                    {"again", {3, 4}, 0, 0}};
   CheckPorts("graph_outputs", inputs, outputs, {OpTensorDeviceSource()}, 180,
              "repeated_output");
+}
+
+TEST_F(OnnxTest, GraphOutputsForwardThreeDistinctInputs) {
+  std::vector<float> first(12, 1.0f), second(12, -3.0f), third(12, 7.0f);
+  constexpr int64_t shape[] = {3, 4};
+  const OnnxInput inputs[] = {{"a", shape, std::span<float>(first)},
+                              {"b", shape, std::span<float>(second)},
+                              {"c", shape, std::span<float>(third)}};
+  const OutputBinding outputs[] = {{"third", {3, 4}, 0.0f, 0.0f},
+                                   {"first", {3, 4}, 0.0f, 0.0f},
+                                   {"second", {3, 4}, 0.0f, 0.0f}};
+  CheckPorts("graph_outputs", inputs, outputs, {}, 180,
+             "three_forwarded_inputs");
 }
 
 TEST_F(OnnxTest, GraphOutputConstant) {

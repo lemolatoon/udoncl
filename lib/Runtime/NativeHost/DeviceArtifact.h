@@ -20,6 +20,9 @@ struct BufferWordLimit {
   std::optional<StridedBatch> stridedBatch = std::nullopt;
   std::optional<ConcatPartition> concatPartition = std::nullopt;
   std::optional<SliceInput> sliceInput = std::nullopt;
+  uint32_t constantDivisor = 1;
+  uint32_t constantMultiplier = 1;
+  uint32_t finalConstantDivisor = 1;
 };
 
 struct KernelArgument {

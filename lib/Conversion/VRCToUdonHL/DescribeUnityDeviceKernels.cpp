@@ -81,6 +81,9 @@ struct BufferWordLimit {
   std::optional<StridedBatch> stridedBatch = std::nullopt;
   std::optional<ConcatPartition> concatPartition = std::nullopt;
   std::optional<SliceInput> sliceInput = std::nullopt;
+  uint32_t constantDivisor = 1;
+  uint32_t constantMultiplier = 1;
+  uint32_t finalConstantDivisor = 1;
 };
 
 BufferWordLimit concatInputLimit(unsigned buffer, ConcatPartition::Side side) {
@@ -93,6 +96,48 @@ BufferWordLimit sliceInputLimit() {
   BufferWordLimit limit{0, {2}};
   limit.sliceInput = SliceInput{3, 4, 7, 10, 13};
   return limit;
+}
+
+std::vector<BufferWordLimit> quantizedMatMulWordLimits(bool hasZeroPoints) {
+  const unsigned previous = hasZeroPoints ? 4 : 3;
+  const unsigned output = previous + 1;
+  const unsigned m = output + 1;
+  const unsigned n = m + 1, k = m + 2;
+  const unsigned splits = m + 4, previousPartials = m + 5;
+  std::vector<BufferWordLimit> limits{{0, {m, k}}, {1, {k}}, {2, {k}}};
+  // The weight and scale start of each column use ceil(K / 32) blocks.
+  limits[1].scaleFactors = {n};
+  limits[1].constantDivisor = UDONCL_Q4_BLOCK_ELEMENTS;
+  limits[1].constantMultiplier = UDONCL_Q4_BLOCK_WORDS;
+  limits[2].scaleFactors = {n};
+  limits[2].constantDivisor = UDONCL_Q4_BLOCK_ELEMENTS;
+  if (hasZeroPoints) {
+    // Every column starts on a byte boundary and packs two zero points per
+    // byte. Round the full byte payload to words only after including every
+    // column.
+    BufferWordLimit &zeroPoints = limits.emplace_back(BufferWordLimit{3, {k}});
+    zeroPoints.scaleFactors = {n};
+    zeroPoints.constantDivisor = 2 * UDONCL_Q4_BLOCK_ELEMENTS;
+    zeroPoints.finalConstantDivisor = sizeof(uint32_t);
+  }
+  limits.push_back({previous, {m, n, previousPartials}});
+  limits.push_back({output, {m, n, splits}});
+  return limits;
+}
+
+std::vector<BufferWordLimit> quantizedGatherWordLimits() {
+  std::vector<BufferWordLimit> limits{
+      {0, {5}, 6}, {1, {6, 7}}, {2, {6}}, {3, {6}}, {4, {5}}};
+  // Use two words for each INT64 index and unpack eight weights per data word.
+  limits[0].constantMultiplier = 2;
+  limits[1].constantDivisor = 8;
+  limits[2].constantDivisor = UDONCL_GBQ_BLOCK_ELEMENTS;
+  limits[2].scaleFactors = {7};
+  // Zero point bytes round per row. Word padding is added once to the table.
+  limits[3].constantDivisor = 2 * UDONCL_GBQ_BLOCK_ELEMENTS;
+  limits[3].scaleFactors = {7};
+  limits[3].finalConstantDivisor = sizeof(uint32_t);
+  return limits;
 }
 
 std::vector<BufferWordLimit> stridedSgemmWordLimits() {
@@ -213,7 +258,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {8, 0, UDONCL_Q4_MAX_BLOCKS},
         {9, 1, UDONCL_Q4_MAX_SPLITS},
         {10, 0, UDONCL_Q4_MAX_SPLITS}},
-       FragmentCost{0, {5, 6, 9}, {{8, 37}, {10, 1}}}},
+       FragmentCost{0, {5, 6, 9}, {{8, 37}, {10, 1}}},
+       SiteContract::Fixed,
+       quantizedMatMulWordLimits(false)},
       // udononnx_matmul_nbits_q4 with the packed uint8 zero points as
       // input 3: [N, ceil(blocks / 2)] bytes, four to a word.
       {250,
@@ -232,7 +279,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
         {9, 0, UDONCL_Q4_MAX_BLOCKS},
         {10, 1, UDONCL_Q4_MAX_SPLITS},
         {11, 0, UDONCL_Q4_MAX_SPLITS}},
-       FragmentCost{0, {6, 7, 10}, {{9, 38}, {11, 1}}}},
+       FragmentCost{0, {6, 7, 10}, {{9, 38}, {11, 1}}},
+       SiteContract::Fixed,
+       quantizedMatMulWordLimits(true)},
       // (indices, packed data, scales, packed zero points, output, words,
       //  columns, rows): INT64 indices of at most UDONCL_GBQ_MAX_WORDS
       // outputs, and a table of the limits of udoncl/onnx_device_limits.h.
@@ -249,7 +298,9 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        {{5, 1, UDONCL_GBQ_MAX_WORDS},
         {6, UDONCL_GBQ_BLOCK_ELEMENTS, UDONCL_GBQ_MAX_COLUMNS},
         {7, 1, UDONCL_GBQ_MAX_ROWS}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       quantizedGatherWordLimits()},
       {236,
        "udondnn_arena_softmax_forward",
        {},
@@ -521,13 +572,14 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
   if (failed(multiply(product, limit.factors, 0)) ||
       failed(multiplyPacked(product, limit.packedU16Factors)))
     return failure();
-  std::optional<uint64_t> divisor = 1;
+  std::optional<uint64_t> divisor = limit.constantDivisor;
   if (limit.ceilDivisor) {
     auto factor = constantArgument(dispatch, *limit.ceilDivisor);
     if (factor && *factor <= 0)
       return dispatch.emitError(
           "Device buffer word limit divisor is not positive");
-    divisor = factor;
+    divisor = factor ? std::optional<uint64_t>(*factor * limit.constantDivisor)
+                     : std::nullopt;
   }
   if (failed(multiplyPacked(divisor, limit.packedU16Divisors)))
     return failure();
@@ -538,6 +590,13 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
   if (failed(multiply(product, limit.scaleFactors, 1)) ||
       failed(multiplyPacked(product, limit.packedU16ScaleFactors)))
     return failure();
+  if (product) {
+    if (*product > UINT64_MAX / limit.constantMultiplier)
+      return dispatch.emitError("Device buffer word limit overflows");
+    *product *= limit.constantMultiplier;
+    *product = *product / limit.finalConstantDivisor +
+               (*product % limit.finalConstantDivisor != 0);
+  }
   unsigned resource = llvm::count_if(
       kinds.getValue().take_front(limit.bufferArg), [](Attribute kind) {
         return cast<StringAttr>(kind).getValue() == "buffer";
@@ -1018,6 +1077,15 @@ struct DescribeUnityDeviceKernelsPass
                     builder.getNamedAttr(
                         "stride", integer(limit.stridedBatch->strideArgument)),
                 })));
+          if (limit.constantDivisor != 1)
+            fields.push_back(builder.getNamedAttr(
+                "constant_divisor", integer(limit.constantDivisor)));
+          if (limit.constantMultiplier != 1)
+            fields.push_back(builder.getNamedAttr(
+                "constant_multiplier", integer(limit.constantMultiplier)));
+          if (limit.finalConstantDivisor != 1)
+            fields.push_back(builder.getNamedAttr(
+                "final_constant_divisor", integer(limit.finalConstantDivisor)));
           if (limit.concatPartition) {
             const auto &concat = *limit.concatPartition;
             fields.push_back(builder.getNamedAttr(

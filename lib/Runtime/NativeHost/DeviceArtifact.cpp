@@ -161,7 +161,9 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
               limit.scaleFactors.empty() && limit.packedU16Factors.empty() &&
               limit.packedU16Divisors.empty() &&
               limit.packedU16ScaleFactors.empty() &&
-              !limit.zeroF32DisablesRead && !limit.stridedBatch)) &&
+              !limit.zeroF32DisablesRead && !limit.stridedBatch &&
+              limit.constantDivisor == 1 && limit.constantMultiplier == 1 &&
+              limit.finalConstantDivisor == 1)) &&
             !kernel.args[index].wordLimit &&
             (!limit.factors.empty() || !limit.packedU16Factors.empty()),
         "Invalid Native Device buffer word limit");
@@ -181,6 +183,17 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
         limit.factors.push_back(scalarIndex(factor.getAsInteger()));
       if (metadata.get("ceil_divisor"))
         limit.ceilDivisor = scalarIndex(metadata.getInteger("ceil_divisor"));
+      auto positiveConstant = [&](llvm::StringRef field) {
+        if (!metadata.get(field))
+          return 1u;
+        const uint32_t number = u32(metadata.getInteger(field));
+        require(number > 0,
+                "Native Device word limit constant must be positive");
+        return number;
+      };
+      limit.constantDivisor = positiveConstant("constant_divisor");
+      limit.constantMultiplier = positiveConstant("constant_multiplier");
+      limit.finalConstantDivisor = positiveConstant("final_constant_divisor");
       if (const auto *scale = metadata.get("scale_factors"))
         for (const auto &factor : array(scale->getAsArray()))
           limit.scaleFactors.push_back(scalarIndex(factor.getAsInteger()));
@@ -380,7 +393,9 @@ requiredBufferBytes(const KernelArgument &argument,
                                                : std::optional<uint32_t>{1};
   if (!words || !signedDivisor || !*signedDivisor)
     return std::nullopt;
-  const auto divisor = multiplyPacked(limit.packedU16Divisors, *signedDivisor);
+  const auto divisor =
+      multiplyPacked(limit.packedU16Divisors,
+                     uint64_t(*signedDivisor) * limit.constantDivisor);
   if (!divisor)
     return std::nullopt;
   *words = *words / *divisor + (*words % *divisor != 0);
@@ -390,6 +405,11 @@ requiredBufferBytes(const KernelArgument &argument,
   words = multiplyPacked(limit.packedU16ScaleFactors, *words);
   if (!words)
     return std::nullopt;
+  if (*words > UINT64_MAX / limit.constantMultiplier)
+    return std::nullopt;
+  *words *= limit.constantMultiplier;
+  *words = *words / limit.finalConstantDivisor +
+           (*words % limit.finalConstantDivisor != 0);
   if (limit.stridedBatch) {
     const auto count = signedWord(limit.stridedBatch->countArgument);
     const auto stride = signedWord(limit.stridedBatch->strideArgument);
