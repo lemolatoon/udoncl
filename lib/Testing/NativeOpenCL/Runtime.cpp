@@ -413,16 +413,22 @@ void Session::drawResident(uint32_t id, const uint32_t *inputs,
     size_t surface =
         std::min<size_t>(size_t(width) * height,
                          size_t(out.texture->width()) * out.texture->rows());
-    // A texel is written whole: the words of the output's last texel past
-    // its count are no words of the buffer.
     uint32_t texel = binding.texelWords;
-    size_t keepFrom = std::min<size_t>(binding.words,
-                                       (out.count + texel - 1) / texel * texel);
+    const size_t outputEnd = std::min<size_t>(binding.words, out.count);
+    size_t keepFrom = outputEnd;
+    const size_t partialWords = outputEnd % texel;
+    const size_t partialStart = outputEnd - partialWords;
+    std::vector<uint8_t> keptTexel;
+    if (keepFrom < surface && partialWords) {
+      // Preserve the other channels of a texel shared by the written prefix
+      // and the untouched tail. Only whole texels can be copied on the GPU.
+      keptTexel.resize(texel * 4);
+      memory->device->read(*out.texture, partialStart, keptTexel);
+      keepFrom = partialStart + texel;
+    }
     std::unique_ptr<ResidentTexture> kept;
     size_t keptAt = 0;
     if (keepFrom < surface) {
-      if (keepFrom % texel)
-        throw std::runtime_error(binding.name + ": output ends inside a texel");
       // Only the rows that hold those words.
       uint32_t textureWidth = out.texture->width();
       size_t firstRow = keepFrom / textureWidth;
@@ -435,6 +441,12 @@ void Session::drawResident(uint32_t id, const uint32_t *inputs,
     }
     memory->device->draw(*residentKernels[index], textures, *out.texture,
                          {scalars, scalarBytes});
+    if (!keptTexel.empty()) {
+      std::vector<uint8_t> writtenTexel(keptTexel.size());
+      memory->device->read(*out.texture, partialStart, writtenTexel);
+      std::copy_n(writtenTexel.begin(), partialWords * 4, keptTexel.begin());
+      memory->device->write(*out.texture, partialStart, keptTexel);
+    }
     if (kept)
       memory->device->copy(*kept, keptAt, *out.texture, keepFrom,
                            surface - keepFrom);

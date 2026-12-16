@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-import sys
 
 
 CORE_TESTS = {
@@ -15,7 +14,22 @@ CORE_TESTS = {
 }
 PYTHON_TESTS = {"triton-python-export", "triton-python-sdk-consumer"}
 FRAGMENT_TESTS = {
-    "triton-long-row-sum-execution",
+    "TritonTest.BudgetedLongRowEmpty",
+    "TritonTest.BudgetedLongRowFinalColumnMasked",
+    "TritonTest.BudgetedLongRowFinalColumnNaN",
+    "TritonTest.BudgetedLongRowPartiallyMaskedFirstStage",
+    "TritonTest.BudgetedLongRowRoundsWithinStageError",
+    "TritonTest.BudgetedLongRowSingleColumn",
+    "TritonTest.LongRowEmpty",
+    "TritonTest.LongRowFinalColumnMasked",
+    "TritonTest.LongRowFinalColumnNaN",
+    "TritonTest.LongRowPartiallyMaskedFirstStage",
+    "TritonTest.LongRowRoundsWithinStageError",
+    "TritonTest.LongRowSingleColumn",
+    "TritonTest.Lfm2ArgMaxIgnoresPadding",
+    "TritonTest.Lfm2ArgMaxIncludesLastToken",
+    "TritonTest.Lfm2ArgMaxPicksFirstTie",
+    "TritonTest.Lfm2ArgMaxPreservesAdjacentOutputLanes",
 }
 
 
@@ -42,8 +56,6 @@ def main():
         required.update(PYTHON_TESTS)
     if args.native_fragment:
         required.update(FRAGMENT_TESTS)
-        if sys.platform == "win32":
-            required.add("triton-lfm2-argmax-execution")
     missing = required - enabled
     if missing:
         raise SystemExit("Missing or disabled Triton CTests: " + ", ".join(sorted(missing)))

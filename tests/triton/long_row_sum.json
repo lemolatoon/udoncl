@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "kernel": "long_row_sum",
+  "num_warps": 4,
+  "grid": [
+    "3",
+    "1",
+    "1"
+  ],
+  "arguments": [
+    {
+      "name": "x",
+      "type": "*fp32"
+    },
+    {
+      "name": "output",
+      "type": "*fp32"
+    },
+    {
+      "name": "n_cols",
+      "type": "i32"
+    }
+  ]
+}

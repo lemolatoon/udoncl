@@ -1,7 +1,9 @@
 #include "ModelDeviceTest.h"
 #include "Tensor.h"
 
+#include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -22,6 +24,9 @@ struct TritonKernel {
   double absoluteTolerance = 0;
   std::string loweringOptions;
   bool matchNaNs = false;
+  int numWarps = 4;
+  std::string texelFormat;
+  double relativeTolerance = 0;
 };
 
 enum class DotVariant {
@@ -45,6 +50,52 @@ std::string CommaSeparated(const std::vector<int> &items) {
 
 class TritonTest : public ModelDeviceTest {
 protected:
+  void Lfm2ArgMax(std::initializer_list<size_t> winners, int32_t winner,
+                  bool paddedOutput = false) {
+    constexpr size_t vocabulary = 64400;
+    constexpr size_t padded = 65536;
+    const auto input = outputDirectory() / "logits.f32";
+    std::vector<float> logits(padded, 111.0f);
+    std::fill_n(logits.begin(), vocabulary, -8.0f);
+    for (const size_t index : winners)
+      logits[index] = -1.0f;
+    Tensor<float>({padded}, std::move(logits)).Write(input);
+
+    TritonKernel kernel = {"../../../examples/lfm2-chat/argmax.py",
+                           "lfm2_argmax_triton",
+                           "*fp32,*i32",
+                           "1,1,1",
+                           "65536,1",
+                           {"-DUDONCL_TEST_LFM2_ARGMAX"}};
+    kernel.numWarps = 1;
+    kernel.texelFormat = "rgba32_float";
+    std::vector<std::filesystem::path> inputs{input};
+    std::vector<int32_t> expectedValues{winner};
+    if (paddedOutput) {
+      kernel.hostDefines.emplace_back("-DUDONCL_TEST_LFM2_PADDED_OUTPUT");
+      const auto initial = outputDirectory() / "initial.i32";
+      Tensor<int32_t>({4}, {-1, -17, 12345, INT32_MIN}).Write(initial);
+      inputs.push_back(initial);
+      expectedValues.insert(expectedValues.end(), {-17, 12345, INT32_MIN});
+    }
+    const size_t outputWords = expectedValues.size();
+#ifdef UDONCL_TEST_TRITON_PYTHON_ENABLED
+    ASSERT_NO_FATAL_FAILURE(RunKernel(kernel, 1, outputWords, inputs));
+#else
+    const auto fixture = sourceDirectory() / "tests/triton";
+    ASSERT_NO_FATAL_FAILURE(RunKernel(kernel, 1, outputWords, inputs,
+                                      fixture / "lfm2_argmax.ttir",
+                                      fixture / "lfm2_argmax.json"));
+#endif
+    const Tensor<int32_t> expected({outputWords}, std::move(expectedValues));
+    for (const std::string mode : {"sync", "async"}) {
+      SCOPED_TRACE(mode);
+      const auto actual = Tensor<int32_t>::Read(
+          outputDirectory() / (mode + "-output.f32"), {outputWords});
+      EXPECT_TRUE(ExpectExact(actual, expected));
+    }
+  }
+
   void MaskedAdd(int count) {
     const auto fixture = sourceDirectory() / "tests/native/triton";
     const auto output = outputDirectory();
@@ -285,57 +336,87 @@ protected:
         inputs);
   }
 
-  void LongRow(int count, bool splitDrawBudget) {
+  void LongRow(int count, bool splitDrawBudget,
+               bool testFloatRounding = false) {
     constexpr int rows = 3;
     constexpr int width = 8193;
     const auto input = outputDirectory() / "input.f32";
     const auto reference = outputDirectory() / "reference.f32";
     const auto script =
         sourceDirectory() / "tests/native/triton/long_row_sum_reference.py";
+    const char *stageWidth = splitDrawBudget ? "5410" : "8192";
     std::vector<float> values(rows * width);
     for (int row = 0; row < rows; ++row)
       for (int column = 0; column < width; ++column)
-        values[row * width + column] = (column % 11) / 8.0f - row;
+        values[row * width + column] = static_cast<float>(
+            (column % 11) / 8.0 - row +
+            (testFloatRounding ? 0.000031 * (column % 7) : 0));
     values[2 * width - 1] = std::numeric_limits<float>::quiet_NaN();
     Tensor<float>({rows, width}, std::move(values)).Write(input);
-    const auto result =
-        RunTriton({PythonPath(script), PythonPath(input), PythonPath(reference),
-                   std::to_string(count)},
-                  true);
-    ASSERT_EQ(result.exitCode, 0) << result;
     TritonKernel kernel{
         "long_row_sum.py", "long_row_sum", "*fp32,*fp32,i32,8193,16384",
         "3,1,1",           "24579,3",      {"-DUDONCL_TEST_LONG_ROW_SUM"}};
     kernel.matchNaNs = count == width;
+    if (testFloatRounding) {
+      kernel.absoluteTolerance = 1e-4;
+      kernel.relativeTolerance = 1e-7;
+    }
     if (splitDrawBudget)
       kernel.loweringOptions =
           " reduction-draw-budget=17000 fragment-weight=256";
+#ifdef UDONCL_TEST_TRITON_PYTHON_ENABLED
+    std::vector<std::string> arguments = {PythonPath(script), PythonPath(input),
+                                          PythonPath(reference),
+                                          std::to_string(count)};
+    if (testFloatRounding) {
+      arguments.emplace_back("--stage-width");
+      arguments.emplace_back(stageWidth);
+    }
+    const auto result = RunTriton(arguments, true);
+    ASSERT_EQ(result.exitCode, 0) << result;
     RunAgainstReference(kernel, count, {rows}, {input});
+#else
+    const auto result =
+        Run(python(), {script.string(), input.string(), reference.string(),
+                       std::to_string(count), "--checked-ir", "--stage-width",
+                       stageWidth});
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const auto fixture = sourceDirectory() / "tests/triton";
+    RunAgainstReference(kernel, count, {rows}, {input},
+                        fixture / "long_row_sum.ttir",
+                        fixture / "long_row_sum.json");
+#endif
   }
 
 private:
-  void RunAgainstReference(const TritonKernel &kernel, int count,
-                           const std::vector<size_t> &outputShape,
-                           const std::vector<std::filesystem::path> &inputs) {
+  void RunKernel(const TritonKernel &kernel, int count, size_t outputWords,
+                 const std::vector<std::filesystem::path> &inputs,
+                 std::filesystem::path ttir = {},
+                 std::filesystem::path metadata = {}) {
     const auto fixture = sourceDirectory() / "tests/native/triton";
     const auto output = outputDirectory();
-    const auto ttir = output / "kernel.ttir";
-    const auto metadata = output / "launch.json";
-    auto result = RunTriton(
-        {PythonPath(sourceDirectory() / "scripts/triton/export_ttir.py"),
-         PythonPath(fixture / kernel.source), "--kernel-name", kernel.name,
-         "--signature", kernel.signature, "--grid", kernel.grid, "--output",
-         PythonPath(ttir), "--launch-metadata", PythonPath(metadata)},
-        false);
-    ASSERT_EQ(result.exitCode, 0) << result;
+    if (ttir.empty()) {
+      ttir = output / "kernel.ttir";
+      metadata = output / "launch.json";
+      auto result = RunTriton(
+          {PythonPath(sourceDirectory() / "scripts/triton/export_ttir.py"),
+           PythonPath((fixture / kernel.source).lexically_normal()),
+           "--kernel-name", kernel.name, "--signature", kernel.signature,
+           "--num-warps", std::to_string(kernel.numWarps), "--grid",
+           kernel.grid, "--output", PythonPath(ttir), "--launch-metadata",
+           PythonPath(metadata)},
+          false);
+      ASSERT_EQ(result.exitCode, 0) << result;
+    }
 
     const auto device = output / "device.mlir";
-    result = Run(optimizer(),
-                 {ttir.string(),
-                  std::string("--vrc-lower-triton-to-gather=buffer-sizes=") +
-                      kernel.bufferSizes + " program-grid=" + kernel.grid +
-                      kernel.loweringOptions,
-                  "-o", device.string()});
+    auto result =
+        Run(optimizer(),
+            {ttir.string(),
+             std::string("--vrc-lower-triton-to-gather=buffer-sizes=") +
+                 kernel.bufferSizes + " program-grid=" + kernel.grid +
+                 kernel.loweringOptions,
+             "-o", device.string()});
     ASSERT_EQ(result.exitCode, 0) << result;
 
     const auto launcher = output / "launcher.mlir";
@@ -357,12 +438,26 @@ private:
         {"--emit-opencl-user-kernels", host.string(), "-o", headers.string()});
     result = Run(compiler(), headerOptions);
     ASSERT_EQ(result.exitCode, 0) << result;
+    auto artifactOptions = deviceOptions;
+    if (!kernel.texelFormat.empty())
+      artifactOptions.push_back("--device-texel-format=" + kernel.texelFormat);
+    ASSERT_NO_FATAL_FAILURE(RunNativeModes(
+        host, deviceOptions, artifactOptions,
+        {"-include", (headers / "udoncl_aot_user_kernels.h").string()}, count,
+        outputWords, inputs));
+  }
+
+  void RunAgainstReference(const TritonKernel &kernel, int count,
+                           const std::vector<size_t> &outputShape,
+                           const std::vector<std::filesystem::path> &inputs,
+                           std::filesystem::path ttir = {},
+                           std::filesystem::path metadata = {}) {
+    const auto output = outputDirectory();
     const auto expected =
         Tensor<float>::Read(output / "reference.f32", outputShape);
-    ASSERT_NO_FATAL_FAILURE(RunNativeModes(
-        host, deviceOptions, deviceOptions,
-        {"-include", (headers / "udoncl_aot_user_kernels.h").string()}, count,
-        expected.values().size(), inputs));
+    ASSERT_NO_FATAL_FAILURE(RunKernel(kernel, count, expected.values().size(),
+                                      inputs, std::move(ttir),
+                                      std::move(metadata)));
     const auto sync =
         Tensor<float>::Read(output / "sync-output.f32", outputShape);
     const auto async =
@@ -383,9 +478,11 @@ private:
         }
       }
     } else if (kernel.absoluteTolerance) {
-      EXPECT_TRUE(ExpectNear(sync, expected, kernel.absoluteTolerance, 0))
+      EXPECT_TRUE(ExpectNear(sync, expected, kernel.absoluteTolerance,
+                             kernel.relativeTolerance))
           << "Before async";
-      EXPECT_TRUE(ExpectNear(async, expected, kernel.absoluteTolerance, 0))
+      EXPECT_TRUE(ExpectNear(async, expected, kernel.absoluteTolerance,
+                             kernel.relativeTolerance))
           << "After async";
     } else {
       EXPECT_TRUE(ExpectBitwiseEqual(sync, expected)) << "Before async";
@@ -427,6 +524,17 @@ private:
   }
 };
 
+TEST_F(TritonTest, Lfm2ArgMaxIgnoresPadding) { Lfm2ArgMax({0}, 0); }
+
+TEST_F(TritonTest, Lfm2ArgMaxPicksFirstTie) { Lfm2ArgMax({332, 61111}, 332); }
+
+TEST_F(TritonTest, Lfm2ArgMaxIncludesLastToken) { Lfm2ArgMax({64399}, 64399); }
+
+TEST_F(TritonTest, Lfm2ArgMaxPreservesAdjacentOutputLanes) {
+  Lfm2ArgMax({64399}, 64399, true);
+}
+
+#ifdef UDONCL_TEST_TRITON_PYTHON_ENABLED
 TEST_F(TritonTest, MaskedAddSingleLane) { MaskedAdd(1); }
 
 TEST_F(TritonTest, MaskedAddPartialSecondProgram) { MaskedAdd(259); }
@@ -465,6 +573,8 @@ TEST_F(TritonTest, DotFlushesDenormalInputOnWARP) {
 #endif
 }
 
+#endif
+
 TEST_F(TritonTest, LongRowEmpty) { LongRow(0, false); }
 
 TEST_F(TritonTest, LongRowSingleColumn) { LongRow(1, false); }
@@ -486,6 +596,14 @@ TEST_F(TritonTest, BudgetedLongRowPartiallyMaskedFirstStage) {
 TEST_F(TritonTest, BudgetedLongRowFinalColumnMasked) { LongRow(8192, true); }
 
 TEST_F(TritonTest, BudgetedLongRowFinalColumnNaN) { LongRow(8193, true); }
+
+TEST_F(TritonTest, LongRowRoundsWithinStageError) {
+  LongRow(8192, /*splitDrawBudget=*/false, /*testFloatRounding=*/true);
+}
+
+TEST_F(TritonTest, BudgetedLongRowRoundsWithinStageError) {
+  LongRow(8192, /*splitDrawBudget=*/true, /*testFloatRounding=*/true);
+}
 
 } // namespace
 } // namespace udoncl::testing

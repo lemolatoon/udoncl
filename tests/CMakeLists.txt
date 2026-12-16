@@ -1881,18 +1881,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     target_compile_options(onnx-host-trace PRIVATE /fp:precise)
   endif()
   target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
-  if(TARGET TritonIR)
-    add_test(NAME triton-long-row-sum-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_execution.py"
-        $<TARGET_FILE:vrc-opt> "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-execution"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:onnx-host-trace>)
-  endif()
-  if(WIN32 AND TARGET VRCTritonToGather)
-    add_test(NAME triton-lfm2-argmax-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/lfm2_argmax_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-lfm2-argmax")
-  endif()
   # The Device libraries an ONNX Host dispatches, compiled and linked as
   # udoncl_add_device_library does for a Unity artifact
   # (_udoncl_compile_source_target in cmake/UdonCLConfig.cmake): one module

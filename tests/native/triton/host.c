@@ -5,7 +5,17 @@
 
 UDONCL_PROGRAM("native_triton_test");
 
-#if defined(UDONCL_TEST_GUARDED_INDIRECT)
+#if defined(UDONCL_TEST_LFM2_ARGMAX)
+extern cl_int lfm2_argmax_triton_launch(cl_program program,
+                                        cl_command_queue queue, cl_mem x,
+                                        cl_mem output);
+#define X_WORDS 65536
+#if defined(UDONCL_TEST_LFM2_PADDED_OUTPUT)
+#define OUTPUT_WORDS 4
+#else
+#define OUTPUT_WORDS 1
+#endif
+#elif defined(UDONCL_TEST_GUARDED_INDIRECT)
 extern cl_int guarded_indirect_gather_launch(cl_program program,
                                              cl_command_queue queue, cl_mem x,
                                              cl_mem y, cl_mem output);
@@ -81,6 +91,12 @@ UDONCL_EXPORT cl_int fixture_set_input(cl_int port, cl_int index,
     if (index >= Y_WORDS)
       return CL_INVALID_VALUE;
     y_words[index] = word;
+    break;
+#elif defined(UDONCL_TEST_LFM2_PADDED_OUTPUT)
+  case 1:
+    if (index >= OUTPUT_WORDS)
+      return CL_INVALID_VALUE;
+    output_words[index] = word;
     break;
 #endif
 #if defined(Z_WORDS)
@@ -203,7 +219,7 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   if (status != CL_SUCCESS)
     return release(status);
 #endif
-#ifdef MASKED_ADD
+#if defined(MASKED_ADD) || defined(UDONCL_TEST_LFM2_PADDED_OUTPUT)
   status = clEnqueueWriteBuffer(queue, output, CL_TRUE, 0, sizeof(output_words),
                                 output_words, 0, 0, 0);
   if (status != CL_SUCCESS)
@@ -216,7 +232,9 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   status = clBuildProgram(program, 0, 0, 0, 0, 0);
   if (status != CL_SUCCESS)
     return release(status);
-#if defined(UDONCL_TEST_GUARDED_INDIRECT)
+#if defined(UDONCL_TEST_LFM2_ARGMAX)
+  status = lfm2_argmax_triton_launch(program, queue, x, output);
+#elif defined(UDONCL_TEST_GUARDED_INDIRECT)
   status = guarded_indirect_gather_launch(program, queue, x, y, output);
 #elif defined(UDONCL_TEST_ROW_SUM)
   status = row_sum_kernel_launch(program, queue, x, output, count);
