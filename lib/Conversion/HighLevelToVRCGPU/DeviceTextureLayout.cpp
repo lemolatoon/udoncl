@@ -126,17 +126,17 @@ getKernelLayout(gpu::GPUFuncOp kernel,
                 const SurfaceMap &surfaces) {
   if (dispatches.empty() || !kernel->hasAttr("vrc.gather_proven") ||
       kernel->hasAttr("vrc.device_partition_texture_shape"))
-    return std::nullopt;
+    return std::optional<KernelLayout>();
 
   unsigned bufferCount =
       llvm::count_if(kernel.getArgumentTypes(),
                      [](Type type) { return isa<MemRefType>(type); });
   if (bufferCount < 2)
-    return std::nullopt;
+    return std::optional<KernelLayout>();
   unsigned output = bufferCount - 1;
   auto words = kernel->getAttrOfType<IntegerAttr>("vrc.words");
   if (!words)
-    return std::nullopt;
+    return std::optional<KernelLayout>();
 
   // Keep the prior addressing of legacy clipped launches. A synthesized
   // producer can also declare a padded domain when all non-padding writes
@@ -164,7 +164,7 @@ getKernelLayout(gpu::GPUFuncOp kernel,
     clipped = true;
   }
   if (clipped)
-    return std::nullopt;
+    return std::optional<KernelLayout>();
 
   KernelLayout result{kernel, SmallVector<int32_t>(output), 0, {}, true};
   SmallVector<bool> singleRow(output, false);
@@ -219,7 +219,7 @@ getKernelLayout(gpu::GPUFuncOp kernel,
         result.targets.push_back(binding.mutableId);
     }
   }
-  return result;
+  return std::optional<KernelLayout>(std::move(result));
 }
 
 /// Remove texture padding without changing the order or capacity of any

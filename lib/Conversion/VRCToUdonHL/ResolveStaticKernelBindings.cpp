@@ -191,8 +191,8 @@ resolveDispatchResource(::vrc::vrc::DispatchOp dispatch, Value value,
     }
     // A buffer the compiler already assigned is the allocation it names.
     if (auto assigned = value.getDefiningOp<::vrc::vrc::AssignedBufferOp>())
-      return describeAssignedDispatchResource(builder, operandIndex, access,
-                                              assigned.getResourceIdAttr());
+      return std::optional<DictionaryAttr>(describeAssignedDispatchResource(
+          builder, operandIndex, access, assigned.getResourceIdAttr()));
     if (auto staticBuffer = value.getDefiningOp<::vrc::vrc::StaticBufferOp>())
       return std::optional<DictionaryAttr>(builder.getDictionaryAttr({
           builder.getNamedAttr("access", access),
