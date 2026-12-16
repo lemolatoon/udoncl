@@ -21,6 +21,7 @@ import time
 
 from msvc_environment import ensure_msvc_environment
 from package_example_artifacts import staged_package_path
+from precheck_triton import prepare_triton_sdk
 
 from unity_ci import (
     LOWERING_TEST_CASES,
@@ -1491,6 +1492,37 @@ def restage_original_paths(root: Path, staged_paths):
         run(["git", "add", "--", *existing], cwd=root)
 
 
+def configure_commit_snapshot(root: Path, build: Path):
+    triton_sdk = prepare_triton_sdk(root, build)
+    run(
+        [
+            "cmake",
+            "-S",
+            root,
+            "-B",
+            build,
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            f"-DCMAKE_PREFIX_PATH={root / '.deps/llvm23'}",
+            "-DBUILD_TESTING=ON",
+            "-DVRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON",
+            "-DUDONCL_ENABLE_TRITON=ON",
+            f"-DUDONCL_TRITON_ROOT={triton_sdk}",
+        ],
+        cwd=root,
+    )
+    run(
+        [
+            sys.executable,
+            root / "tests/triton/check_ctest_coverage.py",
+            build,
+            "--native-fragment",
+        ],
+        cwd=root,
+    )
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     load_dotenv_defaults(root / ".env")
@@ -1758,22 +1790,7 @@ def main():
         )
         run([sys.executable, root / "scripts/validate_vpm_package.py", "--source"], cwd=root)
         if args.commit_snapshot:
-            run(
-                [
-                    "cmake",
-                    "-S",
-                    root,
-                    "-B",
-                    args.build_dir.resolve(),
-                    "-G",
-                    "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    f"-DCMAKE_PREFIX_PATH={root / '.deps/llvm23'}",
-                    "-DBUILD_TESTING=ON",
-                    "-DVRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON",
-                ],
-                cwd=root,
-            )
+            configure_commit_snapshot(root, args.build_dir.resolve())
         run(
             [
                 sys.executable,

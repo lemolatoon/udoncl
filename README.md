@@ -126,10 +126,16 @@ python scripts/install_llvm.py
 python scripts/install_llvm.py --check
 python scripts/install_onnx_mlir.py --jobs 2
 python scripts/install_onnx_mlir.py --check
-cmake --preset udoncl
+python scripts/install_triton.py --jobs 2
+python scripts/install_triton.py --check
+cmake --preset udoncl -DUDONCL_ENABLE_TRITON=ON
 python scripts/build.py
 ctest --preset udoncl
 ```
+
+The Triton SDK lets the compiler consume TTIR on Linux and Windows. To build
+kernels from `@triton.jit` Python source, also install the Python frontend
+described in [Triton Python to TTIR](scripts/triton/README.md).
 
 Once installed, subsequent builds only need configure, build, and test.
 Everything else, including the formatter and test requirements, the TinyLlama

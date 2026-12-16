@@ -23,8 +23,20 @@ Verify the export with `~/.local/share/udoncl-triton/bin/python tests/triton/exp
 
 ## Use a Triton library from Host C
 
-Build UdonCL with `UDONCL_TRITON_SOURCE_DIR` set to the upstream v3.9.0 Git
-checkout. In the CMake consumer, set `UDONCL_TRITON_PYTHON_EXECUTABLE` to the
+After installing LLVM/MLIR, install the pinned native Triton dialect SDK with
+`python scripts/install_triton.py --jobs 2`. The installer fetches the locked
+upstream revision and builds the static IR library in `.deps/triton`. Use
+`python scripts/install_triton.py --check` to verify an existing SDK.
+
+`cmake --preset udoncl` detects the installed SDK. Set
+`-DUDONCL_ENABLE_TRITON=ON` to require Triton, or `-DUDONCL_ENABLE_TRITON=OFF`
+to omit it. Use `-DUDONCL_TRITON_ROOT=<install-prefix>` for a separate install.
+To switch an existing CMake cache from a source checkout to the installed
+SDK, clear that setting with `-DUDONCL_TRITON_SOURCE_DIR:PATH=` or configure
+with `cmake --fresh --preset udoncl`. The `UDONCL_TRITON_SOURCE_DIR` option
+continues to accept a checkout at the pinned revision.
+
+In the CMake consumer, set `UDONCL_TRITON_PYTHON_EXECUTABLE` to the
 Python executable where you installed Triton. From a Windows CMake build using
 WSL, also set `UDONCL_TRITON_WSL_DISTRIBUTION` to the distribution name and use
 the absolute Linux path to that Python executable.

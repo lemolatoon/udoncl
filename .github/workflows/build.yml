@@ -121,11 +121,44 @@ jobs:
         with:
           path: .deps/onnx-mlir
           key: ${{ steps.onnx-mlir.outputs.cache-primary-key }}
-      - run: cmake --preset udoncl
+      - name: Restore pinned Triton SDK
+        if: ${{ !inputs.vpm_release }}
+        uses: actions/cache/restore@v4
+        id: triton
+        with:
+          path: .deps/triton
+          key: triton-sdk-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('cmake/triton-lock.json', 'cmake/llvm-lock.json', 'cmake/VRCFindLLVM.cmake', 'cmake/VRCTritonIR.cmake', 'cmake/triton/**', 'scripts/install_triton.py') }}
+      - name: Build pinned Triton SDK
+        if: ${{ !inputs.vpm_release && steps.triton.outputs.cache-hit != 'true' }}
+        run: python scripts/install_triton.py
+      - name: Validate pinned Triton SDK
+        if: ${{ !inputs.vpm_release }}
+        run: python scripts/install_triton.py --check
+      - name: Save pinned Triton SDK
+        if: ${{ !inputs.vpm_release && steps.triton.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .deps/triton
+          key: ${{ steps.triton.outputs.cache-primary-key }}
+      - name: Install Triton Python frontend
+        if: ${{ !inputs.vpm_release && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          version=$(python -c "import json; from pathlib import Path; print(json.loads(Path('cmake/triton-lock.json').read_text(encoding='utf-8'))['version'])")
+          python -m pip install "triton==$version"
+      - name: Configure compiler with Triton
+        if: ${{ !inputs.vpm_release }}
+        run: cmake --preset udoncl -DUDONCL_ENABLE_TRITON=ON -DUDONCL_TEST_TRITON_PYTHON=${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
+      - name: Verify Triton test registration
+        if: ${{ !inputs.vpm_release }}
+        run: python tests/triton/check_ctest_coverage.py build/udoncl --native-fragment ${{ runner.os == 'Linux' && '--python-frontend' || '' }}
       - if: ${{ !inputs.vpm_release }}
         run: python scripts/build.py
       - if: ${{ !inputs.vpm_release }}
         run: ctest --preset udoncl
+      - name: Configure compiler tools for packaged examples
+        if: inputs.vpm_release
+        run: cmake --preset udoncl -DUDONCL_ENABLE_TRITON=OFF
       - name: Build compiler tools for packaged examples
         if: inputs.vpm_release
         run: python scripts/build.py --target vrccl vrc-opt udoncl-onnx-frontend udonlibc udonhostutils

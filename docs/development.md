@@ -26,9 +26,11 @@ python scripts/install_llvm.py
 python scripts/install_llvm.py --check
 python scripts/install_onnx_mlir.py --jobs 2
 python scripts/install_onnx_mlir.py --check
+python scripts/install_triton.py --jobs 2
+python scripts/install_triton.py --check
 python scripts/fetch_tinyllama_onnx.py
 python scripts/fetch_tinyllama_tokenizer.py
-cmake --preset udoncl
+cmake --preset udoncl -DUDONCL_ENABLE_TRITON=ON
 python scripts/build.py
 ctest --preset udoncl
 ```
@@ -113,8 +115,11 @@ The repository keeps installed dependencies separate from build products:
   compiler tool. The repository-built internal ONNX frontend owns import,
   shape specialization, upstream transforms, and every UdonCL semantic pass.
 - `.deps/onnx-mlir-src` is a disposable checkout managed by the installer.
+- `.deps/triton` is the installed Triton dialect SDK. The installer builds it
+  against the pinned LLVM SDK and uses `.deps/triton-src` for upstream source.
 - `.deps/models` contains checksum-addressed downloaded model fixtures.
 - `build/onnx-mlir` contains ONNX-MLIR intermediate build products.
+- `build/triton-sdk` contains Triton intermediate build products.
 - `build/udoncl` contains UdonCL build and test products.
 
 ## ONNX-MLIR SDK prefix
@@ -271,6 +276,30 @@ in `build/udoncl/tests/opencl`; recovery artifacts are in `build/udoncl/tests/re
 Memory test IR, native executables, diagnostics and reports are saved under
 `build/udoncl/tests/memory`.
 
+### Triton tests
+
+Configure with `-DUDONCL_ENABLE_TRITON=ON` to require the native Triton SDK.
+Use `-DUDONCL_TRITON_ROOT=<path>` when installing it to a custom prefix.
+For an existing build that used a source checkout, clear the old CMake option
+after installing the SDK:
+
+```text
+cmake --preset udoncl -DUDONCL_ENABLE_TRITON=ON -DUDONCL_TRITON_SOURCE_DIR:PATH=
+```
+
+On Linux, install the pinned Triton Python wheel shown in
+[Triton Python to TTIR](../scripts/triton/README.md) into the interpreter used
+by CMake, then add `-DUDONCL_TEST_TRITON_PYTHON=ON` to run the exporter and the
+CMake consumer that builds kernels from Python source. These tests generate
+TTIR and Unity-ready artifacts without launching on CUDA.
+
+```text
+ctest --preset udoncl -R "^triton-"
+```
+
+The Linux and Windows CI builds both require and validate the native SDK.
+Linux CI also runs the Python frontend tests.
+
 ## Commit validation service
 
 Commit validation runs in the background against every exact commit SHA. The
@@ -300,8 +329,8 @@ python scripts/precheck_service.py install --jobs 2
 python scripts/precheck_service.py status
 ```
 
-If a worker has no LLVM or ONNX-MLIR dependency prefix, it runs the locked
-repository installers before validation. Each worker slot has its own
+Workers prepare the pinned LLVM, ONNX-MLIR, and Triton SDKs required by
+the queued commit before running validation. Each worker slot has its own
 persistent Git worktree, Unity project and build/output directories, which are
 reset for every commit, so multiple commits can be tested concurrently without
 sharing mutable build or Unity state. On Linux the Unity gate uses Vulkan;

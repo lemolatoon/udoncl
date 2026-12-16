@@ -63,7 +63,7 @@ install(TARGETS vrccl vrc-opt udoncl-onnx-frontend
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT UdonCLCompiler)
 if(TARGET TritonIR)
-  install(FILES "${UDONCL_TRITON_SOURCE_DIR}/LICENSE"
+  install(FILES "${UDONCL_TRITON_LICENSE}"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/UdonCL"
     RENAME Triton.LICENSE
     COMPONENT UdonCLCompiler)

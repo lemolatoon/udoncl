@@ -1,24 +1,90 @@
 include_guard(GLOBAL)
 
-set(UDONCL_TRITON_SOURCE_DIR "" CACHE PATH "Checkout of Triton v3.9.0 for TTIR parsing")
-if(NOT UDONCL_TRITON_SOURCE_DIR)
+set(UDONCL_ENABLE_TRITON "AUTO" CACHE STRING "Triton support (AUTO, ON or OFF)")
+set_property(CACHE UDONCL_ENABLE_TRITON PROPERTY STRINGS AUTO ON OFF)
+set(UDONCL_TRITON_ROOT "" CACHE PATH "Installed Triton dialect SDK prefix")
+set(UDONCL_TRITON_SOURCE_DIR "" CACHE PATH "Pinned Triton source checkout for TTIR parsing")
+if(NOT UDONCL_ENABLE_TRITON MATCHES "^(AUTO|ON|OFF)$")
+  message(FATAL_ERROR "UDONCL_ENABLE_TRITON must be AUTO, ON or OFF")
+endif()
+if(UDONCL_ENABLE_TRITON STREQUAL "OFF")
+  return()
+endif()
+if(UDONCL_ENABLE_TRITON STREQUAL "AUTO" AND NOT UDONCL_TRITON_SOURCE_DIR
+   AND NOT UDONCL_TRITON_ROOT AND NOT EXISTS "${PROJECT_SOURCE_DIR}/.deps/triton")
+  return()
+endif()
+set(triton_lock_path "${CMAKE_CURRENT_LIST_DIR}/triton-lock.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${triton_lock_path}")
+file(READ "${triton_lock_path}" triton_lock)
+string(REPLACE "\r\n" "\n" triton_lock "${triton_lock}")
+string(JSON udoncl_triton_version GET "${triton_lock}" version)
+string(JSON udoncl_triton_revision GET "${triton_lock}" revision)
+string(JSON udoncl_triton_llvm_version GET "${triton_lock}" llvm_version)
+if(NOT LLVM_PACKAGE_VERSION VERSION_EQUAL udoncl_triton_llvm_version)
+  message(FATAL_ERROR "Triton ${udoncl_triton_version} requires LLVM/MLIR ${udoncl_triton_llvm_version}")
+endif()
+
+if(UDONCL_TRITON_SOURCE_DIR)
+  if(UDONCL_TRITON_ROOT)
+    message(FATAL_ERROR "Set only one of UDONCL_TRITON_ROOT and UDONCL_TRITON_SOURCE_DIR")
+  endif()
+  file(TO_CMAKE_PATH "${UDONCL_TRITON_SOURCE_DIR}" UDONCL_TRITON_SOURCE_DIR)
+  find_package(Git REQUIRED)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_CONFIG_COUNT
+      "${GIT_EXECUTABLE}" -C "${UDONCL_TRITON_SOURCE_DIR}" rev-parse HEAD
+    RESULT_VARIABLE udoncl_triton_git_status
+    OUTPUT_VARIABLE udoncl_triton_head
+    ERROR_VARIABLE udoncl_triton_git_error
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT udoncl_triton_git_status EQUAL 0)
+    message(FATAL_ERROR "UDONCL_TRITON_SOURCE_DIR must be a Git checkout of Triton v${udoncl_triton_version}: ${udoncl_triton_git_error}")
+  endif()
+  if(NOT udoncl_triton_head STREQUAL udoncl_triton_revision)
+    message(FATAL_ERROR "UdonCL requires Triton v${udoncl_triton_version} (${udoncl_triton_revision}); found ${udoncl_triton_head}")
+  endif()
+  set(UDONCL_TRITON_LICENSE "${UDONCL_TRITON_SOURCE_DIR}/LICENSE")
+  add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/triton" "${PROJECT_BINARY_DIR}/triton-ir")
   return()
 endif()
 
-find_package(Git REQUIRED)
-set(udoncl_triton_revision b7ddcf86c095de79527ba3098503e73158bb94bd)
-execute_process(
-  COMMAND "${CMAKE_COMMAND}" -E env --unset=GIT_CONFIG_COUNT
-    "${GIT_EXECUTABLE}" -C "${UDONCL_TRITON_SOURCE_DIR}" rev-parse HEAD
-  RESULT_VARIABLE udoncl_triton_git_status
-  OUTPUT_VARIABLE udoncl_triton_head
-  ERROR_VARIABLE udoncl_triton_git_error
-  OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT udoncl_triton_git_status EQUAL 0)
-  message(FATAL_ERROR "UDONCL_TRITON_SOURCE_DIR must be a Git checkout of Triton v3.9.0: ${udoncl_triton_git_error}")
+set(triton_prefix "${UDONCL_TRITON_ROOT}")
+if(NOT triton_prefix)
+  set(triton_prefix "${PROJECT_SOURCE_DIR}/.deps/triton")
 endif()
-if(NOT udoncl_triton_head STREQUAL udoncl_triton_revision)
-  message(FATAL_ERROR "UdonCL requires Triton v3.9.0 (${udoncl_triton_revision}); found ${udoncl_triton_head}")
+cmake_path(ABSOLUTE_PATH triton_prefix BASE_DIRECTORY "${PROJECT_SOURCE_DIR}" NORMALIZE)
+set(triton_receipt_path "${triton_prefix}/.udoncl-triton-sdk.json")
+set(triton_dialect "${triton_prefix}/include/triton/Dialect/Triton/IR")
+set(UDONCL_TRITON_LICENSE "${triton_prefix}/share/licenses/UdonCLTriton/LICENSE")
+if(NOT EXISTS "${triton_receipt_path}" OR NOT EXISTS "${UDONCL_TRITON_LICENSE}"
+   OR NOT EXISTS "${triton_dialect}/Dialect.h" OR NOT EXISTS "${triton_dialect}/Dialect.h.inc"
+   OR NOT EXISTS "${triton_prefix}/lib/cmake/UdonCLTriton/UdonCLTritonConfig.cmake")
+  message(FATAL_ERROR "Incomplete Triton SDK at ${triton_prefix}. Run python scripts/install_triton.py or set UDONCL_TRITON_ROOT to a verified SDK.")
 endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${triton_receipt_path}")
+file(READ "${triton_receipt_path}" triton_receipt)
+string(SHA256 triton_lock_sha256 "${triton_lock}")
+file(SHA256 "${LLVM_DIR}/LLVMConfig.cmake" triton_llvm_config_sha256)
+file(SHA256 "${MLIR_DIR}/MLIRConfig.cmake" triton_mlir_config_sha256)
+set(triton_recipe_hashes "")
+foreach(recipe IN ITEMS VRCFindLLVM.cmake triton/CMakeLists.txt
+    triton/sdk/CMakeLists.txt triton/sdk/UdonCLTritonConfig.cmake)
+  set(recipe_path "${CMAKE_CURRENT_LIST_DIR}/${recipe}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${recipe_path}")
+  file(READ "${recipe_path}" recipe_source)
+  string(REPLACE "\r\n" "\n" recipe_source "${recipe_source}")
+  string(SHA256 recipe_hash "${recipe_source}")
+  string(APPEND triton_recipe_hashes "${recipe_hash}")
+endforeach()
+string(SHA256 triton_build_recipe_sha256 "${triton_recipe_hashes}")
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" triton_platform)
+foreach(field IN ITEMS lock_sha256 build_recipe_sha256 llvm_config_sha256 mlir_config_sha256 platform)
+  string(JSON installed ERROR_VARIABLE receipt_error GET "${triton_receipt}" "${field}")
+  if(receipt_error OR NOT installed STREQUAL "${triton_${field}}")
+    message(FATAL_ERROR "Triton SDK ${field} does not match this configuration. Run python scripts/install_triton.py --check or use a compatible SDK.")
+  endif()
+endforeach()
 
-add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/triton" "${PROJECT_BINARY_DIR}/triton-ir")
+include("${triton_prefix}/lib/cmake/UdonCLTriton/UdonCLTritonConfig.cmake")
+message(STATUS "udoncl Triton ${udoncl_triton_version}: ${triton_prefix}")

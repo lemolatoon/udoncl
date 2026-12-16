@@ -322,12 +322,28 @@ function(vrc_find_test_tool variable tool)
 endfunction()
 vrc_find_test_tool(VRC_TEST_CLANG clang)
 vrc_find_test_tool(VRC_TEST_LLVM_LINK llvm-link)
+option(UDONCL_TEST_TRITON_PYTHON
+  "Test the Triton Python exporter with the selected Python3 interpreter" OFF)
+if(UDONCL_TEST_TRITON_PYTHON AND
+    (NOT TARGET VRCTritonToGather OR NOT CMAKE_GENERATOR MATCHES "^Ninja"))
+  message(FATAL_ERROR "UDONCL_TEST_TRITON_PYTHON requires Triton support and Ninja")
+endif()
 if(TARGET VRCTritonToGather AND CMAKE_GENERATOR MATCHES "^Ninja")
   add_test(NAME triton-ttir-sdk-consumer
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/cmake_consumer.py"
       --ttir-only --compiler $<TARGET_FILE:vrccl> --opt $<TARGET_FILE:vrc-opt>
       --clang "${VRC_TEST_CLANG}" --llvm-link "${VRC_TEST_LLVM_LINK}"
       --ninja "${CMAKE_MAKE_PROGRAM}")
+  if(UDONCL_TEST_TRITON_PYTHON)
+    add_test(NAME triton-python-export
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/export_ttir.py")
+    add_test(NAME triton-python-sdk-consumer
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/cmake_consumer.py"
+        --python "${Python3_EXECUTABLE}"
+        --compiler $<TARGET_FILE:vrccl> --opt $<TARGET_FILE:vrc-opt>
+        --clang "${VRC_TEST_CLANG}" --llvm-link "${VRC_TEST_LLVM_LINK}"
+        --ninja "${CMAKE_MAKE_PROGRAM}")
+  endif()
 endif()
 vrc_find_test_tool(VRC_TEST_LLVM_OPT opt)
 vrc_find_test_tool(VRC_TEST_LLI lli)
@@ -1242,6 +1258,11 @@ add_test(NAME format-script-batches
 add_test(NAME commit-validation-service
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_service.py"
+    "${PROJECT_SOURCE_DIR}"
+)
+add_test(NAME precheck-triton-sdk
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_triton_sdk.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME precommit-unity-menus
