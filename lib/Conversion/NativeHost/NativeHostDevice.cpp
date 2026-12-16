@@ -202,6 +202,15 @@ struct NativeDeviceLowering {
         Value status =
             arith::SelectOp::create(rewriter, loc, valid, zero, word(loc, -4));
         rewriter.replaceOp(op, {*token, status});
+      } else if (isa<runtime::BufferReleaseOp>(op)) {
+        auto ticket =
+            call(loc, "__vrc_native_device_release", i32, op->getOperands());
+        if (failed(ticket))
+          return failure();
+        auto status = call(loc, "__vrc_native_device_wait", i32, *ticket);
+        if (failed(status))
+          return failure();
+        rewriter.replaceOp(op, *status);
       } else if (isa<runtime::AwaitOp, runtime::EventAsAsyncOp>(op)) {
         if (failed(lowerAwait(op, isa<runtime::EventAsAsyncOp>(op))))
           return failure();
@@ -210,9 +219,6 @@ struct NativeDeviceLowering {
           rewriter.replaceOp(cast, cast.getInputs());
       } else {
         StringRef name = llvm::TypeSwitch<Operation *, StringRef>(op)
-                             .Case<runtime::BufferReleaseOp>([](auto) {
-                               return "__vrc_native_device_release";
-                             })
                              .Case<runtime::BufferUploadOp>([](auto) {
                                return "__vrc_native_device_upload";
                              })

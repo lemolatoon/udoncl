@@ -1,6 +1,7 @@
 include("${PROJECT_SOURCE_DIR}/cmake/UdonCLTestOnnxRuntime.cmake")
 
-add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp)
+add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp
+  OnnxLinkedSessionsTest.cpp)
 target_compile_features(native-onnx-test PRIVATE cxx_std_20)
 target_link_libraries(native-onnx-test PRIVATE udoncl-device-test-support
   GTest::gtest_main UdonCLTest::ONNXRuntime LLVMSupport)

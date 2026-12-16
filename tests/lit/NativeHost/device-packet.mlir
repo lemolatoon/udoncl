@@ -14,7 +14,7 @@ module attributes {vrc.native_preserve_device_awaits} {
     %transfer = vrc.buffer_readback %output, %zero, %length, %host_offset : (!vrc.buffer, i32, i32, i32) -> !vrc.event
     %copied = vrc.await %transfer : (!vrc.event) -> i32
     %release = vrc.buffer_release %output : (!vrc.buffer) -> i32
-    return %copied : i32
+    return %release : i32
   }
 }
 
@@ -27,7 +27,9 @@ module attributes {vrc.native_preserve_device_awaits} {
 // CHECK: call @__vrc_native_device_wait
 // CHECK: call @__vrc_native_device_readback
 // CHECK: call @__vrc_native_device_wait
-// CHECK: call @__vrc_native_device_release
+// CHECK: %[[RELEASE_TICKET:.*]] = call @__vrc_native_device_release
+// CHECK-NEXT: %[[RELEASE_STATUS:.*]] = call @__vrc_native_device_wait(%[[RELEASE_TICKET]])
+// CHECK-NEXT: return %[[RELEASE_STATUS]] : i32
 // CHECK-NOT: !vrc.
 
 // SCHEDULED-LABEL: async.func @run

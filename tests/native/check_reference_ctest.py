@@ -7,6 +7,7 @@ import subprocess
 
 
 ONNX_CASES = {
+    "OnnxLinkedSessionsTest.ChainsTwoModelsAndRecreatesSession",
     "OnnxTest.DivideBroadcastInputs",
     "OnnxTest.DivideFusedProduct",
     "OnnxTest.DivideScalar",
