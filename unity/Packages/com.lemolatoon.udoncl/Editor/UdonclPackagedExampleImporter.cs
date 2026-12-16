@@ -79,8 +79,7 @@ namespace Lemolatoon.Udoncl.Editor
                 );
             PrepareValidationExample(SaxpyArchive, "saxpy_demo");
             // Prepare Public MNIST Validation already imported the CMake
-            // artifact the MNIST archive is packaged from (scripts/precommit.py
-            // checks that the archive is current), so only its controller is
+            // artifact the MNIST archive is packaged from, so only its controller is
             // added there; a fresh project imports the archive itself.
             const string mnistRoot = "Assets/udoncl-generated/generic_onnx_mnist";
             if (AssetDatabase.IsValidFolder(mnistRoot))
@@ -1175,7 +1174,9 @@ namespace Lemolatoon.Udoncl.Editor
             );
             if (!File.Exists(archivePath))
                 throw new FileNotFoundException(
-                    "The packaged example artifact is missing.",
+                    "The packaged example artifact is missing. Install a published UdonCL "
+                        + "package, or build the compiler and run the vpm-package CTest "
+                        + "to generate a local Unity package with examples.",
                     archivePath
                 );
 

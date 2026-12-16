@@ -27,7 +27,9 @@ def require(condition: bool, message: str) -> None:
 def archived_binding(archive_name: str):
     """The binding a bundled example archive installs on import."""
 
-    def load(package: Path) -> tuple[str, str, str]:
+    def load(package: Path, source_only: bool) -> tuple[str, str, str] | None:
+        if source_only:
+            return None
         archive = package / "Editor/Examples" / archive_name
         require(archive.is_file(), f"packaged example is missing: {archive_name}")
         with zipfile.ZipFile(archive) as bundle:
@@ -48,7 +50,7 @@ def archived_binding(archive_name: str):
 def fixture_binding(fixture_name: str):
     """The compile-only stand-in a Package Sample uses without its artifact."""
 
-    def load(package: Path) -> tuple[str, str, str]:
+    def load(package: Path, _source_only: bool) -> tuple[str, str, str]:
         fixture = package / "Tests/Editor/Fixtures" / fixture_name
         require(fixture.is_file(), f"sample binding fixture is missing: {fixture_name}")
         source = fixture.read_text(encoding="utf-8")
@@ -97,7 +99,7 @@ def require_sample_binding(script: Path, namespace: str, class_name: str, source
     )
 
 
-def validate(package: Path) -> dict:
+def validate(package: Path, *, source_only: bool = False) -> dict:
     package = package.resolve()
     require(package.is_dir(), f"package directory does not exist: {package}")
     manifest_path = package / "package.json"
@@ -134,9 +136,6 @@ def validate(package: Path) -> dict:
         "CHANGELOG.md",
         "LICENSE.md",
         "Editor/Udoncl.Editor.asmdef",
-        "Editor/Examples/onnx-mnist.zip.bytes",
-        "Editor/Examples/saxpy.zip.bytes",
-        "Editor/Examples/water-md.zip.bytes",
     ):
         require((package / relative).is_file(), f"required file is missing: {relative}")
     samples = {sample.get("path") for sample in manifest.get("samples", [])}
@@ -148,9 +147,9 @@ def validate(package: Path) -> dict:
             (package / relative / "README.md").is_file(),
             f"sample README is missing: {relative}",
         )
-        require_sample_binding(
-            package / relative / script, *binding_source(package)
-        )
+        binding = binding_source(package, source_only)
+        if binding is not None:
+            require_sample_binding(package / relative / script, *binding)
     license_text = (package / "LICENSE.md").read_text(encoding="utf-8")
     require(
         "GNU GENERAL PUBLIC LICENSE" in license_text and "Version 3" in license_text,
@@ -188,8 +187,13 @@ def main() -> None:
         type=Path,
         default=root / "unity/Packages/com.lemolatoon.udoncl",
     )
+    parser.add_argument(
+        "--source",
+        action="store_true",
+        help="Check source structure before generating example archives",
+    )
     args = parser.parse_args()
-    manifest = validate(args.package)
+    manifest = validate(args.package, source_only=args.source)
     print(f"vpm_package=valid name={manifest['name']} version={manifest['version']}")
 
 

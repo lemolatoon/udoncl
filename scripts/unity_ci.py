@@ -11,6 +11,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+from package_example_artifacts import staged_package_path
+
 
 TEST_ASSEMBLY = "Udoncl.Editor.Tests"
 UNITY_MCP_PACKAGE = "com.coplaydev.unity-mcp"
@@ -137,8 +139,9 @@ def prepare_cmake_unity_library(build: Path):
             "--test-dir",
             build,
             "--output-on-failure",
+            "--no-tests=error",
             "-R",
-            "^cmake-package-consumer$",
+            "^vpm-package$",
             "-j",
             "1",
         ]
@@ -234,7 +237,7 @@ def main():
     manifest = json.loads(manifest_original.decode("utf-8"))
     dependencies = manifest.setdefault("dependencies", {})
     dependencies["com.lemolatoon.udoncl"] = (
-        "file:" + (root / "unity/Packages/com.lemolatoon.udoncl").resolve().as_posix()
+        "file:" + staged_package_path(build).resolve().as_posix()
     )
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     environment = dict(os.environ)

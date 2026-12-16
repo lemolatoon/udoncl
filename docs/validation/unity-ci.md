@@ -45,8 +45,9 @@ MCP tools for the test and console checks.
 
 The driver generates fresh lowering output and the artifacts of the CMake
 package consumer test, including SAXPY, ONNX MNIST, the synthetic ONNX
-transformer and the tokenizer libraries, and checks that the packaged example
-archives are current. It runs the complete `Udoncl.Editor.Tests` EditMode
+transformer and the tokenizer libraries. It stages a Unity package containing
+the freshly built SAXPY, MNIST and Water MD examples and runs the complete
+`Udoncl.Editor.Tests` EditMode
 assembly without a class or method filter. Failed, skipped, or inconclusive
 tests fail the command. Newly registered tests therefore join the gate
 automatically.

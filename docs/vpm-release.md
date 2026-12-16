@@ -1,8 +1,8 @@
 # VPM release process
 
-The public Unity package is sourced only from
-`unity/Packages/com.lemolatoon.udoncl`. Compiler sources, Python tooling,
-generated model bundles, and build outputs are not part of the VPM archive.
+The public Unity package combines the contents of
+`unity/Packages/com.lemolatoon.udoncl` with the SAXPY, ONNX MNIST and Water MD
+example archives generated from the release commit.
 
 ## One-time GitHub configuration
 
@@ -18,26 +18,31 @@ The listing is published at
 
 ## Validate locally
 
-Run the dependency-free structural validator:
+Check the package source with the dependency-free structural validator:
 
 ```text
-python scripts/validate_vpm_package.py
+python scripts/validate_vpm_package.py --source
 ```
 
-When the VPM CLI is installed, also validate the actual VPM manifest:
+To generate the importable examples locally, build the compiler with the
+usual `udoncl` preset, then run:
 
 ```text
-vpm check package unity/Packages/com.lemolatoon.udoncl
+ctest --test-dir build/udoncl --output-on-failure -R "^vpm-package$"
+python scripts/validate_vpm_package.py build/udoncl/tests/vpm-package/com.lemolatoon.udoncl
 ```
 
-Add the local package to a disposable Worlds project before releasing:
+Use the generated directory for a local Unity Package Manager installation
+with examples. When the VPM CLI is installed, use the same path:
 
 ```text
-vpm add package unity/Packages/com.lemolatoon.udoncl -p path/to/WorldProject
+vpm check package build/udoncl/tests/vpm-package/com.lemolatoon.udoncl
+vpm add package build/udoncl/tests/vpm-package/com.lemolatoon.udoncl -p path/to/WorldProject
 ```
 
-The repository `python scripts/precommit.py` gate includes the structural VPM
-validation before its compiler and Unity tests.
+The example ZIPs live under the build directory. The background commit
+validation service checks the package source and tests Unity with a generated
+package from the same commit.
 
 ## Publish a version
 
@@ -48,10 +53,9 @@ validation before its compiler and Unity tests.
 4. Push the commit.
 5. Run **Build VPM Release** from the GitHub Actions tab.
 
-The release workflow validates the package, creates a zip whose root contains
-`package.json`, and publishes the zip plus the source manifest to a GitHub
-Release tagged with the version. A prerelease suffix such as `-beta.1` marks the
-GitHub Release as a prerelease.
+The release workflow builds the package examples, validates the assembled
+package, and publishes a ZIP whose root contains `package.json` alongside the
+standalone manifest. A suffix such as `-beta.1` marks a prerelease.
 
 Publishing or changing a GitHub Release triggers **Build VPM Listing**, which
 uses VRChat's official listing builder and deploys `Website` to GitHub Pages.

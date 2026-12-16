@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      vpm_release:
+        type: boolean
+        default: false
 jobs:
   vpm-package:
     runs-on: ubuntu-24.04
@@ -13,8 +18,9 @@ jobs:
         with:
           python-version: '3.12'
       - name: Validate VPM package
-        run: python scripts/validate_vpm_package.py
+        run: python scripts/validate_vpm_package.py --source
   format:
+    if: ${{ !inputs.vpm_release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -35,7 +41,7 @@ jobs:
       matrix:
         # The locked community SDK is built/tested with VS 2026 on windows-2025.
         # Older MSVC STL libraries cannot satisfy its __std_* references.
-        os: [ubuntu-24.04, windows-2025]
+        os: ${{ fromJSON(inputs.vpm_release && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -48,15 +54,17 @@ jobs:
       - name: Install pinned lit test runner
         run: python -m pip install -r scripts/requirements-test.txt
       - name: Restore pinned TinyLlama ONNX model
+        if: ${{ !inputs.vpm_release }}
         uses: actions/cache/restore@v4
         id: tinyllama-model
         with:
           path: .deps/models
           key: tinyllama-onnx-v1-${{ hashFiles('scripts/fetch_tinyllama_onnx.py', 'cmake/onnx-mlir-lock.json', 'cmake/llvm-lock.json', 'libraries/udononnxoperators/include/udononnxoperators.h') }}
       - name: Fetch pinned TinyLlama ONNX model
+        if: ${{ !inputs.vpm_release }}
         run: python scripts/fetch_tinyllama_onnx.py
       - name: Save pinned TinyLlama ONNX model
-        if: steps.tinyllama-model.outputs.cache-hit != 'true'
+        if: ${{ !inputs.vpm_release && steps.tinyllama-model.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: .deps/models
@@ -114,5 +122,24 @@ jobs:
           path: .deps/onnx-mlir
           key: ${{ steps.onnx-mlir.outputs.cache-primary-key }}
       - run: cmake --preset udoncl
-      - run: python scripts/build.py
-      - run: ctest --preset udoncl
+      - if: ${{ !inputs.vpm_release }}
+        run: python scripts/build.py
+      - if: ${{ !inputs.vpm_release }}
+        run: ctest --preset udoncl
+      - name: Build compiler tools for packaged examples
+        if: inputs.vpm_release
+        run: python scripts/build.py --target vrccl vrc-opt udoncl-onnx-frontend udonlibc udonhostutils
+      - name: Build the VPM package staging directory
+        if: inputs.vpm_release
+        run: ctest --test-dir build/udoncl --output-on-failure --no-tests=error -R '^vpm-package$'
+      - name: Archive the staging directory
+        if: inputs.vpm_release
+        run: tar -C build/udoncl/tests/vpm-package -cf build/vpm-package.tar com.lemolatoon.udoncl
+      - name: Upload the staged package
+        if: inputs.vpm_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpm-package
+          path: build/vpm-package.tar
+          if-no-files-found: error
+          overwrite: true

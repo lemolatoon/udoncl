@@ -43,7 +43,7 @@ Use **Tools → udoncl → Import Artifacts...** and select a compiler output di
 
 To try the runtime without first building the compiler repository, open
 **Tools → udoncl → Examples**. The menu contains C/OpenCL SAXPY, ONNX MNIST
-and Water MD. The package contains deterministic archives of these examples. The
+and Water MD. The published package contains archives of these examples. The
 Editor extracts an archive to a temporary directory, applies the same manifest
 validation and transaction-safe importer, and removes the temporary files
 after import. The imports generate their typed U# binding and finish the
@@ -60,6 +60,11 @@ methods are the only buffer transfers: the binding exposes no buffer IDs.
 Choose
 **Add after Compile** to place that binding prefab in the active scene
 automatically after the script reload.
+
+For a repository checkout, build the compiler and run
+`ctest --test-dir build/udoncl --output-on-failure -R "^vpm-package$"`.
+Install the resulting `build/udoncl/tests/vpm-package/com.lemolatoon.udoncl`
+directory as a local Unity package to use the example menus.
 
 It copies the manifest, `.uasm`, and shaders to stable asset paths, creates or updates one Material per device kernel, and creates an initial 256×1 linear RGBA32 particle texture plus two point-filtered, linear 256×1 RenderTextures. Each of 32 FCC particles occupies eight aligned float32 words: x, y, z, reserved, vx, vy, vz, reserved. The initial 2×2×2 conventional FCC cell has zero total momentum.
 

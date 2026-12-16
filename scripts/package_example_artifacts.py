@@ -1,4 +1,4 @@
-"""Build deterministic package archives for the importable user examples."""
+"""Stage a Unity package with deterministic archives for its examples."""
 
 from __future__ import annotations
 
@@ -6,22 +6,21 @@ import argparse
 import io
 import json
 from pathlib import Path
+import shutil
+import tempfile
 import zipfile
 
-
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE_EXAMPLES = ROOT / "unity/Packages/com.lemolatoon.udoncl/Editor/Examples"
-DEFAULT_SAXPY = (
-    ROOT
-    / "build/udoncl/tests/cmake-package/saxpy-consumer/udoncl/saxpy-unity-library/artifact"
-)
-DEFAULT_MNIST = (
-    ROOT / "build/udoncl/tests/cmake-package/onnx-mnist-consumer/udoncl/onnx-mnist/artifact"
-)
-# examples/water-md as the water-md-example-unity-library test builds it.
-DEFAULT_WATER_MD = (
-    ROOT
-    / "build/udoncl/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact"
+PACKAGE_NAME = "com.lemolatoon.udoncl"
+SOURCE_PACKAGE = ROOT / "unity/Packages" / PACKAGE_NAME
+EXAMPLE_DIRECTORY = Path("Editor/Examples")
+EXAMPLES = (
+    ("saxpy.zip.bytes", "saxpy_demo",
+     "cmake-package/saxpy-consumer/udoncl/saxpy-unity-library/artifact"),
+    ("onnx-mnist.zip.bytes", "generic_onnx_mnist",
+     "cmake-package/onnx-mnist-consumer/udoncl/onnx-mnist/artifact"),
+    ("water-md.zip.bytes", "water_md",
+     "water-md-example/unity/udoncl/water-md-unity-library/artifact"),
 )
 # Intermediate MLIR is a compiler diagnostic, not an input of the Unity
 # importer. Packaged examples drop it exactly like OMIT_INTERMEDIATE_IR does:
@@ -32,8 +31,8 @@ INTERMEDIATE_IR_PROGRAM_KEYS = ("ir", "async_ir", "udon_async_ir")
 def require_artifact(source: Path) -> None:
     if not (source / "manifest.json").is_file():
         raise SystemExit(
-            f"example artifact is missing: {source}; run python scripts/precommit.py "
-            "once to generate the source fixtures"
+            f"example artifact is missing: {source}; build the compiler, then run "
+            "ctest --test-dir <compiler build directory> --output-on-failure -R '^vpm-package$'"
         )
 
 
@@ -64,45 +63,56 @@ def archive_bytes(source: Path, program_name: str) -> bytes:
     return output.getvalue()
 
 
-def publish(source: Path, destination: Path, program_name: str, check: bool) -> None:
-    expected = archive_bytes(source.resolve(), program_name)
-    if check:
-        if not destination.is_file() or destination.read_bytes() != expected:
-            raise SystemExit(
-                f"packaged example is stale: {destination}; run "
-                "python scripts/package_example_artifacts.py"
+def staged_package_path(build: Path) -> Path:
+    return build / "tests/vpm-package" / PACKAGE_NAME
+
+
+def ignore_generated_examples(directory: str, names: list[str]) -> set[str]:
+    if Path(directory) == SOURCE_PACKAGE / EXAMPLE_DIRECTORY:
+        return {name for name in names if name.lower().endswith((".zip.bytes", ".zip.bytes.meta"))}
+    return set()
+
+
+def stage_package(build: Path, output: Path) -> None:
+    if output.is_symlink():
+        raise SystemExit(f"choose a staging directory instead of a symlink: {output}")
+    output = output.resolve()
+    if (output == SOURCE_PACKAGE or output in SOURCE_PACKAGE.parents
+        or SOURCE_PACKAGE in output.parents):
+        raise SystemExit(f"choose a staging path outside the source package: {output}")
+    marker = output.with_name(f".{output.name}.generated")
+    if output.exists() and not marker.is_file():
+        raise SystemExit(f"choose a new path or an existing staged package: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        stage = Path(temporary) / PACKAGE_NAME
+        shutil.copytree(SOURCE_PACKAGE, stage, symlinks=True, ignore=ignore_generated_examples)
+        for name, program, artifact in EXAMPLES:
+            destination = stage / EXAMPLE_DIRECTORY / name
+            destination.write_bytes(archive_bytes(build / "tests" / artifact, program))
+            metadata = name + ".meta"
+            shutil.copyfile(
+                ROOT / "scripts/package-example-metadata" / metadata,
+                destination.with_name(metadata),
             )
-        return
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(expected)
+        if output.exists():
+            shutil.rmtree(output)
+        stage.rename(output)
+        marker.touch()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--saxpy", type=Path, default=DEFAULT_SAXPY)
-    parser.add_argument("--mnist", type=Path, default=DEFAULT_MNIST)
-    parser.add_argument("--water-md", type=Path, default=DEFAULT_WATER_MD)
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build/udoncl")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Staging directory (default: <build-dir>/tests/vpm-package/com.lemolatoon.udoncl)",
+    )
     args = parser.parse_args()
-    publish(
-        args.saxpy,
-        PACKAGE_EXAMPLES / "saxpy.zip.bytes",
-        "saxpy_demo",
-        args.check,
-    )
-    publish(
-        args.mnist,
-        PACKAGE_EXAMPLES / "onnx-mnist.zip.bytes",
-        "generic_onnx_mnist",
-        args.check,
-    )
-    publish(
-        args.water_md,
-        PACKAGE_EXAMPLES / "water-md.zip.bytes",
-        "water_md",
-        args.check,
-    )
-    print("package_examples=valid" if args.check else "package_examples=updated")
+    output = args.output or staged_package_path(args.build_dir)
+    stage_package(args.build_dir.resolve(), output)
+    print(f"vpm_package=staged path={output.resolve()}")
 
 
 if __name__ == "__main__":

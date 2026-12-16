@@ -5,3 +5,5 @@ __pycache__/
 /.vs/
 /*.alf
 /.env
+/unity/Packages/com.lemolatoon.udoncl/Editor/Examples/*.zip.bytes
+/unity/Packages/com.lemolatoon.udoncl/Editor/Examples/*.zip.bytes.meta

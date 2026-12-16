@@ -1583,7 +1583,10 @@ add_test(NAME cmake-package-consumer
     --llvm-link "${VRC_TEST_LLVM_LINK}"
     --onnx-frontend $<TARGET_FILE:udoncl-onnx-frontend>
 )
-set_tests_properties(cmake-package-consumer PROPERTIES TIMEOUT 300)
+set_tests_properties(cmake-package-consumer PROPERTIES TIMEOUT 300
+  FIXTURES_SETUP cmake-package-artifacts)
+add_test(NAME generated-package-examples
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/package_examples.py")
 add_test(NAME cmake-finalized-artifact
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_finalized_artifact.py"
@@ -1727,6 +1730,12 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-example-unity-library PROPERTIES TIMEOUT 1800
     FIXTURES_SETUP water-md-example-artifact)
+  add_test(NAME vpm-package
+    COMMAND Python3::Interpreter
+      "${PROJECT_SOURCE_DIR}/scripts/package_example_artifacts.py"
+      --build-dir "${PROJECT_BINARY_DIR}")
+  set_tests_properties(vpm-package PROPERTIES TIMEOUT 300
+    FIXTURES_REQUIRED "cmake-package-artifacts;water-md-example-artifact")
   add_test(NAME water-md-host
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/boundary/water_md_host.py" host
@@ -1757,9 +1766,7 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       --output "${PROJECT_BINARY_DIR}/tests/water-md-example")
   set_tests_properties(water-md-liquid-slumps PROPERTIES TIMEOUT 1800
     FIXTURES_REQUIRED water-md-example-artifact)
-  # The Water MD Package Sample: the package bundles the current
-  # examples/water-md artifact, and the sample calls only what its
-  # generated binding declares.
+  # Check that the Water MD Package Sample uses the generated binding API.
   add_test(NAME water-md-sample
     COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_water_md_sample.py"

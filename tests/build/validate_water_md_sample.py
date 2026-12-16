@@ -1,12 +1,9 @@
 """Check the Water MD Package Sample against the examples/water-md artifact.
 
 The Package Sample (Samples~/Water MD) drives the generated binding of
-examples/water-md, which the package bundles as Editor/Examples/
-water-md.zip.bytes. Without Unity this test checks that:
+examples/water-md. Without Unity this test checks that:
 
-- the bundled archive is the current artifact (the stale check of
-  scripts/package_example_artifacts.py), and its binding is the one the
-  sample names;
+- the generated binding of the build artifact is the one the sample names;
 - every binding member the sample calls exists in the generated binding;
 - the sample marks a command in flight before it calls Start*, which may
   send the completion event before it returns;
@@ -26,31 +23,23 @@ import json
 from pathlib import Path
 import re
 import sys
-import zipfile
 
 
 ROOT = Path(sys.argv[1]).resolve()
 ARTIFACT = Path(sys.argv[2]).resolve()
 PACKAGE = ROOT / "unity/Packages/com.lemolatoon.udoncl"
 SAMPLE = PACKAGE / "Samples~/Water MD"
-ARCHIVE = PACKAGE / "Editor/Examples/water-md.zip.bytes"
 # The script GUID of UdonSharpProgramAsset in com.vrchat.worlds
 # (Integrations/UdonSharp/Editor/UdonSharpProgramAsset.cs.meta).
 UDONSHARP_PROGRAM_ASSET_SCRIPT = "c333ccfdd0cbdbc4ca30cef2dd6e6b9b"
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import package_example_artifacts  # noqa: E402
 import validate_vpm_package  # noqa: E402
 
 
-def check_archive():
-    # Raises SystemExit("packaged example is stale ...") unless the archive
-    # holds exactly this artifact.
-    package_example_artifacts.publish(ARTIFACT, ARCHIVE, "water_md", check=True)
-    assert (ARCHIVE.parent / (ARCHIVE.name + ".meta")).is_file()
-    with zipfile.ZipFile(ARCHIVE) as bundle:
-        program = json.loads(bundle.read("manifest.json").decode("utf-8"))["program"]
-        binding = bundle.read(program["binding_source"]).decode("utf-8")
+def check_binding():
+    program = json.loads((ARTIFACT / "manifest.json").read_text(encoding="utf-8"))["program"]
+    binding = (ARTIFACT / program["binding_source"]).read_text(encoding="utf-8")
     assert program["name"] == "water_md", program
     assert program["binding_class"] == "UdonclWaterMdBinding", program
     return binding
@@ -152,7 +141,7 @@ def check_package():
     manifest = json.loads((PACKAGE / "package.json").read_text(encoding="utf-8"))
     assert "Samples~/Water MD" in [sample["path"] for sample in manifest["samples"]]
     assert any(sample[0] == "Water MD" for sample in validate_vpm_package.SAMPLES)
-    validate_vpm_package.validate(PACKAGE)
+    validate_vpm_package.validate(PACKAGE, source_only=True)
     importer = (PACKAGE / "Editor/UdonclPackagedExampleImporter.cs").read_text(encoding="utf-8")
     assert '[MenuItem("Tools/udoncl/Examples/Import Water MD")]' in importer
     assert '"water-md.zip.bytes"' in importer
@@ -163,17 +152,16 @@ def check_package():
     assert '"UdonclWaterMdBinding"' in compilation
     precommit = (ROOT / "scripts/precommit.py").read_text(encoding="utf-8")
     assert "Assets/udoncl-generated/water_md/Bindings/UdonclWaterMdBinding.cs" in precommit
-    assert '"--water-md"' in precommit
 
 
 def main():
-    binding = check_archive()
+    binding = check_binding()
     script = check_sample_calls(binding)
     check_completion_order(script, binding)
     check_display(script)
     check_program_asset()
     check_package()
-    print(f"water_md_sample=valid archive_bytes={ARCHIVE.stat().st_size}")
+    print("water_md_sample=valid")
 
 
 if __name__ == "__main__":

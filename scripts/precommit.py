@@ -20,6 +20,7 @@ import threading
 import time
 
 from msvc_environment import ensure_msvc_environment
+from package_example_artifacts import staged_package_path
 
 from unity_ci import (
     LOWERING_TEST_CASES,
@@ -885,6 +886,7 @@ def run_unity_mcp_gate(
         raise RuntimeError(f"Unity validation scene path already exists: {validation_scene}")
     generated_before = tree_snapshot(generated)
     serialized_before = tree_snapshot(serialized)
+    unity_package = root / "unity/Packages/com.lemolatoon.udoncl"
     if prepare_standard_fixtures:
         extern_budget_fixture = root / EXTERN_ASYNC_BUDGET_FIXTURE
         if not extern_budget_fixture.is_dir():
@@ -905,40 +907,12 @@ def run_unity_mcp_gate(
             raise RuntimeError(f"Extern budget fixture is missing: {extern_budget_bundle}")
         unity_library = prepare_cmake_unity_library(build)
         assembly = prepare_fixtures(root, build, output)
-        # The Water MD Package Sample imports the bundled examples/water-md
-        # artifact, which water-md-example-unity-library builds.
-        run(
-            [
-                "ctest",
-                "--test-dir",
-                build,
-                "--output-on-failure",
-                "-R",
-                "^water-md-example-unity-library$",
-                "-j",
-                "1",
-            ]
-        )
-        run(
-            [
-            sys.executable,
-            root / "scripts/package_example_artifacts.py",
-            "--saxpy",
-            build
-            / "tests/cmake-package/saxpy-consumer/udoncl/saxpy-unity-library/artifact",
-            "--mnist",
-            build / "tests/cmake-package/onnx-mnist-consumer/udoncl/onnx-mnist/artifact",
-            "--water-md",
-            build / "tests/water-md-example/unity/udoncl/water-md-unity-library/artifact",
-            "--check",
-            ],
-            cwd=root,
-        )
+        unity_package = staged_package_path(build)
     manifest_original = manifest_path.read_bytes()
     lock_original = lock_path.read_bytes() if lock_path.is_file() else None
     manifest = json.loads(manifest_original.decode("utf-8"))
     manifest.setdefault("dependencies", {})["com.lemolatoon.udoncl"] = (
-        "file:" + (root / "unity/Packages/com.lemolatoon.udoncl").resolve().as_posix()
+        "file:" + unity_package.resolve().as_posix()
     )
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     environment = dict(os.environ)
@@ -1782,7 +1756,7 @@ def main():
             ],
             cwd=root,
         )
-        run([sys.executable, root / "scripts/validate_vpm_package.py"], cwd=root)
+        run([sys.executable, root / "scripts/validate_vpm_package.py", "--source"], cwd=root)
         if args.commit_snapshot:
             run(
                 [
