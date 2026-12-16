@@ -1,7 +1,19 @@
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+option(UDONCL_ENABLE_NATIVE_ONNX_TESTS
+  "Run Native Device comparisons with the pinned ONNX Runtime SDK" OFF)
+set(UDONCL_TRITON_PYTHON_EXECUTABLE "" CACHE STRING
+  "Python interpreter containing the pinned Triton and CPU PyTorch packages")
+set(UDONCL_TRITON_WSL_DISTRIBUTION "" CACHE STRING
+  "Optional Windows WSL distribution containing the Triton test interpreter")
 if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   add_subdirectory(native)
+elseif(UDONCL_ENABLE_NATIVE_ONNX_TESTS OR UDONCL_TRITON_PYTHON_EXECUTABLE)
+  message(FATAL_ERROR "Native reference tests require VRC_ENABLE_NATIVE_FRAGMENT_TESTS")
 endif()
+add_test(NAME onnxruntime-test-sdk
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnxruntime_test_sdk.py")
+set_tests_properties(onnxruntime-test-sdk PROPERTIES LABELS infrastructure)
 if(TARGET TritonIR)
   add_test(NAME triton-parse-ttir
     COMMAND "$<TARGET_FILE:vrc-opt>" "${CMAKE_CURRENT_SOURCE_DIR}/triton/vector_add.ttir")

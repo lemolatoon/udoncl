@@ -1,0 +1,16 @@
+include("${PROJECT_SOURCE_DIR}/cmake/UdonCLTestOnnxRuntime.cmake")
+
+add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp)
+target_compile_features(native-onnx-test PRIVATE cxx_std_20)
+target_link_libraries(native-onnx-test PRIVATE udoncl-device-test-support
+  GTest::gtest_main UdonCLTest::ONNXRuntime LLVMSupport)
+vrc_configure_target(native-onnx-test)
+add_dependencies(native-onnx-test vrccl udoncl-onnx-frontend VRCNativeHostRuntime)
+if(WIN32)
+  add_custom_command(TARGET native-onnx-test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "$<TARGET_FILE:UdonCLTest::ONNXRuntime>" "$<TARGET_FILE_DIR:native-onnx-test>"
+    VERBATIM)
+endif()
+gtest_add_tests(TARGET native-onnx-test TEST_LIST native_onnx_cases)
+set_tests_properties(${native_onnx_cases} PROPERTIES LABELS "native;onnx")

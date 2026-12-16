@@ -27,6 +27,7 @@ int main(int argc, char **argv) {
   float output[32];
   for (int32_t index = 0; index < 32; ++index)
     output[index] = user_kernel_result(index);
+  printf("virtual_frames=%u\n", udonclNativeDeviceVirtualFrames());
   udonclNativeDeviceClose();
 
   FILE *file = fopen(argv[3], "wb");

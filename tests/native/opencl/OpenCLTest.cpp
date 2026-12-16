@@ -38,7 +38,7 @@ protected:
     ASSERT_EQ(result.exitCode, 0) << result;
   }
 
-  void Build(const fs::path &artifact) {
+  void Build(const fs::path &artifact, const char *budget = nullptr) {
     const auto output = outputDirectory();
     const auto existing = sourceDirectory() / "tests/build/opencl_user_kernel";
     const auto host = output / "host.bc";
@@ -76,12 +76,25 @@ protected:
     result = Run(llvmLink(), {opencl.u8string(), memory.u8string(), "-o",
                               library.u8string()});
     ASSERT_EQ(result.exitCode, 0) << result;
-    result = Run(compiler(),
-                 {"--emit-linked-artifact", "--target=native",
-                  "--native-mode=all", "--host-llvm", host.u8string(),
-                  "--host-library-llvm", library.u8string(), "--device-llvm",
-                  device.u8string(), "--host-buffer-plan", plan.u8string(),
-                  "--omit-intermediate-ir", "-o", artifact.u8string()});
+    std::vector<std::string> artifactArgs = {"--emit-linked-artifact",
+                                             "--target=native",
+                                             "--native-mode=all",
+                                             "--host-llvm",
+                                             host.u8string(),
+                                             "--host-library-llvm",
+                                             library.u8string(),
+                                             "--device-llvm",
+                                             device.u8string(),
+                                             "--host-buffer-plan",
+                                             plan.u8string(),
+                                             "--omit-intermediate-ir",
+                                             "-o",
+                                             artifact.u8string()};
+    if (budget) {
+      artifactArgs.emplace_back("--device-work-budget");
+      artifactArgs.emplace_back(budget);
+    }
+    result = Run(compiler(), artifactArgs);
     ASSERT_EQ(result.exitCode, 0) << result;
   }
 };
@@ -128,6 +141,35 @@ TEST_F(OpenCLTest, RunsTwoUserKernelsWithIdenticalSyncAndAsyncResults) {
     EXPECT_TRUE(ExpectExact(asyncTensor, expected));
     EXPECT_TRUE(ExpectBitwiseEqual(asyncTensor, syncTensor));
   }
+}
+
+TEST_F(OpenCLTest, SchedulesUserKernelsAcrossVirtualFrames) {
+  const auto fixture = sourceDirectory() / "tests/native/opencl/main.c";
+  const auto output = outputDirectory();
+  const auto artifact = output / "artifact";
+  ASSERT_NO_FATAL_FAILURE(Build(artifact, "device_cost=1"));
+
+  const auto input = output / "input.bin";
+  const auto nativeOutput = output / "output.bin";
+  Tensor<float>({3}, {32, 1, 2}).Write(input);
+  const auto variant = artifact / "scheduled";
+  const auto executable = output / "scheduled.exe";
+  auto result = LinkNativeHost(variant, fixture, executable, true);
+  ASSERT_EQ(result.exitCode, 0) << result;
+  result = RunNativeHost(executable, {variant.u8string(), input.u8string(),
+                                      nativeOutput.u8string()});
+  ASSERT_EQ(result.exitCode, 0) << result;
+
+  std::vector<float> expected;
+  for (int index = 0; index < 32; ++index)
+    expected.push_back(2 * float(index + 1));
+  EXPECT_TRUE(ExpectExact(Tensor<float>::Read(nativeOutput, {32}),
+                          Tensor<float>({32}, expected)));
+  // Both draws exceed the single-unit Device budget and each closes one
+  // slice. Transfer completions alone do not advance the virtual clock.
+  EXPECT_TRUE(result.output == "virtual_frames=3\n" ||
+              result.output == "virtual_frames=3\r\n")
+      << result;
 }
 
 } // namespace

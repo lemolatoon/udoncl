@@ -3114,7 +3114,8 @@ publishNativeArtifacts(ModuleOp host, ModuleOp device, bool gatherProfile,
       return failure();
   }
   json::Object base = ::vrc::buildBoundaryManifest(host);
-  if (failed(describeFinalizedDevice(device, base)))
+  if (failed(describeFinalizedDevice(device, base)) ||
+      (device && failed(::vrc::addNativeGatherInputPitches(device, base))))
     return failure();
   (*base.getObject("target"))["platform"] = "native";
   (*base.getObject("device"))["buffers"] =
@@ -3147,6 +3148,10 @@ publishNativeArtifacts(ModuleOp host, ModuleOp device, bool gatherProfile,
       auto id = *record->getInteger("id");
       (*record)["hlsl"] = "kernels/kernel_" + std::to_string(id) + ".hlsl";
       record->erase("shader");
+      for (const auto *config : kernelConfigs)
+        if (config->getInteger("kernel_id") == id)
+          if (const auto *limits = config->getArray("buffer_word_limits"))
+            (*record)["buffer_word_limits"] = json::Array(*limits);
       if (auto logical = logicalOutputBytes.find(id);
           logical != logicalOutputBytes.end()) {
         json::Object *output = nullptr;

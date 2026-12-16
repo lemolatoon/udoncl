@@ -51,6 +51,28 @@ jobs:
           python-version: '3.12'
       - name: Install ONNX weight packer test dependency
         run: python -m pip install -r scripts/requirements-onnx.txt
+      - name: Install Native ONNX fixture dependencies
+        if: ${{ !inputs.vpm_release }}
+        run: python -m pip install -r scripts/requirements-native-onnx.txt
+      - name: Restore pinned Native ONNX Runtime CPU SDK
+        if: ${{ !inputs.vpm_release }}
+        uses: actions/cache/restore@v4
+        id: onnxruntime-test
+        with:
+          path: .deps/onnxruntime-test
+          key: onnxruntime-test-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('cmake/onnxruntime-test-lock.json', 'scripts/install_onnxruntime_test.py') }}
+      - name: Install pinned Native ONNX Runtime CPU SDK
+        if: ${{ !inputs.vpm_release && steps.onnxruntime-test.outputs.cache-hit != 'true' }}
+        run: python scripts/install_onnxruntime_test.py
+      - name: Validate Native ONNX Runtime CPU SDK
+        if: ${{ !inputs.vpm_release }}
+        run: python scripts/install_onnxruntime_test.py --check
+      - name: Save pinned Native ONNX Runtime CPU SDK
+        if: ${{ !inputs.vpm_release && steps.onnxruntime-test.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .deps/onnxruntime-test
+          key: ${{ steps.onnxruntime-test.outputs.cache-primary-key }}
       - name: Install pinned lit test runner
         run: python -m pip install -r scripts/requirements-test.txt
       - name: Restore pinned TinyLlama ONNX model
@@ -140,18 +162,25 @@ jobs:
         with:
           path: .deps/triton
           key: ${{ steps.triton.outputs.cache-primary-key }}
-      - name: Install Triton Python frontend
+      - name: Install Triton frontend and CPU interpreter dependencies
         if: ${{ !inputs.vpm_release && runner.os == 'Linux' }}
         shell: bash
         run: |
           version=$(python -c "import json; from pathlib import Path; print(json.loads(Path('cmake/triton-lock.json').read_text(encoding='utf-8'))['version'])")
-          python -m pip install "triton==$version"
+          python -m pip install "triton==$version" -r scripts/requirements-native-triton-cpu.txt
       - name: Configure compiler with Triton
         if: ${{ !inputs.vpm_release }}
-        run: cmake --preset udoncl -DUDONCL_ENABLE_TRITON=ON -DUDONCL_TEST_TRITON_PYTHON=${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
+        run: >-
+          cmake --preset udoncl -DUDONCL_ENABLE_TRITON=ON
+          -DUDONCL_ENABLE_NATIVE_ONNX_TESTS=ON
+          -DUDONCL_TEST_TRITON_PYTHON=${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
+          -DUDONCL_TRITON_PYTHON_EXECUTABLE=${{ runner.os == 'Linux' && 'python' || '' }}
       - name: Verify Triton test registration
         if: ${{ !inputs.vpm_release }}
         run: python tests/triton/check_ctest_coverage.py build/udoncl --native-fragment ${{ runner.os == 'Linux' && '--python-frontend' || '' }}
+      - name: Verify Native reference test registration
+        if: ${{ !inputs.vpm_release }}
+        run: python tests/native/check_reference_ctest.py build/udoncl ${{ runner.os == 'Linux' && '--triton' || '' }}
       - if: ${{ !inputs.vpm_release }}
         run: python scripts/build.py
       - if: ${{ !inputs.vpm_release }}

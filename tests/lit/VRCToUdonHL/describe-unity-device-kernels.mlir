@@ -127,7 +127,7 @@ module attributes {
 // word-texel input can address.
 
 // CHECK-LABEL: module attributes
-// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 3 : i64, max = 16384 : i64, min = 1 : i64}, {index = 4 : i64, max = 32 : i64, min = 1 : i64}, {index = 5 : i64, max = 128000 : i64, min = 1 : i64}, {index = 6 : i64, max = 2 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"], global_offset = [0, 0, 0], global_size = [32, 1, 1], input_words = [4096000, 32768], kernel = "udononnx_gather_axis0_f32", kernel_id = 242 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 32 : i64}]
+// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 3 : i64, max = 16384 : i64, min = 1 : i64}, {index = 4 : i64, max = 32 : i64, min = 1 : i64}, {index = 5 : i64, max = 128000 : i64, min = 1 : i64}, {index = 6 : i64, max = 2 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"], buffer_word_limits = [{buffer_arg = 1 : i64, ceil_divisor = 4 : i64, factors = [3], scale_factors = [6]}, {buffer_arg = 2 : i64, factors = [3]}], global_offset = [0, 0, 0], global_size = [32, 1, 1], input_words = [4096000, 32768], kernel = "udononnx_gather_axis0_f32", kernel_id = 242 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 32 : i64}]
 module {
   func.func @rotary(%cos: !vrc.buffer, %sin: !vrc.buffer, %positions: !vrc.buffer, %cos_out: !vrc.buffer, %sin_out: !vrc.buffer) {
     %words = arith.constant 32 : i32
@@ -165,7 +165,7 @@ module {
 // share the bounds of the embedding.
 
 // CHECK-LABEL: module attributes
-// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 3 : i64, max = 16384 : i64, min = 1 : i64}, {index = 4 : i64, max = 2048 : i64, min = 1 : i64}, {index = 5 : i64, max = 32000 : i64, min = 1 : i64}, {index = 6 : i64, max = 2 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"], global_offset = [0, 0, 0], global_size = [2048, 1, 1], input_words = [65536000, 32768], kernel = "udononnx_gather_axis0_f32", kernel_id = 242 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 2048 : i64}]
+// CHECK-SAME: vrc.unity_device_kernels = [{argument_bounds = [{index = 3 : i64, max = 16384 : i64, min = 1 : i64}, {index = 4 : i64, max = 2048 : i64, min = 1 : i64}, {index = 5 : i64, max = 32000 : i64, min = 1 : i64}, {index = 6 : i64, max = 2 : i64, min = 1 : i64}], argument_kinds = ["buffer", "buffer", "buffer", "i32", "i32", "i32", "i32"], buffer_word_limits = [{buffer_arg = 1 : i64, ceil_divisor = 4 : i64, factors = [3], scale_factors = [6]}, {buffer_arg = 2 : i64, factors = [3]}], global_offset = [0, 0, 0], global_size = [2048, 1, 1], input_words = [65536000, 32768], kernel = "udononnx_gather_axis0_f32", kernel_id = 242 : i64, local_size = [1, 1, 1], profile = "gather-f32", schema_version = 1 : i64, words = 2048 : i64}]
 module {
   func.func @embed(%table: !vrc.buffer, %small: !vrc.buffer, %tokens: !vrc.buffer, %hidden: !vrc.buffer, %rows: !vrc.buffer) {
     %words = arith.constant 2048 : i32

@@ -21,6 +21,7 @@ import time
 
 from msvc_environment import ensure_msvc_environment
 from package_example_artifacts import staged_package_path
+from precheck_native import prepare_native_reference_tests
 from precheck_triton import prepare_triton_sdk
 
 from unity_ci import (
@@ -1491,6 +1492,9 @@ def restage_original_paths(root: Path, staged_paths):
 
 def configure_commit_snapshot(root: Path, build: Path):
     triton_sdk = prepare_triton_sdk(root, build)
+    native_options, python_frontend, triton_reference = prepare_native_reference_tests(
+        root, build
+    )
     run(
         [
             "cmake",
@@ -1506,6 +1510,7 @@ def configure_commit_snapshot(root: Path, build: Path):
             "-DVRC_ENABLE_NATIVE_FRAGMENT_TESTS=ON",
             "-DUDONCL_ENABLE_TRITON=ON",
             f"-DUDONCL_TRITON_ROOT={triton_sdk}",
+            *native_options,
         ],
         cwd=root,
     )
@@ -1515,6 +1520,16 @@ def configure_commit_snapshot(root: Path, build: Path):
             root / "tests/triton/check_ctest_coverage.py",
             build,
             "--native-fragment",
+            *(["--python-frontend"] if python_frontend else []),
+        ],
+        cwd=root,
+    )
+    run(
+        [
+            sys.executable,
+            root / "tests/native/check_reference_ctest.py",
+            build,
+            *(["--triton"] if triton_reference else []),
         ],
         cwd=root,
     )

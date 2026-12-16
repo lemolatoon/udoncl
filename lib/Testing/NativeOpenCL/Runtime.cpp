@@ -225,8 +225,23 @@ void ResidentMemory::setPadWord(uint32_t handle, uint32_t pad) {
 void ResidentMemory::makeCurrent(Tracked &buffer) {
   if (buffer.memoryCurrent)
     return;
-  device->read(*buffer.texture, 0,
-               {reinterpret_cast<uint8_t *>(buffer.words), buffer.count * 4});
+  const size_t texelWords = buffer.texture->texelWords();
+  if (buffer.count % texelWords == 0) {
+    device->read(*buffer.texture, 0,
+                 {reinterpret_cast<uint8_t *>(buffer.words), buffer.count * 4});
+  } else {
+    // The last physical texel may contain padding outside the Host buffer.
+    const size_t fullTexels = buffer.count / texelWords;
+    if (fullTexels)
+      device->read(*buffer.texture, 0,
+                   {reinterpret_cast<uint8_t *>(buffer.words),
+                    fullTexels * texelWords * 4});
+    std::vector<uint32_t> last(texelWords);
+    device->read(*buffer.texture, fullTexels * texelWords,
+                 {reinterpret_cast<uint8_t *>(last.data()), texelWords * 4});
+    std::copy_n(last.data(), buffer.count % texelWords,
+                buffer.words + fullTexels * texelWords);
+  }
   buffer.memoryCurrent = true;
   ++counts.readbacks;
 }

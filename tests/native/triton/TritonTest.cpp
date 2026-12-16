@@ -1,0 +1,239 @@
+#include "ModelDeviceTest.h"
+#include "Tensor.h"
+
+#include <sstream>
+#include <stdexcept>
+
+namespace udoncl::testing {
+namespace {
+
+constexpr int words = 512;
+constexpr int block = 256;
+
+struct TritonKernel {
+  const char *source;
+  const char *name;
+  const char *signature;
+  const char *grid;
+  const char *bufferSizes;
+  const char *hostDefine;
+};
+
+class TritonTest : public ModelDeviceTest {
+protected:
+  void MaskedAdd(int count) {
+    const auto fixture = sourceDirectory() / "tests/native/triton";
+    const auto output = outputDirectory();
+    const auto x = output / "x.f32";
+    const auto y = output / "y.f32";
+    const auto initial = output / "initial.f32";
+    const auto reference = output / "reference.f32";
+    std::vector<float> xValues(words), yValues(words), initialValues(words);
+    auto &generator = random();
+    for (int i = 0; i < words; ++i) {
+      xValues[i] = static_cast<float>(int(generator() % 513) - 256) / 16;
+      yValues[i] = static_cast<float>(int(generator() % 513) - 256) / 16;
+      initialValues[i] = 1024.0f + i;
+    }
+    Tensor<float>({words}, std::move(xValues)).Write(x);
+    Tensor<float>({words}, std::move(yValues)).Write(y);
+    Tensor<float>({words}, std::move(initialValues)).Write(initial);
+
+    auto result = RunTriton(
+        {PythonPath(fixture / "masked_add_reference.py"), "--x", PythonPath(x),
+         "--y", PythonPath(y), "--initial-output", PythonPath(initial),
+         "--output", PythonPath(reference), "--count", std::to_string(count),
+         "--block-size", std::to_string(block)},
+        true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const TritonKernel kernel = {
+        "masked_add.py", "masked_add",  "*fp32,*fp32,*fp32,i32,256",
+        "2,1,1",         "512,512,512", ""};
+    RunAgainstReference(kernel, count, {words}, {x, y, initial});
+  }
+
+  void GuardedGather() {
+    const auto output = outputDirectory();
+    const auto input = output / "input.f32";
+    const auto indices = output / "indices.i32";
+    const std::vector<float> data = {100, 101, 102, 103, 104, 105, 106, 107,
+                                     108, 109, 110, 111, 112, 113, 114, 115};
+    const std::vector<int32_t> ids = {
+        0,  15, -1, 30, 1,  1,         2,         14, 16, 0,  4,
+        -2, 13, 7,  5,  11, INT32_MIN, INT32_MAX, 15, 0,  13, 6,
+        -2, 10, 9,  4,  16, 11,        5,         8,  7,  9};
+    Tensor<float>({16}, data).Write(input);
+    Tensor<int32_t>({32}, ids).Write(indices);
+    const auto reference = output / "reference.f32";
+    const auto script =
+        sourceDirectory() / "tests/native/triton/indirect_gather_reference.py";
+    const auto result = RunTriton({PythonPath(script), PythonPath(input),
+                                   PythonPath(indices), PythonPath(reference)},
+                                  true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const TritonKernel kernel = {"indirect_gather.py",
+                                 "guarded_indirect_gather",
+                                 "*fp32,*i32,*fp32,16",
+                                 "2,1,1",
+                                 "16,32,32",
+                                 "-DUDONCL_TEST_GUARDED_INDIRECT"};
+    RunAgainstReference(kernel, 1, {32}, {input, indices});
+  }
+
+  void RowSum(int count) {
+    const auto output = outputDirectory();
+    const auto input = output / "input.f32";
+    std::vector<float> data(3 * 259);
+    for (int row = 0; row < 3; ++row)
+      for (int column = 0; column < 259; ++column)
+        data[row * 259 + column] = 1000 * row + column;
+    Tensor<float>({3, 259}, std::move(data)).Write(input);
+    const auto script =
+        sourceDirectory() / "tests/native/triton/row_reduction_reference.py";
+    const auto result = RunTriton({PythonPath(script), PythonPath(input),
+                                   PythonPath(output / "reference.f32"),
+                                   "--count", std::to_string(count)},
+                                  true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const TritonKernel kernel = {"row_reduction.py",
+                                 "row_sum_kernel",
+                                 "*fp32,*fp32,i32,259,512",
+                                 "3,1,1",
+                                 "777,3",
+                                 "-DUDONCL_TEST_ROW_SUM"};
+    RunAgainstReference(kernel, count, {3}, {input});
+  }
+
+  void RowSquares() {
+    const auto output = outputDirectory();
+    const auto input = output / "input.f32";
+    std::vector<float> data(32 * 64);
+    for (int index = 0; index < 32 * 64; ++index)
+      data[index] = (index % 37) - 18;
+    Tensor<float>({32, 64}, std::move(data)).Write(input);
+    const auto script =
+        sourceDirectory() / "tests/native/triton/row_reduction_reference.py";
+    const auto result = RunTriton({PythonPath(script), PythonPath(input),
+                                   PythonPath(output / "reference.f32")},
+                                  true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const TritonKernel kernel = {
+        "row_reduction.py", "row_square_sum_kernel",
+        "*fp32,*fp32,64",   "32,1,1",
+        "2048,32",          "-DUDONCL_TEST_ROW_SQUARE_SUM"};
+    RunAgainstReference(kernel, 1, {32}, {input});
+  }
+
+private:
+  void RunAgainstReference(const TritonKernel &kernel, int count,
+                           const std::vector<size_t> &outputShape,
+                           const std::vector<std::filesystem::path> &inputs) {
+    const auto fixture = sourceDirectory() / "tests/native/triton";
+    const auto output = outputDirectory();
+    const auto ttir = output / "kernel.ttir";
+    const auto metadata = output / "launch.json";
+    auto result = RunTriton(
+        {PythonPath(sourceDirectory() / "scripts/triton/export_ttir.py"),
+         PythonPath(fixture / kernel.source), "--kernel-name", kernel.name,
+         "--signature", kernel.signature, "--grid", kernel.grid, "--output",
+         PythonPath(ttir), "--launch-metadata", PythonPath(metadata)},
+        false);
+    ASSERT_EQ(result.exitCode, 0) << result;
+
+    const auto device = output / "device.mlir";
+    result = Run(optimizer(),
+                 {ttir.string(),
+                  std::string("--vrc-lower-triton-to-gather=buffer-sizes=") +
+                      kernel.bufferSizes + " program-grid=" + kernel.grid,
+                  "-o", device.string()});
+    ASSERT_EQ(result.exitCode, 0) << result;
+
+    const auto launcher = output / "launcher.mlir";
+    result = Run(compiler(), {"--emit-user-kernel-launcher", metadata.string(),
+                              "--user-device-mlir", device.string(), "-o",
+                              launcher.string()});
+    ASSERT_EQ(result.exitCode, 0) << result;
+
+    const auto host = output / "host.bc";
+    std::vector<std::string> hostOptions;
+    if (*kernel.hostDefine)
+      hostOptions.push_back(kernel.hostDefine);
+    ASSERT_NO_FATAL_FAILURE(CompileHost(fixture / "host.c", host, hostOptions));
+    const auto headers = output / "headers";
+    const std::vector<std::string> deviceOptions = {
+        "--user-device-mlir", device.string(), "--host-link-library",
+        launcher.string()};
+    auto headerOptions = deviceOptions;
+    headerOptions.insert(
+        headerOptions.end(),
+        {"--emit-opencl-user-kernels", host.string(), "-o", headers.string()});
+    result = Run(compiler(), headerOptions);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const auto expected =
+        Tensor<float>::Read(output / "reference.f32", outputShape);
+    ASSERT_NO_FATAL_FAILURE(RunNativeModes(
+        host, deviceOptions, deviceOptions,
+        {"-include", (headers / "udoncl_aot_user_kernels.h").string()}, count,
+        expected.values().size(), inputs));
+    const auto sync =
+        Tensor<float>::Read(output / "sync-output.f32", outputShape);
+    const auto async =
+        Tensor<float>::Read(output / "async-output.f32", outputShape);
+    EXPECT_TRUE(ExpectBitwiseEqual(sync, expected)) << "Before async";
+    EXPECT_TRUE(ExpectBitwiseEqual(async, expected)) << "After async";
+    EXPECT_TRUE(ExpectBitwiseEqual(sync, async));
+  }
+
+  std::string PythonPath(const std::filesystem::path &path) {
+#ifdef UDONCL_TEST_WSL_DISTRIBUTION
+    const auto result = Run(UDONCL_TEST_WSL_EXECUTABLE,
+                            {"--distribution", UDONCL_TEST_WSL_DISTRIBUTION,
+                             "--exec", "wslpath", "-a", "-u", path.string()});
+    const auto end = result.output.find_first_of("\r\n");
+    if (result.exitCode != 0 || result.output.empty() || end == 0) {
+      std::ostringstream message;
+      message << result;
+      throw std::runtime_error(message.str());
+    }
+    return result.output.substr(0, end);
+#else
+    return path.string();
+#endif
+  }
+
+  ProcessResult RunTriton(const std::vector<std::string> &arguments,
+                          bool interpret) {
+    const std::string environment =
+        interpret ? "TRITON_INTERPRET=1" : "TRITON_INTERPRET=0";
+#ifdef UDONCL_TEST_WSL_DISTRIBUTION
+    std::vector<std::string> command = {
+        "--distribution", UDONCL_TEST_WSL_DISTRIBUTION, "--exec", "env",
+        environment,      UDONCL_TEST_TRITON_PYTHON};
+    command.insert(command.end(), arguments.begin(), arguments.end());
+    return Run(UDONCL_TEST_WSL_EXECUTABLE, command);
+#else
+    return Run(UDONCL_TEST_TRITON_PYTHON, arguments, 180, {environment});
+#endif
+  }
+};
+
+TEST_F(TritonTest, MaskedAddSingleLane) { MaskedAdd(1); }
+
+TEST_F(TritonTest, MaskedAddPartialSecondProgram) { MaskedAdd(259); }
+
+TEST_F(TritonTest, MaskedAddFullGrid) { MaskedAdd(512); }
+
+TEST_F(TritonTest, GuardedIndirectGather) { GuardedGather(); }
+
+TEST_F(TritonTest, RowSumEmpty) { RowSum(0); }
+
+TEST_F(TritonTest, RowSumOneColumn) { RowSum(1); }
+
+TEST_F(TritonTest, RowSumNearFull) { RowSum(258); }
+
+TEST_F(TritonTest, RowSumFull) { RowSum(259); }
+
+TEST_F(TritonTest, RowSquareSum) { RowSquares(); }
+
+} // namespace
+} // namespace udoncl::testing

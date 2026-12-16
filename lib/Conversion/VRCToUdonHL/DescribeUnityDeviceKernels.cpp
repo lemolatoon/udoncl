@@ -62,6 +62,15 @@ enum class SiteContract {
   GatherAxis0,
 };
 
+/// A guarded logical prefix in words. All operands name signed i32 kernel
+/// arguments. The physical draw may also zero padding on its output.
+struct BufferWordLimit {
+  unsigned bufferArg;
+  std::vector<unsigned> factors;
+  std::optional<unsigned> ceilDivisor = std::nullopt;
+  std::vector<unsigned> scaleFactors = {};
+};
+
 /// The Unity access contract of one UdonCL Device library kernel, which the
 /// OpenCL AOT intrinsic lowering dispatches by its fixed kernel id
 /// (LowerOpenCLAOTIntrinsics, OpenCLAOT.c `udoncl_kernel_id`). The bounds and
@@ -74,6 +83,7 @@ struct LibraryKernelContract {
   std::vector<ArgumentBound> bounds;
   std::optional<FragmentCost> fragmentCost;
   SiteContract site = SiteContract::Fixed;
+  std::vector<BufferWordLimit> bufferWordLimits = {};
 };
 
 const std::vector<LibraryKernelContract> &libraryKernelContracts() {
@@ -97,11 +107,23 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        "udonblas_arena_sgemm",
        {},
        {{3, 1, 16384}, {4, 1, 16384}, {5, 1, 8192}, {6, 0, 1}, {7, 0, 1}},
-       FragmentCost{0, {3, 4}, {{5, 2}}}},
+       FragmentCost{0, {3, 4}, {{5, 2}}},
+       SiteContract::Fixed,
+       // arena_sgemm.cl reads m*k and n*k words, with either transpose
+       // flag, and writes m*n meaningful words.
+       {{0, {3, 5}}, {1, {4, 5}}, {2, {3, 4}}}},
       {222, "udononnx_unary_f32", {}, {}, std::nullopt},
       {231, "udondnn_large_pooling_forward", {}, {}, std::nullopt},
       {232, "udondnn_large_convolution_forward", {}, {}, std::nullopt},
-      {233, "udondnn_large_activation_forward", {}, {}, std::nullopt},
+      // large_pointwise.cl masks the input and previous reads with words
+      // and zeroes the physical padding of its output.
+      {233,
+       "udondnn_large_activation_forward",
+       {},
+       {},
+       std::nullopt,
+       SiteContract::Fixed,
+       {{0, {3}}, {1, {3}}, {2, {3}}}},
       {234,
        "udondnn_large_op_tensor",
        {131072, 131072, 131072},
@@ -211,7 +233,10 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        {},
        {},
        std::nullopt,
-       SiteContract::GatherAxis0},
+       SiteContract::GatherAxis0,
+       // reindex.cl reads ceil(words / inner_words) indices, with each
+       // index occupying index_words words. The table keeps its full bound.
+       {{1, {3}, 4, {6}}, {2, {3}}}},
       {243, "udononnx_cast_i64_f32", {32768}, {{2, 1, 16384}}, std::nullopt},
       {244,
        "udononnx_equal_f32",
@@ -335,6 +360,71 @@ std::optional<int64_t> constantArgument(runtime::DispatchOp dispatch,
                     m_ConstantInt(&value)))
     return std::nullopt;
   return value.getSExtValue();
+}
+
+LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
+                                    const BufferWordLimit &limit,
+                                    uint64_t launchWords) {
+  ArrayAttr kinds = dispatch.getArgumentKinds();
+  auto hasKind = [&](unsigned index, StringRef kind) {
+    return index < kinds.size() &&
+           cast<StringAttr>(kinds[index]).getValue() == kind;
+  };
+  auto isI32 = [&](unsigned index) { return hasKind(index, "i32"); };
+  if (!hasKind(limit.bufferArg, "buffer") || limit.factors.empty() ||
+      !llvm::all_of(limit.factors, isI32) ||
+      !llvm::all_of(limit.scaleFactors, isI32) ||
+      (limit.ceilDivisor && !isI32(*limit.ceilDivisor)))
+    return dispatch.emitError(
+        "Device buffer word limit ABI does not match the kernel");
+
+  std::optional<uint64_t> product = 1;
+  auto multiply = [&](ArrayRef<unsigned> factors, int64_t minimum) {
+    for (unsigned index : factors) {
+      auto value = constantArgument(dispatch, index);
+      if (!value) {
+        product.reset();
+        continue;
+      }
+      if (*value < minimum) {
+        dispatch.emitError(
+            "Device buffer word limit has an invalid scalar factor");
+        return failure();
+      }
+      if (!product)
+        continue;
+      if (*value && *product > UINT64_MAX / uint64_t(*value)) {
+        dispatch.emitError("Device buffer word limit overflows");
+        return failure();
+      }
+      *product *= *value;
+    }
+    return success();
+  };
+  if (failed(multiply(limit.factors, 0)))
+    return failure();
+  if (limit.ceilDivisor) {
+    auto divisor = constantArgument(dispatch, *limit.ceilDivisor);
+    if (divisor && *divisor <= 0)
+      return dispatch.emitError(
+          "Device buffer word limit divisor is not positive");
+    if (!divisor)
+      product.reset();
+    else if (product)
+      *product = *product / *divisor + (*product % *divisor != 0);
+  }
+  if (failed(multiply(limit.scaleFactors, 1)))
+    return failure();
+  unsigned resource = llvm::count_if(
+      kinds.getValue().take_front(limit.bufferArg), [](Attribute kind) {
+        return cast<StringAttr>(kind).getValue() == "buffer";
+      });
+  if (product && *product > launchWords &&
+      cast<StringAttr>(dispatch.getResourceAccesses()[resource]).getValue() ==
+          "write")
+    return dispatch.emitError(
+        "guarded Device word count is outside its launch extent");
+  return success();
 }
 
 /// The capacity in bytes of every static Device allocation, by resource id.
@@ -641,6 +731,26 @@ struct DescribeUnityDeviceKernelsPass
       if (!inputWords.empty())
         entry.push_back(
             builder.getNamedAttr("input_words", integers(inputWords)));
+      if (!contract->bufferWordLimits.empty()) {
+        SmallVector<Attribute> limits;
+        for (const auto &limit : contract->bufferWordLimits) {
+          for (runtime::DispatchOp dispatch : kernelSites.dispatches)
+            if (failed(verifyBufferWordLimit(dispatch, limit, words)))
+              return failure();
+          SmallVector<NamedAttribute> fields{
+              builder.getNamedAttr("buffer_arg", integer(limit.bufferArg)),
+              builder.getNamedAttr("factors", integers(limit.factors))};
+          if (limit.ceilDivisor)
+            fields.push_back(builder.getNamedAttr("ceil_divisor",
+                                                  integer(*limit.ceilDivisor)));
+          if (!limit.scaleFactors.empty())
+            fields.push_back(builder.getNamedAttr(
+                "scale_factors", integers(limit.scaleFactors)));
+          limits.push_back(builder.getDictionaryAttr(fields));
+        }
+        entry.push_back(builder.getNamedAttr("buffer_word_limits",
+                                             builder.getArrayAttr(limits)));
+      }
       if (!bounds.empty()) {
         SmallVector<Attribute> values;
         for (const ArgumentBound &bound : bounds)

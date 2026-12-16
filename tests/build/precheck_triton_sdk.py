@@ -19,18 +19,29 @@ def check_snapshot_configuration(directory):
     checkout = directory / "checkout"
     build = directory / "build"
     triton = directory / "sdk"
+    reference_options = ["-DUDONCL_ENABLE_NATIVE_ONNX_TESTS=ON",
+                         "-DUDONCL_TRITON_PYTHON_EXECUTABLE=python"]
     with (
         patch.object(precommit, "prepare_triton_sdk", return_value=triton) as prepare,
+        patch.object(precommit, "prepare_native_reference_tests",
+                     return_value=(reference_options, True, True)) as references,
         patch.object(precommit, "run") as run,
     ):
         precommit.configure_commit_snapshot(checkout, build)
     configure = run.call_args_list[0].args[0]
     assert "-DUDONCL_ENABLE_TRITON=ON" in configure, configure
     assert f"-DUDONCL_TRITON_ROOT={triton}" in configure, configure
+    assert all(option in configure for option in reference_options), configure
     prepare.assert_called_once_with(checkout, build)
+    references.assert_called_once_with(checkout, build)
     assert run.call_args_list[1:] == [
         call(
-            [sys.executable, checkout / "tests/triton/check_ctest_coverage.py", build, "--native-fragment"],
+            [sys.executable, checkout / "tests/triton/check_ctest_coverage.py", build,
+             "--native-fragment", "--python-frontend"],
+            cwd=checkout,
+        ),
+        call(
+            [sys.executable, checkout / "tests/native/check_reference_ctest.py", build, "--triton"],
             cwd=checkout,
         )
     ], run.call_args_list

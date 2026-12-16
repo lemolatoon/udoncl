@@ -141,22 +141,38 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
   require(u32(descriptor.getInteger("scalar_payload_bytes")) ==
               gather.scalarCount * 4,
           "Invalid Native Device scalar payload size");
+  const auto scalarIndex = [&](std::optional<int64_t> value) {
+    const uint32_t index = u32(value);
+    require(index < args.size() &&
+                args[index].getAsObject()->getString("kind") == "i32",
+            "Native Device word limits require a signed integer argument");
+    return index;
+  };
+  const auto setWordLimit = [&](uint32_t index, BufferWordLimit limit) {
+    require(kernel.isGather && index < kernel.args.size() &&
+                kernel.args[index].kind != KernelArgument::Scalar &&
+                !kernel.args[index].wordLimit && !limit.factors.empty(),
+            "Invalid Native Device buffer word limit");
+    kernel.args[index].wordLimit.emplace(std::move(limit));
+  };
   if (const auto *guard = value.get("guarded_word_prefix")) {
     const auto &metadata = object(guard->getAsObject());
-    const uint32_t count = u32(metadata.getInteger("count_arg"));
-    const auto &buffers = array(metadata.getArray("buffer_args"));
-    require(kernel.isGather && count < args.size() &&
-                args[count].getAsObject()->getString("kind") == "i32" &&
-                !buffers.empty(),
-            "Invalid Native Device guarded count argument");
-    kernel.guardedCountArgument = count;
-    for (const auto &binding : buffers) {
-      const uint32_t index = u32(binding.getAsInteger());
-      require(index < kernel.args.size() &&
-                  kernel.args[index].kind != KernelArgument::Scalar &&
-                  !kernel.args[index].usesGuardedPrefix,
-              "Invalid Native Device guarded buffer argument");
-      kernel.args[index].usesGuardedPrefix = true;
+    const uint32_t count = scalarIndex(metadata.getInteger("count_arg"));
+    for (const auto &binding : array(metadata.getArray("buffer_args")))
+      setWordLimit(u32(binding.getAsInteger()), {{count}, std::nullopt, {}});
+  }
+  if (const auto *limits = value.get("buffer_word_limits")) {
+    for (const auto &entry : array(limits->getAsArray())) {
+      const auto &metadata = object(entry.getAsObject());
+      BufferWordLimit limit;
+      for (const auto &factor : array(metadata.getArray("factors")))
+        limit.factors.push_back(scalarIndex(factor.getAsInteger()));
+      if (metadata.get("ceil_divisor"))
+        limit.ceilDivisor = scalarIndex(metadata.getInteger("ceil_divisor"));
+      if (const auto *scale = metadata.get("scale_factors"))
+        for (const auto &factor : array(scale->getAsArray()))
+          limit.scaleFactors.push_back(scalarIndex(factor.getAsInteger()));
+      setWordLimit(u32(metadata.getInteger("buffer_arg")), std::move(limit));
     }
   }
   if (kernel.isGather) {
@@ -227,6 +243,53 @@ DeviceArtifact readDeviceArtifact(const std::filesystem::path &directory) {
     for (const auto &tensor : *tensors)
       result.tensors.push_back(readTensor(root, object(tensor.getAsObject())));
   return result;
+}
+
+std::optional<uint32_t>
+requiredBufferBytes(const KernelArgument &argument,
+                    const std::vector<uint32_t> &packet) {
+  if (!argument.wordLimit)
+    return argument.requiredBytes;
+  const auto &limit = *argument.wordLimit;
+  const auto signedWord = [&](uint32_t index) -> std::optional<uint32_t> {
+    if (index >= packet.size() || packet[index] > INT32_MAX)
+      return std::nullopt;
+    return packet[index];
+  };
+  const auto product = [&](const std::vector<uint32_t> &factors,
+                           uint64_t words) -> std::optional<uint64_t> {
+    bool zero = words == 0;
+    bool overflow = false;
+    for (uint32_t index : factors) {
+      const auto value = signedWord(index);
+      if (!value)
+        return std::nullopt;
+      if (!*value)
+        zero = true;
+      else if (words > UINT64_MAX / *value)
+        overflow = true;
+      else
+        words *= *value;
+    }
+    if (zero)
+      return 0;
+    if (overflow)
+      return std::nullopt;
+    return words;
+  };
+  auto words = product(limit.factors, 1);
+  if (!words)
+    return std::nullopt;
+  if (limit.ceilDivisor) {
+    const auto divisor = signedWord(*limit.ceilDivisor);
+    if (!divisor || !*divisor)
+      return std::nullopt;
+    *words = *words / *divisor + (*words % *divisor != 0);
+  }
+  words = product(limit.scaleFactors, *words);
+  if (!words || *words > argument.requiredBytes / 4)
+    return std::nullopt;
+  return uint32_t(*words * 4);
 }
 
 } // namespace vrc::native_host

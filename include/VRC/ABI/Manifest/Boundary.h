@@ -7,6 +7,10 @@ namespace vrc {
 // Validates both lowered sides, including descriptor and launch contracts.
 mlir::LogicalResult verifyHostDeviceBoundary(mlir::ModuleOp module);
 llvm::json::Object buildBoundaryManifest(mlir::ModuleOp module);
+// Describe the verified texture addressing of each read-only gather argument.
+// A Native artifact's renderer materializes one texture per input pitch.
+mlir::LogicalResult addNativeGatherInputPitches(mlir::ModuleOp module,
+                                                llvm::json::Object &manifest);
 // Recomputes the fingerprint after artifact-specific public binding metadata,
 // such as whole-buffer U# accessors, has been added to the manifest.
 void refreshPublicABIFingerprint(llvm::json::Object &manifest);

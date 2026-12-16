@@ -16,6 +16,7 @@ target_include_directories(udoncl-device-test-support PUBLIC
 target_link_libraries(udoncl-device-test-support PUBLIC GTest::gtest
   PRIVATE LLVMSupport)
 vrc_configure_target(udoncl-device-test-support)
+file(TO_CMAKE_PATH "${Python3_EXECUTABLE}" native_test_python)
 target_compile_definitions(udoncl-device-test-support PRIVATE
   UDONCL_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
   UDONCL_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
@@ -26,7 +27,7 @@ target_compile_definitions(udoncl-device-test-support PRIVATE
   UDONCL_TEST_CLANG="${LLVM_TOOLS_BINARY_DIR}/clang${CMAKE_EXECUTABLE_SUFFIX}"
   UDONCL_TEST_LLVM_LINK="${LLVM_TOOLS_BINARY_DIR}/llvm-link${CMAKE_EXECUTABLE_SUFFIX}"
   UDONCL_TEST_CMAKE="${CMAKE_COMMAND}"
-  UDONCL_TEST_PYTHON="${Python3_EXECUTABLE}"
+  UDONCL_TEST_PYTHON="${native_test_python}"
   UDONCL_TEST_NATIVE_RUNTIME="$<TARGET_FILE:VRCNativeHostRuntime>"
   UDONCL_TEST_NATIVE_LINK_LIBRARY="$<TARGET_LINKER_FILE:VRCNativeHostRuntime>"
   UDONCL_TEST_ASYNC_RUNTIME="$<TARGET_FILE:mlir_async_runtime>"
@@ -53,3 +54,29 @@ if(WIN32)
 endif()
 
 add_subdirectory(opencl)
+
+if(UDONCL_ENABLE_NATIVE_ONNX_TESTS OR UDONCL_TRITON_PYTHON_EXECUTABLE)
+  target_sources(udoncl-device-test-support PRIVATE support/ModelDeviceTest.cpp)
+endif()
+if(UDONCL_ENABLE_NATIVE_ONNX_TESTS)
+  add_subdirectory(onnx)
+endif()
+if(UDONCL_TRITON_PYTHON_EXECUTABLE)
+  if(NOT TARGET VRCTritonToGather)
+    message(FATAL_ERROR "The Native Triton reference tests require the Triton SDK")
+  endif()
+  if(UDONCL_TRITON_WSL_DISTRIBUTION)
+    if(NOT WIN32)
+      message(FATAL_ERROR "A Triton WSL distribution requires Windows")
+    endif()
+  elseif(IS_ABSOLUTE "${UDONCL_TRITON_PYTHON_EXECUTABLE}")
+    if(NOT EXISTS "${UDONCL_TRITON_PYTHON_EXECUTABLE}")
+      message(FATAL_ERROR "Missing Triton interpreter: ${UDONCL_TRITON_PYTHON_EXECUTABLE}")
+    endif()
+  else()
+    find_program(triton_reference_python
+      NAMES "${UDONCL_TRITON_PYTHON_EXECUTABLE}" NO_CACHE REQUIRED)
+    set(UDONCL_TRITON_PYTHON_EXECUTABLE "${triton_reference_python}")
+  endif()
+  add_subdirectory(triton)
+endif()

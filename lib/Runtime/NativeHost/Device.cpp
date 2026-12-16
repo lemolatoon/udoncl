@@ -8,6 +8,7 @@
 #define CL_TARGET_OPENCL_VERSION 120
 #include <CL/cl.h>
 
+#include <atomic>
 #include <charconv>
 #include <condition_variable>
 #include <cstdio>
@@ -144,6 +145,13 @@ public:
                const std::vector<uint8_t> &pattern);
   bool hasArguments(uint32_t kernel, uint32_t count) const;
   int32_t dispatch(uint32_t id, const std::vector<uint32_t> &args);
+  uint32_t virtualFrames() const { return frames.load(); }
+  int32_t checkpoint() {
+    if (frames.load() == UINT32_MAX)
+      return CL_OUT_OF_RESOURCES;
+    ++frames;
+    return 0;
+  }
 
 private:
   struct Work {
@@ -168,6 +176,7 @@ private:
   std::unordered_map<int32_t, std::shared_ptr<Ticket>> tickets;
   std::deque<Work> queue;
   uint32_t nextBuffer = 1, nextTicket = 1;
+  std::atomic<uint32_t> frames{1};
   bool stopping = false;
   std::thread worker;
 };
@@ -364,8 +373,6 @@ bool Device::hasArguments(uint32_t kernel, uint32_t count) const {
 
 int32_t Device::dispatch(uint32_t id, const std::vector<uint32_t> &args) {
   const auto &kernel = kernels.at(id);
-  const uint32_t activeWords =
-      kernel.guardedCountArgument ? args[*kernel.guardedCountArgument] : 0;
   std::vector<uint32_t> inputs;
   std::vector<uint8_t> scalars;
   uint32_t output = 0;
@@ -376,11 +383,23 @@ int32_t Device::dispatch(uint32_t id, const std::vector<uint32_t> &args) {
       for (unsigned byte = 0; byte < 4; ++byte)
         scalars.push_back(uint8_t(value >> (byte * 8)));
     } else {
-      if (arg.usesGuardedPrefix && activeWords > arg.requiredBytes / 4)
+      const auto requiredBytes = requiredBufferBytes(arg, args);
+      if (!requiredBytes)
         return CL_INVALID_VALUE;
-      const uint32_t requiredBytes =
-          arg.usesGuardedPrefix ? activeWords * 4 : arg.requiredBytes;
-      buffer(value, 0, requiredBytes, arg.kind == KernelArgument::Output);
+      try {
+        buffer(value, 0, *requiredBytes, arg.kind == KernelArgument::Output);
+      } catch (int32_t status) {
+        const auto found = buffers.find(value);
+        const uint32_t available =
+            found == buffers.end() ? 0 : found->second.size;
+        std::fprintf(
+            stderr,
+            "Native Device kernel %u (%s) argument %zu requires %u bytes, "
+            "has %u bytes (status %d)\n",
+            id, kernel.gather.name.c_str(), index, *requiredBytes, available,
+            status);
+        return status;
+      }
       if (arg.kind == KernelArgument::Output)
         output = value;
       else
@@ -451,6 +470,12 @@ extern "C" void udonclNativeDeviceClose(void) {
   }
   if (device)
     device->stop();
+}
+
+extern "C" uint32_t udonclNativeDeviceVirtualFrames(void) {
+  if (auto device = current())
+    return device->virtualFrames();
+  return 0;
 }
 
 extern "C" uint32_t __vrc_native_device_allocate(uint32_t, uint32_t bytes) {
@@ -566,5 +591,5 @@ extern "C" int32_t __vrc_native_device_flush(void) {
 }
 
 extern "C" int32_t __vrc_native_device_checkpoint(void) {
-  return submit([](Device &) { return 0; });
+  return submit([](Device &device) { return device.checkpoint(); });
 }

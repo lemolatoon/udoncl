@@ -1,0 +1,185 @@
+#include "../support/FixtureABI.h"
+#define CL_TARGET_OPENCL_VERSION 120
+#include <CL/cl.h>
+#include <udoncl/export.h>
+
+UDONCL_PROGRAM("native_triton_test");
+
+#if defined(UDONCL_TEST_GUARDED_INDIRECT)
+extern cl_int guarded_indirect_gather_launch(cl_program program,
+                                             cl_command_queue queue, cl_mem x,
+                                             cl_mem y, cl_mem output);
+#define X_WORDS 16
+#define Y_WORDS 32
+#define OUTPUT_WORDS 32
+#elif defined(UDONCL_TEST_ROW_SUM)
+extern cl_int row_sum_kernel_launch(cl_program program, cl_command_queue queue,
+                                    cl_mem x, cl_mem output, cl_int count);
+#define X_WORDS (3 * 259)
+#define OUTPUT_WORDS 3
+#elif defined(UDONCL_TEST_ROW_SQUARE_SUM)
+extern cl_int row_square_sum_kernel_launch(cl_program program,
+                                           cl_command_queue queue, cl_mem x,
+                                           cl_mem output);
+#define X_WORDS (32 * 64)
+#define OUTPUT_WORDS 32
+#else
+extern cl_int masked_add_launch(cl_program program, cl_command_queue queue,
+                                cl_mem x, cl_mem y, cl_mem output,
+                                cl_int count);
+#define X_WORDS 512
+#define Y_WORDS 512
+#define OUTPUT_WORDS 512
+#define MASKED_ADD
+#endif
+
+static const char source[] = "Triton Device test";
+static uint32_t x_words[X_WORDS], output_words[OUTPUT_WORDS];
+#ifdef Y_WORDS
+static uint32_t y_words[Y_WORDS];
+static cl_mem y;
+#endif
+static cl_context context;
+static cl_command_queue queue;
+static cl_program program;
+static cl_mem x, output;
+
+UDONCL_EXPORT cl_int fixture_set_input(cl_int port, cl_int index,
+                                       uint32_t word) {
+  if (index < 0)
+    return CL_INVALID_VALUE;
+  switch (port) {
+  case 0:
+    if (index >= X_WORDS)
+      return CL_INVALID_VALUE;
+    x_words[index] = word;
+    break;
+#ifdef Y_WORDS
+  case 1:
+    if (index >= Y_WORDS)
+      return CL_INVALID_VALUE;
+    y_words[index] = word;
+    break;
+#endif
+#ifdef MASKED_ADD
+  case 2:
+    if (index >= OUTPUT_WORDS)
+      return CL_INVALID_VALUE;
+    output_words[index] = word;
+    break;
+#endif
+  default:
+    return CL_INVALID_VALUE;
+  }
+  return CL_SUCCESS;
+}
+
+UDONCL_EXPORT uint32_t fixture_get_output(cl_int index) {
+  return output_words[index];
+}
+
+static cl_int release(cl_int status) {
+  if (program) {
+    clReleaseProgram(program);
+    program = 0;
+  }
+  if (output) {
+    clReleaseMemObject(output);
+    output = 0;
+  }
+#ifdef Y_WORDS
+  if (y) {
+    clReleaseMemObject(y);
+    y = 0;
+  }
+#endif
+  if (x) {
+    clReleaseMemObject(x);
+    x = 0;
+  }
+  if (queue) {
+    clReleaseCommandQueue(queue);
+    queue = 0;
+  }
+  if (context) {
+    clReleaseContext(context);
+    context = 0;
+  }
+  return status;
+}
+
+UDONCL_EXPORT cl_int fixture_run(cl_int count) {
+#ifdef MASKED_ADD
+  if (count <= 0 || count > 512)
+    return CL_INVALID_VALUE;
+#elif defined(UDONCL_TEST_ROW_SUM)
+  if (count < 0 || count > 259)
+    return CL_INVALID_VALUE;
+#else
+  (void)count;
+#endif
+  cl_platform_id platform = 0;
+  cl_device_id device = 0;
+  cl_int status = clGetPlatformIDs(1, &platform, 0);
+  if (status != CL_SUCCESS)
+    return status;
+  status = clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, &device, 0);
+  if (status != CL_SUCCESS)
+    return status;
+  context = clCreateContext(0, 1, &device, 0, 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+  queue = clCreateCommandQueue(context, device, 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+  x = clCreateBuffer(context, CL_MEM_READ_ONLY, sizeof(x_words), 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+#ifdef Y_WORDS
+  y = clCreateBuffer(context, CL_MEM_READ_ONLY, sizeof(y_words), 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+#endif
+  output = clCreateBuffer(context, CL_MEM_READ_WRITE, sizeof(output_words), 0,
+                          &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+
+  status = clEnqueueWriteBuffer(queue, x, CL_TRUE, 0, sizeof(x_words), x_words,
+                                0, 0, 0);
+  if (status != CL_SUCCESS)
+    return release(status);
+#ifdef Y_WORDS
+  status = clEnqueueWriteBuffer(queue, y, CL_TRUE, 0, sizeof(y_words), y_words,
+                                0, 0, 0);
+  if (status != CL_SUCCESS)
+    return release(status);
+#endif
+#ifdef MASKED_ADD
+  status = clEnqueueWriteBuffer(queue, output, CL_TRUE, 0, sizeof(output_words),
+                                output_words, 0, 0, 0);
+  if (status != CL_SUCCESS)
+    return release(status);
+#endif
+  const char *program_source = source;
+  program = clCreateProgramWithSource(context, 1, &program_source, 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+  status = clBuildProgram(program, 0, 0, 0, 0, 0);
+  if (status != CL_SUCCESS)
+    return release(status);
+#if defined(UDONCL_TEST_GUARDED_INDIRECT)
+  status = guarded_indirect_gather_launch(program, queue, x, y, output);
+#elif defined(UDONCL_TEST_ROW_SUM)
+  status = row_sum_kernel_launch(program, queue, x, output, count);
+#elif defined(UDONCL_TEST_ROW_SQUARE_SUM)
+  status = row_square_sum_kernel_launch(program, queue, x, output);
+#else
+  status = masked_add_launch(program, queue, x, y, output, count);
+#endif
+  if (status != CL_SUCCESS)
+    return release(status);
+  status = clEnqueueReadBuffer(queue, output, CL_TRUE, 0, sizeof(output_words),
+                               output_words, 0, 0, 0);
+  return release(status);
+}

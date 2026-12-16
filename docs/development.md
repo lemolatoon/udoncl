@@ -300,6 +300,39 @@ ctest --preset udoncl -R "^triton-"
 The Linux and Windows CI builds both require and validate the native SDK.
 Linux CI also runs the Python frontend tests.
 
+### Native ONNX and Triton numerical references
+
+Install the test-only ONNX Runtime CPU SDK and the Python ONNXScript fixture
+dependencies into the environment used to configure CMake.
+
+```text
+python scripts/install_onnxruntime_test.py
+python -m pip install -r scripts/requirements-native-onnx.txt
+cmake --preset udoncl -DUDONCL_ENABLE_NATIVE_ONNX_TESTS=ON
+python scripts/build.py
+ctest --preset udoncl -R '^OnnxTest[.]'
+```
+
+The CPU SDK is verified against `cmake/onnxruntime-test-lock.json` and installed
+under `.deps/onnxruntime-test`. Run `python scripts/install_onnxruntime_test.py
+--check` to verify existing files. Set `UDONCL_ONNXRUNTIME_TEST_ROOT` for an
+alternate SDK prefix.
+
+For the Native Triton tests, install the pinned Triton wheel from
+[Triton Python to TTIR](../scripts/triton/README.md) and the CPU dependencies from
+`scripts/requirements-native-triton-cpu.txt` into one Python environment. Pass
+its interpreter as `-DUDONCL_TRITON_PYTHON_EXECUTABLE=<path>` when configuring.
+For a Windows build with a Linux Python environment, set
+`-DUDONCL_TRITON_WSL_DISTRIBUTION=<distribution>` and pass the interpreter's
+absolute path inside that distribution. Run the configured cases with
+`ctest --preset udoncl -R '^TritonTest[.]'`.
+
+Each test generates its model or TTIR, compiles the C Host and Device shader,
+and runs both Native async-lowering checkpoints with the same inputs. They use
+D3D11 WARP on Windows and Vulkan lavapipe on Linux. C++ ONNX Runtime and the CPU
+Triton interpreter supply the expected values. Artifacts, tensors and process
+logs stay under `build/udoncl/test-output` for each case.
+
 ## Commit validation service
 
 Commit validation runs in the background against every exact commit SHA. The

@@ -1,0 +1,66 @@
+"""Check that configured Native reference cases will run in CTest."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+
+ONNX_CASES = {
+    "OnnxTest.DivideBroadcastInputs",
+    "OnnxTest.DivideFusedProduct",
+    "OnnxTest.DivideScalar",
+    "OnnxTest.ErfBothRegions",
+    "OnnxTest.ErfSmallAndBoundary",
+    "OnnxTest.ErfSpecialValues",
+    "OnnxTest.Gelu",
+    "OnnxTest.MatMulRelu",
+}
+
+CORE_CASES = {
+    "OpenCLTest.RunsTwoUserKernelsWithIdenticalSyncAndAsyncResults",
+    "OpenCLTest.SchedulesUserKernelsAcrossVirtualFrames",
+}
+
+TRITON_CASES = {
+    "TritonTest.GuardedIndirectGather",
+    "TritonTest.MaskedAddSingleLane",
+    "TritonTest.MaskedAddPartialSecondProgram",
+    "TritonTest.MaskedAddFullGrid",
+    "TritonTest.RowSumEmpty",
+    "TritonTest.RowSumOneColumn",
+    "TritonTest.RowSumNearFull",
+    "TritonTest.RowSumFull",
+    "TritonTest.RowSquareSum",
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build_dir", type=Path)
+    parser.add_argument("--triton", action="store_true")
+    args = parser.parse_args()
+    manifest = json.loads(subprocess.check_output(
+        ["ctest", "--test-dir", str(args.build_dir), "--show-only=json-v1"],
+        encoding="utf-8",
+    ))
+    enabled = {
+        test["name"]
+        for test in manifest["tests"]
+        if not any(
+            prop["name"] == "DISABLED" and prop["value"]
+            for prop in test.get("properties", [])
+        )
+    }
+    required = CORE_CASES | ONNX_CASES
+    if args.triton:
+        required |= TRITON_CASES
+    missing = required - enabled
+    if missing:
+        raise SystemExit(
+            "Missing or disabled Native reference CTests: " + ", ".join(sorted(missing))
+        )
+
+
+if __name__ == "__main__":
+    main()

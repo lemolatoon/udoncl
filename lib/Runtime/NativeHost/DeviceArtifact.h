@@ -8,17 +8,22 @@
 
 namespace vrc::native_host {
 
+struct BufferWordLimit {
+  std::vector<uint32_t> factors;
+  std::optional<uint32_t> ceilDivisor;
+  std::vector<uint32_t> scaleFactors;
+};
+
 struct KernelArgument {
   enum Kind { Input, Output, Scalar } kind;
   uint32_t requiredBytes;
-  bool usesGuardedPrefix = false;
+  std::optional<BufferWordLimit> wordLimit;
 };
 
 struct DeviceKernel {
   native_opencl::GatherBinding gather;
   bool isGather;
   std::vector<KernelArgument> args;
-  std::optional<uint32_t> guardedCountArgument;
 };
 
 struct StaticTensor {
@@ -35,6 +40,9 @@ struct DeviceArtifact {
 };
 
 DeviceArtifact readDeviceArtifact(const std::filesystem::path &directory);
+std::optional<uint32_t>
+requiredBufferBytes(const KernelArgument &argument,
+                    const std::vector<uint32_t> &packet);
 
 } // namespace vrc::native_host
 

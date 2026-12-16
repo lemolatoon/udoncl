@@ -275,9 +275,14 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck cleanup ") as temporary
         assert waited == [(supervised_cache, 15)]
 
     ownership_cache = temporary / "ownership-cache"
+    # A Windows venv launcher has its own PID. Start the actual interpreter
+    # so the subprocess PID identifies the coordinator registered in the DB.
+    ownership_python = sys.executable
+    if os.name == "nt":
+        ownership_python = getattr(sys, "_base_executable", ownership_python)
     ownership_process = subprocess.Popen(
         [
-            sys.executable,
+            ownership_python,
             ROOT / "scripts/precheck_service.py",
             "run",
             "--repo",

@@ -1,5 +1,6 @@
 #include "Arena.h"
 #include "Device.h"
+#include "DeviceArtifact.h"
 #include "DeviceTest.h"
 
 #include "mlir/ExecutionEngine/AsyncRuntime.h"
@@ -91,6 +92,29 @@ TEST_F(DeviceBridgeTest, PreservesReadOnlyStaticTensorBytes) {
   EXPECT_EQ(__vrc_native_host_load(8, 4, 4), 0x78563412);
   EXPECT_LT(__vrc_native_device_upload(UINT32_MAX, 0, 4, 8), 0);
   EXPECT_LT(__vrc_native_device_release(UINT32_MAX), 0);
+}
+
+TEST_F(DeviceBridgeTest, ResolvesOnlyInRangeLogicalWordCounts) {
+  using namespace vrc::native_host;
+  KernelArgument arg{KernelArgument::Input, 64, BufferWordLimit{{0}, 1, {2}}};
+  EXPECT_EQ(requiredBufferBytes(arg, {7, 4, 3}), 24);
+  EXPECT_EQ(requiredBufferBytes(arg, {0, 4, 3}), 0);
+  EXPECT_FALSE(requiredBufferBytes(arg, {UINT32_MAX, 4, 3}));
+  EXPECT_FALSE(requiredBufferBytes(arg, {7, 0, 3}));
+  EXPECT_FALSE(requiredBufferBytes(arg, {7, 4, UINT32_MAX}));
+  EXPECT_FALSE(requiredBufferBytes(arg, {100, 4, 3}));
+  arg.wordLimit = BufferWordLimit{{0, 1, 2}, std::nullopt, {}};
+  EXPECT_FALSE(requiredBufferBytes(arg, {INT32_MAX, INT32_MAX, INT32_MAX}));
+  EXPECT_EQ(requiredBufferBytes(arg, {INT32_MAX, INT32_MAX, 0}), 0);
+}
+
+TEST_F(DeviceBridgeTest, AdvancesVirtualFrameOnlyAtCheckpoint) {
+  ASSERT_NO_FATAL_FAILURE(Open("scheduled"));
+  EXPECT_EQ(udonclNativeDeviceVirtualFrames(), 1);
+  EXPECT_EQ(__vrc_native_device_wait(__vrc_native_device_flush()), 0);
+  EXPECT_EQ(udonclNativeDeviceVirtualFrames(), 1);
+  EXPECT_EQ(__vrc_native_device_wait(__vrc_native_device_checkpoint()), 0);
+  EXPECT_EQ(udonclNativeDeviceVirtualFrames(), 2);
 }
 
 } // namespace

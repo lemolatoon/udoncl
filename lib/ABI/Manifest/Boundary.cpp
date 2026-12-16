@@ -6,12 +6,15 @@
 #include "VRC/Dialect/VRCGPU/VRCGPUDialect.h"
 #include "udoncl/array.h"
 #include "udoncl/string.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/IR/Matchers.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/SHA256.h"
+#include "llvm/Support/MathExtras.h"
 #include <algorithm>
 using namespace mlir;
 namespace vrc {
@@ -506,6 +509,90 @@ llvm::json::Object buildBoundaryManifest(ModuleOp module) {
       {"validation",
        llvm::json::Object{{"read_write_alias", readWriteAliasValidation}}},
       {"ready_for_unity", false}};
+}
+
+LogicalResult addNativeGatherInputPitches(ModuleOp module,
+                                          llvm::json::Object &manifest) {
+  auto *device = manifest.getObject("device");
+  auto *entries = device ? device->getArray("kernels") : nullptr;
+  if (!entries)
+    return module.emitError("missing Native Device kernel descriptions");
+  llvm::DenseMap<int32_t, fragment::KernelOp> compiled;
+  for (auto kernel : module.getOps<fragment::KernelOp>())
+    compiled[kernel.getKernelId()] = kernel;
+
+  for (auto &value : *entries) {
+    auto *entry = value.getAsObject();
+    if (!entry || entry->getString("profile") != "gather-f32")
+      continue;
+    auto id = entry->getInteger("id");
+    auto kernel = id ? compiled.lookup(*id) : fragment::KernelOp();
+    if (!kernel)
+      return module.emitError("missing lowered Native gather kernel");
+    auto *extent = entry->getObject("target_texture");
+    auto texelFormat = extent ? extent->getString("format") : std::nullopt;
+    unsigned texelWords =
+        texelFormat ? fragment::gatherTexelWords(*texelFormat) : 0;
+    auto defaultWidth = extent ? extent->getInteger("width") : std::nullopt;
+    auto *args = entry->getArray("args");
+    if (!texelWords || !defaultWidth || *defaultWidth <= 0 || !args)
+      return kernel.emitError("invalid Native gather texture description");
+
+    llvm::DenseMap<unsigned, int64_t> inputPitches;
+    auto noteLoad = [&](Operation *load, FlatSymbolRefAttr symbol,
+                        int64_t pitch, int64_t elements) {
+      auto resource =
+          SymbolTable::lookupNearestSymbolFrom<fragment::ResourceOp>(load,
+                                                                     symbol);
+      if (!resource || pitch <= 0 || pitch > fragment::gatherSurfaceExtent ||
+          (pitch % texelWords && elements > pitch)) {
+        load->emitError("invalid Native gather input texture pitch");
+        return WalkResult::interrupt();
+      }
+      // A packed single-row shader can use an unaligned logical pitch.
+      // Its live accesses all stay in row zero after physical texel padding.
+      int64_t physicalPitch = llvm::alignTo(pitch, texelWords);
+      auto [existing, inserted] =
+          inputPitches.try_emplace(resource.getArgIndex(), physicalPitch);
+      if (!inserted && existing->second != physicalPitch) {
+        load->emitError("Native gather loads disagree on input texture pitch");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    };
+    auto loads = kernel.walk([&](Operation *op) {
+      if (auto load = dyn_cast<fragment::TextureLoadOp>(op)) {
+        auto column = load.getX().getDefiningOp<arith::RemUIOp>();
+        APInt width;
+        if (!column || !matchPattern(column.getRhs(), m_ConstantInt(&width))) {
+          load.emitError("Native gather texture load requires a fixed pitch");
+          return WalkResult::interrupt();
+        }
+        return noteLoad(load, load.getResourceAttr(), width.getSExtValue(),
+                        load.getElementCount());
+      }
+      if (auto load = dyn_cast<fragment::WordLoadOp>(op))
+        return noteLoad(load, load.getResourceAttr(), load.getRowPitch(),
+                        load.getElementCount());
+      return WalkResult::advance();
+    });
+    if (loads.wasInterrupted())
+      return failure();
+
+    llvm::json::Array pitches;
+    for (const auto &arg : *args) {
+      auto *description = arg.getAsObject();
+      if (!description || description->getString("access") != "read")
+        continue;
+      auto index = description->getInteger("index");
+      if (!index || *index < 0 || *index >= int64_t(args->size()))
+        return kernel.emitError("invalid Native gather input argument");
+      int64_t pitch = inputPitches.lookup(*index);
+      pitches.push_back(pitch ? pitch : *defaultWidth * texelWords);
+    }
+    (*entry)["input_pitches"] = std::move(pitches);
+  }
+  return success();
 }
 
 void refreshPublicABIFingerprint(llvm::json::Object &manifest) {

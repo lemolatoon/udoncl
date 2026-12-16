@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 int32_t udonclNativeDeviceOpen(const char *artifactDirectory);
+uint32_t udonclNativeDeviceVirtualFrames(void);
 void udonclNativeDeviceClose(void);
 
 uint32_t __vrc_native_device_allocate(uint32_t logical, uint32_t bytes);
