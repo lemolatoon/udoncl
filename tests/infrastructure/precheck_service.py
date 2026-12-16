@@ -41,6 +41,14 @@ def run(command, cwd):
     ).stdout.strip()
 
 
+def make_tracked_tips(repository, commits):
+    for index, commit in enumerate(commits):
+        refname = f"refs/heads/validation-tip-{index}"
+        run(["git", "update-ref", refname, commit], repository)
+        run(["git", "config", f"branch.validation-tip-{index}.remote", "."], repository)
+        run(["git", "config", f"branch.validation-tip-{index}.merge", refname], repository)
+
+
 def check_queue_order(repository, cache, commits):
     def command(*args):
         try:
@@ -208,6 +216,7 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
     prepare_worktree(repository, lf_worktree, commits[2], cache)
     assert (lf_worktree / "cmake/llvm-lock.json").read_bytes() == b"{}\n"
 
+    make_tracked_tips(repository, commits[:2])
     database = ValidationDatabase(cache / "queue.sqlite3")
     for commit in commits[:2]:
         actual, inserted = database.enqueue(repository, commit)
@@ -305,11 +314,11 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
     run(["git", "commit", "-m", "set validation baseline"], repository)
     remote = commits[0]
     updates = [f"refs/heads/main {commits[2]} refs/heads/main {remote}"]
-    assert outgoing_commits(repository, updates) == sorted(commits[1:])
+    assert outgoing_commits(repository, updates) == [commits[2]]
     run(["git", "update-ref", "refs/remotes/origin/main", commits[0]], repository)
     run(["git", "update-ref", "refs/remotes/other/main", commits[1]], repository)
     new_branch = [f"refs/heads/topic {commits[2]} refs/heads/topic {'0' * 40}"]
-    assert outgoing_commits(repository, new_branch, "origin") == sorted(commits[1:])
+    assert outgoing_commits(repository, new_branch) == [commits[2]]
 
     # Queued jobs are claimed newest first; equal enqueue times fall back to
     # the descending commit SHA, and a retry counts as a fresh enqueue.
@@ -375,8 +384,7 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
         f"{window_commits[-1]} refs/heads/main {window_commits[0]}"
     ]
     eligible = outgoing_commits(window_repository, window_update)
-    assert eligible == sorted(window_commits[117:])
-    assert len(eligible) == 24
+    assert eligible == [window_commits[-1]]
     boundary_update = [
         "refs/heads/boundary "
         f"{window_commits[116]} refs/heads/boundary {window_commits[115]}"
@@ -387,7 +395,7 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
         f"{window_commits[120]} refs/heads/topic {window_commits[0]}"
     ]
     assert outgoing_commits(window_repository, two_ref_updates) == sorted(
-        window_commits[117:]
+        [window_commits[120], window_commits[-1]]
     )
     unrelated_tree = run(
         ["git", "rev-parse", f"{window_commits[0]}^{{tree}}"], window_repository
@@ -422,8 +430,9 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
     recent_failure, _ = window_database.enqueue(
         window_repository, window_commits[130]
     )
+    tip_failure, _ = window_database.enqueue(window_repository, "HEAD")
     with window_database.immediate():
-        for commit in (old_failure, anchor_failure, recent_failure):
+        for commit in (old_failure, anchor_failure, recent_failure, tip_failure):
             window_database.connection.execute(
                 """UPDATE jobs SET state='failed', attempt=1, exit_code=1,
                      error_summary='test failure', finished_at=?
@@ -450,7 +459,8 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
         capture_output=True,
     )
     assert filtered_failures.returncode == 1
-    assert recent_failure in filtered_failures.stdout
+    assert tip_failure in filtered_failures.stdout
+    assert recent_failure not in filtered_failures.stdout
     assert anchor_failure not in filtered_failures.stdout
     assert old_failure not in filtered_failures.stdout
 
@@ -503,6 +513,7 @@ with tempfile.TemporaryDirectory(prefix="udoncl precheck ") as temporary:
         run(["git", "commit", "-m", f"worker commit {index}"], workers_repository)
         worker_commits.append(run(["git", "rev-parse", "HEAD"], workers_repository))
     newest_first = worker_commits[::-1]
+    make_tracked_tips(workers_repository, worker_commits)
 
     def service_command(*arguments):
         return run(

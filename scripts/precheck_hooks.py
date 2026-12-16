@@ -11,10 +11,12 @@ import sys
 from precheck_service import (
     ValidationDatabase,
     default_cache_root,
-    outgoing_commits,
+    head_branch,
+    push_updates,
     repository_root,
-    result_fingerprint_matches,
     require_ready,
+    result_fingerprint_matches,
+    SUPERSEDED_JOB,
 )
 
 
@@ -32,58 +34,65 @@ def pre_commit(root: Path):
 def post_commit(root: Path):
     cache_root = default_cache_root(root)
     database = ValidationDatabase(cache_root / "queue.sqlite3")
-    commit, inserted = database.enqueue(root, "HEAD")
+    commit, inserted = database.enqueue(root, "HEAD", branch=head_branch(root))
     database.close()
     print(f"precheck_enqueued={commit} new={str(inserted).lower()}")
 
 
 def pre_push(root: Path, remote_name: str | None):
-    updates = sys.stdin.read().splitlines()
     try:
-        commits = outgoing_commits(root, updates, remote_name)
+        updates = push_updates(root, sys.stdin.read().splitlines())
     except ValueError as error:
         raise SystemExit(str(error)) from error
-    if not commits:
+    if not updates:
         return
     cache_root = default_cache_root(root)
     database = ValidationDatabase(cache_root / "queue.sqlite3")
     missing = []
     blocked = []
-    for commit in commits:
-        row = database.connection.execute(
-            "SELECT * FROM jobs WHERE commit_sha=?", (commit,)
-        ).fetchone()
+    checked = {}
+    for update in updates:
+        commit = update.commit
+        if commit and commit not in checked:
+            row = database.connection.execute(
+                "SELECT * FROM jobs WHERE commit_sha=?", (commit,)
+            ).fetchone()
+            passed = (
+                row is not None
+                and row["state"] == "passed"
+                and result_fingerprint_matches(root, cache_root, commit, row)
+            )
+            checked[commit] = (row, passed)
+        row, passed = checked[commit] if commit else (None, False)
+        database.record_push_tip(remote_name or "", update, needs_validation=not passed)
+        if not commit or passed:
+            continue
         if row is None:
-            missing.append(commit)
-            database.enqueue(root, commit)
-        elif row["state"] != "passed" or not result_fingerprint_matches(
-            root, cache_root, commit, row
-        ):
+            if commit not in missing:
+                missing.append(commit)
+                database.enqueue(root, commit)
+        else:
             state = row["state"] if row["state"] != "passed" else "stale"
-            blocked.append((commit, state, row["error_summary"]))
-            if state == "stale":
-                with database.immediate():
-                    database.connection.execute(
-                        """UPDATE jobs SET state='queued', slot=NULL,
-                             worker_token=NULL, worker_pid=NULL, started_at=NULL,
-                             heartbeat_at=NULL, finished_at=NULL, exit_code=NULL,
-                             error_summary='validation fingerprint changed',
-                             notified_at=NULL WHERE commit_sha=? AND state='passed'""",
-                        (commit,),
-                    )
+            record = (commit, state, row["error_summary"])
+            if record not in blocked:
+                blocked.append(record)
+                if state == "stale" or (
+                    state == "cancelled" and row["error_summary"] == SUPERSEDED_JOB
+                ):
+                    database.retry(commit, previous_state=row["state"])
     database.close()
     for commit in missing:
-        print(f"unvalidated outgoing commit: {commit}", file=sys.stderr)
+        print(f"unvalidated outgoing tip: {commit}", file=sys.stderr)
     for commit, state, error in blocked:
         print(
-            f"outgoing commit is not validated: {commit} state={state}"
+            f"outgoing tip is not validated: {commit} state={state}"
             + (f" error={error}" if error else ""),
             file=sys.stderr,
         )
     if missing or blocked:
         print(
-            "wait with: python scripts/precheck_status.py --outgoing "
-            "--wait --require-passed",
+            "wait for the requested tip with: python scripts/precheck_status.py "
+            "--commit <sha> --wait --require-passed",
             file=sys.stderr,
         )
         raise SystemExit(1)

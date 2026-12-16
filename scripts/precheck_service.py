@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import ctypes
 import datetime as dt
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -39,6 +40,7 @@ HEALTH_TIMEOUT_SECONDS = 10.0
 TERMINAL_STATES = {"passed", "failed", "infrastructure_failed", "cancelled"}
 ZERO_OID = "0" * 40
 PRECHECK_BASELINE_FILE = ".precheck-baseline"
+SUPERSEDED_JOB = "superseded by current validation tips"
 REMOVE_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
 SLOT_RECOVERY_COOLDOWN_SECONDS = 5.0
 # metadata keys: the durable `set-workers` value, which overrides `--jobs`,
@@ -126,6 +128,15 @@ def run(command, *, cwd=None, check=True, capture_output=False, env=None):
 def git(root: Path, *arguments: str) -> str:
     return run(
         ["git", *arguments], cwd=root, capture_output=True
+    ).stdout.strip()
+
+
+def head_branch(root: Path) -> str:
+    return run(
+        ["git", "symbolic-ref", "--quiet", "HEAD"],
+        cwd=root,
+        check=False,
+        capture_output=True,
     ).stdout.strip()
 
 
@@ -377,6 +388,7 @@ class ContainedProcess:
 class ValidationDatabase:
     def __init__(self, path: Path):
         self.path = path
+        self._next_idle_tip_refresh = 0.0
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.connection.row_factory = sqlite3.Row
@@ -455,6 +467,15 @@ class ValidationDatabase:
               sha256 TEXT NOT NULL,
               size_bytes INTEGER NOT NULL,
               PRIMARY KEY(commit_sha, kind)
+            );
+            CREATE TABLE IF NOT EXISTS validation_branches (
+              refname TEXT PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS explicit_push_tips (
+              remote_key TEXT NOT NULL,
+              remote_ref TEXT NOT NULL,
+              commit_sha TEXT NOT NULL,
+              PRIMARY KEY(remote_key, remote_ref)
             );
             CREATE TABLE IF NOT EXISTS leases (
               resource TEXT PRIMARY KEY,
@@ -610,10 +631,19 @@ class ValidationDatabase:
             return order, "set-queue-order"
         return "lifo", "default"
 
-    def enqueue(self, root: Path, commit: str) -> tuple[str, bool]:
+    def _track_branch(self, refname: str):
+        self.connection.execute(
+            "INSERT OR IGNORE INTO validation_branches(refname) VALUES(?)", (refname,)
+        )
+
+    def enqueue(
+        self, root: Path, commit: str, *, branch: str | None = None
+    ) -> tuple[str, bool]:
         commit_sha = git(root, "rev-parse", "--verify", f"{commit}^{{commit}}")
         tree_sha = git(root, "show", "-s", "--format=%T", commit_sha)
         with self.immediate():
+            if branch:
+                self._track_branch(branch)
             inserted = self.connection.execute(
                 """INSERT OR IGNORE INTO jobs(
                      commit_sha, tree_sha, state, enqueued_at)
@@ -622,21 +652,112 @@ class ValidationDatabase:
             ).rowcount
         return commit_sha, bool(inserted)
 
-    def retry(self, commit: str) -> bool:
+    def record_push_tip(
+        self, remote: str, update: PushUpdate, *, needs_validation: bool
+    ):
+        # Direct URL pushes can have credentials in the remote argument.
+        remote_key = hashlib.sha256(remote.encode("utf-8")).hexdigest()
+        with self.immediate():
+            if update.commit and update.local_ref.startswith("refs/heads/"):
+                self._track_branch(update.local_ref)
+            elif update.commit and needs_validation:
+                self.connection.execute(
+                    """INSERT OR REPLACE INTO explicit_push_tips(
+                         remote_key, remote_ref, commit_sha) VALUES(?, ?, ?)""",
+                    (remote_key, update.remote_ref, update.commit),
+                )
+                return
+            self.connection.execute(
+                "DELETE FROM explicit_push_tips WHERE remote_key=? AND remote_ref=?",
+                (remote_key, update.remote_ref),
+            )
+
+    def _retry(self, commit: str, previous_state: str | None = None) -> bool:
+        return self.connection.execute(
+            """UPDATE jobs SET state='queued', enqueued_at=?, slot=NULL,
+                 worker_token=NULL, worker_pid=NULL, started_at=NULL,
+                 heartbeat_at=NULL, finished_at=NULL, exit_code=NULL,
+                 error_summary=NULL, notified_at=NULL
+               WHERE commit_sha=? AND state IN (
+                 'passed','failed','infrastructure_failed','cancelled')
+                 AND (? IS NULL OR state=?)""",
+            (now(), commit, previous_state, previous_state),
+        ).rowcount == 1
+
+    def retry(self, commit: str, *, previous_state: str | None = None) -> bool:
         """Requeue a finished job as if it had just been enqueued."""
         with self.immediate():
-            return self.connection.execute(
-                """UPDATE jobs SET state='queued', enqueued_at=?, slot=NULL,
-                     worker_token=NULL, worker_pid=NULL, started_at=NULL,
-                     heartbeat_at=NULL, finished_at=NULL, exit_code=NULL,
-                     error_summary=NULL, notified_at=NULL
-                   WHERE commit_sha=? AND state IN (
-                     'passed','failed','infrastructure_failed','cancelled')""",
-                (now(), commit),
-            ).rowcount == 1
+            return self._retry(commit, previous_state)
 
-    def claim(self, slot: int, worker_token: str):
+    def _sync_tip_queue(self, root: Path):
+        rows = self.connection.execute(
+            """SELECT commit_sha, state FROM jobs WHERE state='queued'
+                 OR (state='cancelled' AND error_summary=?)""",
+            (SUPERSEDED_JOB,),
+        ).fetchall()
+        if not rows:
+            return
+        current = time.monotonic()
+        if current < self._next_idle_tip_refresh and all(
+            row["state"] == "cancelled" for row in rows
+        ):
+            return
+        self._next_idle_tip_refresh = current + HEARTBEAT_SECONDS
+
+        branches = {
+            row["refname"] for row in self.connection.execute(
+                "SELECT refname FROM validation_branches"
+            )
+        }
+        tips = {
+            row["commit_sha"] for row in self.connection.execute(
+                "SELECT commit_sha FROM explicit_push_tips"
+            )
+        }
+        # Read Git refs inside the same transaction as reconciliation so jobs
+        # enqueued by a concurrent hook cannot be skipped using an older view.
+        local_branches = git(
+            root,
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(HEAD) %(upstream)",
+            "refs/heads/",
+        )
+        attached = False
+        for line in local_branches.splitlines():
+            refname, commit, *tracking = line.split()
+            attached |= "*" in tracking
+            if tracking or refname in branches:
+                tips.add(commit)
+        if not attached:
+            head = run(
+                ["git", "rev-parse", "--verify", "HEAD"],
+                cwd=root,
+                check=False,
+                capture_output=True,
+            )
+            if head.returncode == 0:
+                tips.add(head.stdout.strip())
+
+        for row in rows:
+            commit = row["commit_sha"]
+            if row["state"] == "cancelled":
+                if commit in tips:
+                    self._retry(commit, "cancelled")
+            elif commit not in tips:
+                self.connection.execute(
+                    """UPDATE jobs SET state='cancelled', finished_at=?,
+                         error_summary=? WHERE commit_sha=?""",
+                    (now(), SUPERSEDED_JOB, commit),
+                )
+
+    def sync_tip_queue(self, root: Path):
         with self.immediate():
+            self._sync_tip_queue(root)
+
+    def claim(self, slot: int, worker_token: str, *, root: Path | None = None):
+        with self.immediate():
+            if root is not None:
+                self._sync_tip_queue(root)
             order, _ = self.queue_order_setting()
             if order == "fifo":
                 # Older databases had only timestamps. Drain those jobs first,
@@ -875,7 +996,7 @@ def claim_ready_job(
         return None, retry_after
     if not recover_worker_slot(root, cache_root, slot):
         return None, current + SLOT_RECOVERY_COOLDOWN_SECONDS
-    return database.claim(slot, worker_token), 0
+    return database.claim(slot, worker_token, root=root), 0
 
 
 def sync_unity_project(template: Path, destination: Path, cache_root: Path):
@@ -1441,6 +1562,7 @@ def _coordinator_locked(root: Path, cache_root: Path, jobs: int, once: bool):
     heartbeat_thread.start()
     recover_orphan_workers(database, cache_root)
     database.recover()
+    database.sync_tip_queue(root)
 
     def stop_service(*_):
         stopping.set()
@@ -1490,6 +1612,8 @@ def _coordinator_locked(root: Path, cache_root: Path, jobs: int, once: bool):
             # every slot keeps its own w/<slot> worktree, build, output, and
             # Unity project, so raising the limit never shares mutable state.
             limit = database.worker_count(jobs)
+            if not limit or len(active) >= limit:
+                database.sync_tip_queue(root)
             for slot in range(limit):
                 if len(active) >= limit:
                     break
@@ -1509,6 +1633,8 @@ def _coordinator_locked(root: Path, cache_root: Path, jobs: int, once: bool):
                 else:
                     slot_retry_after.pop(slot, None)
                 if not commit:
+                    if not retry_after:
+                        break
                     continue
                 command = [
                     console_python(),
@@ -1897,45 +2023,39 @@ def require_baseline_ancestor(root: Path, baseline: str, tip: str):
         )
 
 
-def outgoing_commits(
-    root: Path,
-    updates: list[str],
-    remote_name: str | None = None,
-) -> list[str]:
-    baseline = validation_baseline(root)
-    commits: set[str] = set()
+@dataclass(frozen=True)
+class PushUpdate:
+    local_ref: str
+    remote_ref: str
+    commit: str | None
+
+
+def push_updates(root: Path, updates: list[str]) -> list[PushUpdate]:
+    baseline = None
+    targets = []
     for line in updates:
         fields = line.split()
         if len(fields) != 4:
             continue
-        _, local_sha, _, remote_sha = fields
-        if set(local_sha) == {"0"}:
-            continue
-        local_commit = git(root, "rev-parse", "--verify", f"{local_sha}^{{commit}}")
-        require_baseline_ancestor(root, baseline, local_commit)
-        if set(remote_sha) == {"0"}:
-            command = ["rev-list", local_commit]
-            if remote_name:
-                remote_refs = git(
-                    root,
-                    "for-each-ref",
-                    "--format=%(refname)",
-                    f"refs/remotes/{remote_name}/",
-                ).splitlines()
-                if remote_refs:
-                    command.extend(["--not", *remote_refs])
-            else:
-                command.extend(["--not", "--remotes"])
-        else:
-            command = ["rev-list", f"{remote_sha}..{local_commit}"]
-        candidates = git(root, *command).splitlines()
-        if set(remote_sha) == {"0"} and local_commit not in candidates:
-            candidates.append(local_commit)
-        eligible = set(
-            git(root, "rev-list", f"{baseline}..{local_commit}").splitlines()
-        )
-        commits.update(commit for commit in candidates if commit in eligible)
-    return sorted(commits)
+        local_ref, local_sha, remote_ref, remote_sha = fields
+        commit = None
+        if set(local_sha) != {"0"}:
+            if baseline is None:
+                baseline = validation_baseline(root)
+            local_commit = git(root, "rev-parse", "--verify", f"{local_sha}^{{commit}}")
+            require_baseline_ancestor(root, baseline, local_commit)
+            if local_commit != baseline and local_sha != remote_sha:
+                commit = local_commit
+        if commit and local_ref == "HEAD":
+            local_ref = head_branch(root) or local_ref
+        targets.append(PushUpdate(local_ref, remote_ref, commit))
+    return targets
+
+
+def outgoing_commits(root: Path, updates: list[str]) -> list[str]:
+    return sorted(
+        {update.commit for update in push_updates(root, updates) if update.commit}
+    )
 
 
 def status_main(argv=None):
@@ -1948,7 +2068,7 @@ def status_main(argv=None):
     parser.add_argument("--unreported", action="store_true")
     parser.add_argument("--outgoing", action="store_true")
     parser.add_argument("--stdin", action="store_true")
-    parser.add_argument("--remote-name")
+    parser.add_argument("--remote-name", help=argparse.SUPPRESS)
     parser.add_argument("--wait", action="store_true")
     parser.add_argument("--require-passed", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -1963,11 +2083,7 @@ def status_main(argv=None):
                 git(root, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
             ]
         elif args.stdin:
-            commits = outgoing_commits(
-                root,
-                sys.stdin.read().splitlines(),
-                args.remote_name,
-            )
+            commits = outgoing_commits(root, sys.stdin.read().splitlines())
         elif args.outgoing:
             upstream = run(
                 [
@@ -1981,17 +2097,24 @@ def status_main(argv=None):
                 check=False,
                 capture_output=True,
             )
-            if upstream.returncode == 0:
-                remote_sha = git(root, "rev-parse", upstream.stdout.strip())
-                commits = outgoing_commits(
-                    root,
-                    [f"refs/heads/current HEAD refs/heads/upstream {remote_sha}"],
+            head = git(root, "rev-parse", "HEAD")
+            remote_sha = (
+                git(root, "rev-parse", upstream.stdout.strip())
+                if upstream.returncode == 0
+                else ZERO_OID
+            )
+            if remote_sha not in {ZERO_OID, head}:
+                behind = run(
+                    ["git", "merge-base", "--is-ancestor", head, remote_sha],
+                    cwd=root,
+                    check=False,
+                    capture_output=True,
                 )
-            else:
-                commits = outgoing_commits(
-                    root,
-                    [f"refs/heads/current HEAD refs/heads/current {ZERO_OID}"],
-                )
+                if behind.returncode == 0:
+                    remote_sha = head
+            commits = outgoing_commits(
+                root, [f"refs/heads/current {head} refs/heads/upstream {remote_sha}"]
+            )
     except ValueError as error:
         database.close()
         parser.error(str(error))
@@ -2116,7 +2239,7 @@ def main(argv=None):
             )
         if name == "set-queue-order":
             command.add_argument(
-                "order", choices=QUEUE_ORDERS, help="order to claim pending jobs"
+                "order", choices=QUEUE_ORDERS, help="order to claim pending tip jobs"
             )
         if name == "run":
             command.add_argument("--once", action="store_true")

@@ -1151,6 +1151,11 @@ add_test(NAME commit-validation-service
     "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precheck_service.py"
     "${PROJECT_SOURCE_DIR}"
 )
+add_test(NAME commit-validation-tips
+  COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precheck_tips.py"
+    "${PROJECT_SOURCE_DIR}"
+)
 add_test(NAME precheck-triton-sdk
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precheck_triton_sdk.py"

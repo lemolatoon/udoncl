@@ -379,28 +379,37 @@ git commit -m "describe the change"
 python scripts/precheck_status.py --commit HEAD --require-enqueued
 ```
 
-Idle workers claim the most recently enqueued commit first, so the commit a
-developer just created is validated ahead of an older backlog; equal enqueue
-times are ordered by descending commit SHA. `retry` counts as a new enqueue and
-moves the commit to the front, while jobs requeued after a worker or
-coordinator crash keep their original position.
+Workers claim jobs for current tips. These include the coordinator checkout,
+local branches with upstreams, and local branches registered by the commit or
+push hook. An explicit push of a tag or SHA requests validation for that exact
+tip. Another attempt to the same remote ref can supersede the request. A
+superseded queued job is recorded as cancelled and can return to the queue if
+its SHA becomes a current tip again. Running jobs finish normally.
+
+Among eligible jobs, workers claim the most recently enqueued first by default,
+with ties ordered by descending commit SHA. A retry counts as a new enqueue.
+Recovery after a worker or coordinator crash keeps the original position.
 
 Successful background jobs are silent. Failed jobs produce a desktop
 notification and remain visible in the database:
 
 ```text
-python scripts/precheck_status.py --failures --unreported
+python scripts/precheck_status.py --outgoing --failures --unreported
 python scripts/precheck_service.py retry HEAD
 ```
 
-Every outgoing SHA must pass independently. A later successful commit does not
-cover a failed ancestor. Before pushing, wait for the complete outgoing range;
-the pre-push hook rejects missing, pending and failed results too:
+Before pushing the current branch, wait for the outgoing tip to pass:
 
 ```text
 python scripts/precheck_status.py --outgoing --wait --require-passed
 git push
 ```
+
+The pre-push hook checks the exact commit SHA and validation fingerprint for
+each updated tip. The tracked `.precheck-baseline` SHA is already accepted.
+Ancestor results do not affect a push. For an explicit refspec, the hook prints
+the requested SHA if validation is needed. Wait for it with
+`precheck_status.py --commit <sha> --wait --require-passed`.
 
 Service administration is cross-platform:
 
@@ -424,7 +433,7 @@ jobs: the coordinator stops claiming until fewer than `N` workers remain.
 `workers_source=set-workers` or `startup`. Raising the count adds worker slots
 that are isolated exactly like the existing ones.
 
-`set-queue-order fifo` claims pending jobs in the order they were added.
+`set-queue-order fifo` claims pending tip jobs in the order they were added.
 `set-queue-order lifo` restores newest-first, the default before an order is
 configured. The setting survives restarts and takes effect on the next claim.
 Running jobs keep their slots. An explicit `retry` adds a job at the end of the

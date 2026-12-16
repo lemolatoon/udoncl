@@ -69,9 +69,9 @@ These rules apply to the entire repository.
 
 ## Commit Validation Service
 
-- Every newly created commit is enqueued independently in the repository
-  background validation service. A passing descendant does not change an
-  ancestor's recorded result.
+- The background validation service queues newly created commits and validates
+  current tips. Queued work superseded by a newer tip is skipped. Work already
+  running may finish, and historical results remain available by exact SHA.
 - Before creating a commit, run:
 
   ```text
@@ -98,28 +98,25 @@ These rules apply to the entire repository.
   python scripts/precheck_status.py --outgoing --failures --unreported
   ```
 
-  This reports only push-eligible commits: outgoing descendants strictly after
-  the tracked `.precheck-baseline` bootstrap anchor. The anchor is already
-  accepted, and older database failures do not block completion or pushing.
-  Successful or pending jobs require no user-facing report. On an eligible
-  failure, immediately report the commit and concise failure, then amend/rebase
-  it or remove it from eligible history.
-- Before pushing, wait for every push-eligible commit to pass:
+  This reports failures for the current outgoing tip after the tracked
+  `.precheck-baseline` bootstrap anchor. Successful or pending jobs require no
+  user-facing report. On an outgoing tip failure, immediately report the commit
+  and concise failure, then fix it so the outgoing tip can pass.
+- Before pushing, wait for the outgoing tip to pass:
 
   ```text
   python scripts/precheck_status.py --outgoing --wait --require-passed
   ```
 
-  The `pre-push` hook enforces the same exclusive bootstrap anchor. Every
-  pushed tip must descend from the full SHA in `.precheck-baseline`; a tip equal
-  to the anchor has no eligible commits, and unrelated histories fail
-  explicitly. Never push an eligible pending, failed, stale, or unvalidated
-  commit. Change the anchor only as an explicit reviewed policy update after
-  its commit has passed the full validation gate.
+  The `pre-push` hook requires a passing result for each exact pushed tip.
+  Each tip must descend from the full SHA in `.precheck-baseline`. The anchor
+  itself is already accepted. Ancestor results do not block a passing tip.
+  Change the anchor only as an explicit reviewed policy update after its commit
+  has passed the full validation gate.
 - Results are authoritative only in the service SQLite database and must match
   the exact commit SHA and validation fingerprint. Never edit the database or
-  synthesize a pass. Amend, rebase, cherry-pick, and merge create new SHAs that
-  require independent validation.
+  synthesize a pass. Amend, rebase, cherry-pick, and merge create new SHAs, so
+  validate the resulting tip before pushing it.
 - `scripts/precommit.py` is the internal worker gate. Do not run it
   synchronously for routine commits. Manual use is limited to focused diagnosis
   of a failed background job.
