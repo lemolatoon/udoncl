@@ -76,7 +76,8 @@ UDONCL_EXPORT int run(int unused) {
   status = clSetKernelArg(name_a, 1, sizeof(middle), &middle);
   if (status != CL_SUCCESS)
     return status;
-  status = clEnqueueNDRangeKernel(queue, name_a, 1, 0, &global, &local, 0, 0, 0);
+  status =
+      clEnqueueNDRangeKernel(queue, name_a, 1, 0, &global, &local, 0, 0, 0);
   if (status != CL_SUCCESS)
     return status;
   status = clSetKernelArg(name_b, 0, sizeof(middle), &middle);
@@ -85,7 +86,8 @@ UDONCL_EXPORT int run(int unused) {
   status = clSetKernelArg(name_b, 1, sizeof(output), &output);
   if (status != CL_SUCCESS)
     return status;
-  status = clEnqueueNDRangeKernel(queue, name_b, 1, 0, &global, &local, 0, 0, 0);
+  status =
+      clEnqueueNDRangeKernel(queue, name_b, 1, 0, &global, &local, 0, 0, 0);
   if (status != CL_SUCCESS)
     return status;
   status = clSetKernelArg(name_c, 0, sizeof(output), &output);
@@ -94,7 +96,8 @@ UDONCL_EXPORT int run(int unused) {
   status = clSetKernelArg(name_c, 1, sizeof(middle), &middle);
   if (status != CL_SUCCESS)
     return status;
-  status = clEnqueueNDRangeKernel(queue, name_c, 1, 0, &global, &local, 0, 0, 0);
+  status =
+      clEnqueueNDRangeKernel(queue, name_c, 1, 0, &global, &local, 0, 0, 0);
   if (status != CL_SUCCESS)
     return status;
   return clEnqueueReadBuffer(queue, middle, CL_TRUE, 0, sizeof(result), result,

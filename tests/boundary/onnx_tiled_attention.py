@@ -1,6 +1,5 @@
-"""Check that static attention tiles reuse Host issue sites and match ONNX Runtime."""
+"""Check that static attention tiles reuse Host issue sites in Unity artifacts."""
 
-from collections import defaultdict
 import json
 from pathlib import Path
 import re
@@ -8,43 +7,17 @@ import subprocess
 import sys
 import tempfile
 
-import numpy
-import onnx
-from onnx import TensorProto, helper
-import onnxruntime
-
-from onnx_native_harness import Harness, Session, as_float, float_words, read_words
-
 
 ROOT = Path(__file__).resolve().parents[2]
-KEYS = 1024
-DEPTH = 4
+sys.path.insert(0, str(ROOT / "tests/native/onnx"))
+from tiled_attention import write_model
+
+
 ROWS_PER_TILE = 8
 DEVICE_BUDGET = 2_000_000
 BUDGET = f"device_cost={DEVICE_BUDGET},fragment_weight=16"
 # 8→32 adds two binary carry levels. Each adds two sites and two buffers.
 MAX_CARRY_GROWTH = 4
-
-
-def write_model(path, rows):
-    def shaped(name, dimensions):
-        return helper.make_tensor_value_info(name, TensorProto.FLOAT, [1, *dimensions])
-
-    graph = helper.make_graph(
-        [
-            helper.make_node("MatMul", ["query", "key"], ["scores"]),
-            helper.make_node("Softmax", ["scores"], ["probability"], axis=-1),
-            helper.make_node("MatMul", ["probability", "value"], ["attention"]),
-            helper.make_node("Relu", ["attention"], ["result"]),
-        ],
-        "tiled_attention",
-        [shaped("query", [rows, DEPTH]), shaped("key", [DEPTH, KEYS]), shaped("value", [KEYS, DEPTH])],
-        [shaped("result", [rows, DEPTH])],
-    )
-    onnx.save(
-        helper.make_model(graph, opset_imports=[helper.make_operatorsetid("", 17)], ir_version=8),
-        path,
-    )
 
 
 def run(*command):
@@ -71,9 +44,9 @@ def build_host(optimizer, frontend, root, rows):
     return model, host, tensors, sites, handles
 
 
-def build_unity(compiler, clang, llvm_link, harness, case, rows):
+def build_unity(compiler, clang, llvm_link, device, output, case, rows):
     _, onnx_host, tensors, _, handles = case
-    root = harness.output / f"unity-{rows}"
+    root = output / f"unity-{rows}"
     root.mkdir()
 
     def compile_c(source, name, *options):
@@ -115,7 +88,7 @@ def build_unity(compiler, clang, llvm_link, harness, case, rows):
         compiler, "--emit-linked-artifact", "--host-llvm", host,
         "--host-library-llvm", linked_runtime, "--host-buffer-plan", plan,
         "--host-mlir", onnx_host, "--static-tensor-directory", tensors,
-        "--device-llvm", harness.device_libraries(), "--device-texel-format=rgba32_float",
+        "--device-llvm", device, "--device-texel-format=rgba32_float",
         "--device-work-budget=" + BUDGET, "--async-budget-mode=extern",
         "--async-device-work-accounting", "-o", linked,
     )
@@ -168,49 +141,8 @@ def build_unity(compiler, clang, llvm_link, harness, case, rows):
     return len(manifest["dispatch_sites"]), heavy
 
 
-def assert_runtime(harness, case, rows):
-    model, host, tensors, _, _ = case
-    case_name = f"query-{rows}"
-    interpreted, kernels, _ = harness.load_library(host, tensors, case_name)
-    session = Session(harness, case_name, interpreted, kernels)
-    rng = numpy.random.default_rng(177)
-    values = {
-        "query": rng.normal(size=(1, rows, DEPTH)).astype(numpy.float32),
-        "key": rng.normal(size=(1, DEPTH, KEYS)).astype(numpy.float32),
-        "value": rng.normal(loc=0.08, size=(1, KEYS, DEPTH)).astype(numpy.float32),
-    }
-    for index, array in enumerate(values.values()):
-        pointer = session.buffer(array.size, float_words(array.ravel()))
-        assert session.bind(0, index, pointer) == 0
-    result = session.buffer(rows * DEPTH)
-    assert session.bind(1, 0, result) == 0
-    start = len(session.lines)
-    assert session.run() == 0
-    commands = defaultdict(list)
-    for line in session.lines[start:]:
-        if line.startswith("dispatch "):
-            _, name, _, *words = line.split()
-            commands[name].append([int(word, 16) for word in words])
-
-    predicted = list(range(0, rows * DEPTH, ROWS_PER_TILE * DEPTH))
-    windows = [
-        uploads
-        for name, uploads in commands.items()
-        if name.startswith("udononnx_attention_window_") and len(uploads) == len(predicted)
-    ]
-    assert any(list(column) == predicted for uploads in windows for column in zip(*uploads)), (
-        "No retained window kernel received each query offset in order", rows, commands,
-    )
-    staged = session.save(result, rows * DEPTH, "result")
-    session.execute()
-    actual = numpy.asarray([as_float(word) for word in read_words(staged)], dtype=numpy.float32)
-    expected, = onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"]).run(None, values)
-    numpy.testing.assert_allclose(actual.reshape(expected.shape), expected, rtol=2e-4, atol=2e-5)
-    print(f"attention rows={rows} offsets={predicted} max_abs_error={numpy.max(numpy.abs(actual - expected.ravel())):.8g}")
-
-
 def main():
-    compiler, optimizer, frontend, runner, clang, llvm_link, parent = map(Path, sys.argv[1:])
+    compiler, optimizer, frontend, device, clang, llvm_link, parent = map(Path, sys.argv[1:])
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tiled-attention-", dir=parent) as scratch:
         root = Path(scratch)
@@ -225,19 +157,14 @@ def main():
             "temporary buffer occupancy grows beyond the extra carry levels", rows, handles,
         )
         print(f"attention static_sites={sites} mutable_handles={handles}")
-        harness = Harness(compiler, optimizer, frontend, runner, root, texel_format="rgba32_float")
-        harness.environment["UDONCL_NATIVE_SHADER_CACHE"] = str(root / "shader-cache")
-        harness.environment["UDONCL_NATIVE_LIBRARY_GPU"] = "1"
         (small_sites, small_heavy), (large_sites, large_heavy) = [
-            build_unity(compiler, clang, llvm_link, harness, case, count)
+            build_unity(compiler, clang, llvm_link, device, root, case, count)
             for case, count in zip(cases, rows)
         ]
         assert small_heavy == large_heavy, ("The heavy tile body was duplicated", small_heavy, large_heavy)
         assert 0 < small_sites <= large_sites <= small_sites + MAX_CARRY_GROWTH, (
             "Unity material sites grow beyond the extra carry levels", small_sites, large_sites,
         )
-        for case, count in zip(cases, rows):
-            assert_runtime(harness, case, count)
 
 
 if __name__ == "__main__":

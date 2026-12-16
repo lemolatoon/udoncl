@@ -198,5 +198,33 @@ TEST_F(DeviceBridgeTest, AdvancesVirtualFrameOnlyAtCheckpoint) {
   EXPECT_EQ(udonclNativeDeviceVirtualFrames(), 2);
 }
 
+TEST_F(DeviceBridgeTest, ChecksElementwiseBroadcastInputs) {
+  using namespace vrc;
+  using namespace vrc::native_host;
+  const auto pack = [](uint32_t low, uint32_t high) {
+    return low | high << 16;
+  };
+  BufferWordLimit limit{{0}, std::nullopt, {}};
+  limit.broadcastInput = BroadcastInput{1, 0, 6, 2, 4};
+  KernelArgument input{KernelArgument::Input, 40, limit};
+  std::vector<uint32_t> words{30,         2 | 4 << 6, pack(2, 5),
+                              pack(1, 1), pack(1, 3), pack(2, 5)};
+  EXPECT_EQ(requiredBufferBytes(input, words), 40);
+  input.requiredBytes = 36;
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+  input.requiredBytes = 40;
+  words[2] = pack(2, 6);
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+  words[2] = pack(2, 5);
+  words[0] = 29;
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+  words[0] = 30;
+  words[1] = 4 << 6;
+  words[2] = pack(1, 1);
+  EXPECT_EQ(requiredBufferBytes(input, words), 4);
+  words.pop_back();
+  EXPECT_FALSE(requiredBufferBytes(input, words));
+}
+
 } // namespace
 } // namespace udoncl::testing

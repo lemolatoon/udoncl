@@ -7,6 +7,10 @@ import subprocess
 
 
 ONNX_CASES = {
+    "OnnxTest.AttentionSplitsUnevenHeadChunks",
+    "OnnxTest.TiledAttentionEightTiles",
+    "OnnxTest.TiledAttentionThirtyTwoTiles",
+    "BoundedKVTest.PreservesResidentCacheAcrossResetAndGrowth",
     "CartPoleTest.MatchesTrainedPolicy",
     "OnnxLinkedSessionsTest.ChainsTwoModelsAndRecreatesSession",
     "OnnxTest.DivideBroadcastInputs",
@@ -59,6 +63,7 @@ ONNX_CASES = {
     "OnnxTest.FusionRotarySliceConcatScale",
     "OnnxTest.FusionTrigActivationMix",
     "OnnxTest.ContribMatMulNBitsPackedOddZeroPointBlock",
+    "OnnxTest.ContribMatMulNBitsFullPackedZeroPointProjection",
     "OnnxTest.ContribMatMulNBitsPartialWeightBlock",
     "OnnxTest.ContribGatherBlockQuantizedThenRms",
     "OnnxTest.ContribBoundedGroupedAttentionEmptyPast",
@@ -100,6 +105,15 @@ ONNX_CASES = {
 }
 
 CORE_CASES = {
+    "OpenCLTest.DispatchesOneKernelFromTwoBufferSites",
+    "OpenCLTest.DisposesAndRecreatesTheKernel",
+    "OpenCLTest.EvaluatesEqualityLatchAcrossSeeds",
+    "OpenCLTest.IteratesTwoRowsBeforeReturning",
+    "OpenCLTest.KeepsManagedStringAndBorrowedArrayThroughDeviceAwait",
+    "OpenCLTest.LooksUpThreeNamedKernelsAfterHostLinking",
+    "OpenCLTest.PassesSeparateBuffersThroughAHostHelper",
+    "OpenCLTest.ReadsBothRowsOfAConstantTable",
+    "OpenCLTest.ReadsConstantTableAtAnIndexedByteOffset",
     "OpenCLTest.RunsTwoUserKernelsWithIdenticalSyncAndAsyncResults",
     "OpenCLTest.SchedulesUserKernelsAcrossVirtualFrames",
 }

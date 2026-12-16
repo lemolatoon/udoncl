@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <fstream>
 #include <functional>
@@ -26,6 +27,7 @@ struct OutputBinding {
   std::vector<size_t> shape;
   float atol;
   float rtol;
+  bool expectNaNs = false;
 
   size_t words() const {
     return std::accumulate(shape.begin(), shape.end(), size_t{1},
@@ -63,6 +65,56 @@ void WritePortList(std::ostream &header, const char *macro,
   header << '\n';
 }
 
+constexpr float infinity = std::numeric_limits<float>::infinity();
+constexpr float maximum = std::numeric_limits<float>::max();
+constexpr float smallestNormal = std::numeric_limits<float>::min();
+constexpr std::array fusionSpecials = {std::bit_cast<float>(0x7fc00000u),
+                                       std::bit_cast<float>(0xffc00000u),
+                                       std::bit_cast<float>(0x7fc12345u),
+                                       infinity,
+                                       -infinity,
+                                       -0.0f,
+                                       0.0f,
+                                       3.0e38f,
+                                       -3.0e38f,
+                                       1.0e30f,
+                                       -1.0e-30f,
+                                       100.0f,
+                                       -100.0f,
+                                       88.8f,
+                                       -88.8f,
+                                       44.5f,
+                                       -44.5f,
+                                       1.0e-8f,
+                                       maximum,
+                                       -maximum};
+
+void SetFusionSpecials(std::span<float> x, std::span<float> y,
+                       bool reluOnY = false) {
+  for (size_t i = 0; i < fusionSpecials.size(); ++i) {
+    const float value = fusionSpecials[i];
+    // The GPU and CPU differ for huge finite trigonometric arguments and
+    // overflowing tanh intermediates. Use moderate finite x while retaining
+    // large finite y in the mixed graph's product.
+    x[i] = reluOnY && std::isfinite(value) && std::abs(value) > 16.0f
+               ? std::copysign(16.0f, value)
+               : value;
+    // The Device ReLU maps NaN to zero, while ONNX Runtime propagates it.
+    // In the mixed graph, exercise NaN through x's trigonometric operations.
+    if (!reluOnY || !std::isnan(fusionSpecials[i]))
+      y[64 + i] = fusionSpecials[i];
+    x[128 + i] = x[i];
+    float adjacent = fusionSpecials[(i + 1) % fusionSpecials.size()];
+    // Keep near-zero tanh inputs, but avoid multiplying its rounding error
+    // by a huge positive y. Large finite y is exercised with ordinary x.
+    if (reluOnY && std::abs(x[i]) < 1.0e-5f && std::isfinite(adjacent) &&
+        adjacent > 1.0f)
+      adjacent = 1.0f;
+    if (!reluOnY || !std::isnan(adjacent))
+      y[128 + i] = adjacent;
+  }
+}
+
 class OnnxTest : public ModelDeviceTest {
 protected:
   void CheckModel(const std::string &name, std::span<const OnnxInput> inputs,
@@ -84,7 +136,8 @@ protected:
                   const std::string &variant = {},
                   const std::string &texelFormat = "rgba32_float",
                   bool omitIntermediateIR = false,
-                  const BoundedPorts &bounds = {}) {
+                  const BoundedPorts &bounds = {},
+                  const std::string &deviceWorkBudget = {}) {
     const auto source = sourceDirectory();
     const auto directory = outputForFormat(texelFormat);
     std::filesystem::create_directories(directory);
@@ -167,6 +220,8 @@ protected:
         "--host-metadata",
         metadata.string(),
         "--device-texel-format=" + texelFormat};
+    if (!deviceWorkBudget.empty())
+      compile.push_back("--device-work-budget=" + deviceWorkBudget);
     compile.insert(compile.end(), bounds.frontendOptions.begin(),
                    bounds.frontendOptions.end());
     result = Run(python(), compile);
@@ -202,6 +257,8 @@ protected:
         staticData.string(), "--device-texel-format=" + texelFormat};
     if (omitIntermediateIR)
       artifactOptions.emplace_back("--omit-intermediate-ir");
+    if (!deviceWorkBudget.empty())
+      artifactOptions.push_back("--device-work-budget=" + deviceWorkBudget);
     if (!deviceSources.empty()) {
       const auto library = directory / "device-library.bc";
       std::vector<std::string> linkOptions;
@@ -260,6 +317,32 @@ protected:
     const OutputBinding outputs[] = {{"y", outputShape, 0.0f, 0.0f}};
     CheckPorts("resize", inputs, outputs, {}, runtimeTimeout, variant,
                "rgba32_float", omitIntermediateIR);
+  }
+
+  void CheckTiledAttention(int64_t rows) {
+    constexpr int64_t Keys = 1024;
+    constexpr int64_t Depth = 4;
+    const std::array<int64_t, 3> queryShape{1, rows, Depth};
+    const std::array<int64_t, 3> keyShape{1, Depth, Keys};
+    const std::array<int64_t, 3> valueShape{1, Keys, Depth};
+    std::vector<float> query(rows * Depth), key(Depth * Keys),
+        value(Keys * Depth);
+    std::normal_distribution<float> standard;
+    std::normal_distribution<float> shifted(0.08f, 1.0f);
+    for (float &element : query)
+      element = standard(random());
+    for (float &element : key)
+      element = standard(random());
+    for (float &element : value)
+      element = shifted(random());
+    const OnnxInput inputs[] = {{"query", queryShape, std::span<float>(query)},
+                                {"key", keyShape, std::span<float>(key)},
+                                {"value", valueShape, std::span<float>(value)}};
+    const OutputBinding output[] = {
+        {"result", {1, static_cast<size_t>(rows), Depth}, 2e-5f, 2e-4f}};
+    CheckPorts("tiled_attention", inputs, output, {OpTensorDeviceSource()}, 240,
+               std::to_string(rows), "rgba32_float", true, {},
+               "device_cost=2000000,fragment_weight=16");
   }
 
   void CheckNormalization(const std::string &variant,
@@ -535,9 +618,10 @@ protected:
         180, variant);
   }
 
-  void CheckImplicitQ4Projection(int64_t depth, int64_t columns,
-                                 const std::string &variant) {
-    WriteQ4Weights("weight", columns, depth, false);
+  void CheckQ4Projection(int64_t depth, int64_t columns,
+                         const std::string &variant,
+                         bool explicitZeroPoints = false) {
+    WriteQ4Weights("weight", columns, depth, explicitZeroPoints);
     std::vector<float> input(depth);
     FillNormal(input);
     const int64_t shape[] = {1, 1, depth};
@@ -546,7 +630,8 @@ protected:
         {"y", {1, 1, static_cast<size_t>(columns)}, 1e-4f, 1e-5f}};
     const auto device = sourceDirectory() /
                         "libraries/udononnxoperators/device/matmul_nbits.cl";
-    CheckPorts("quantized", inputs, outputs, {device}, 300, variant);
+    CheckPorts("quantized", inputs, outputs, {device}, 300, variant,
+               "rgba32_float", explicitZeroPoints);
   }
 
   void CheckFusedSoftmax(size_t rows, size_t columns,
@@ -556,13 +641,36 @@ protected:
     for (size_t column = 0; column < columns; ++column)
       mask[column] = column % 7 ? -std::numeric_limits<float>::infinity()
                                 : -0.25f * static_cast<float>(column % 13);
+    if (columns == 512) {
+      for (size_t i = 0; i < fusionSpecials.size(); ++i)
+        data[i * 17] = fusionSpecials[i];
+      // Near zero these round to the same Softmax exponential. Keep them
+      // out of pointwise products with infinities or large normal values,
+      // where the Device flushes denormals and the CPU preserves them.
+      const size_t finiteRow = 4 * columns + 300;
+      data[finiteRow] = 1.0e-40f;
+      data[finiteRow + 1] = -1.0e-42f;
+      data[finiteRow + 2] = std::numeric_limits<float>::denorm_min();
+      data[finiteRow + 3] = smallestNormal;
+      data[finiteRow + 4] = -smallestNormal;
+      std::fill_n(mask.begin(), 300, -maximum);
+      std::fill(mask.begin() + 300, mask.end(), 0.0f);
+      std::fill_n(data.begin() + columns, columns, -infinity);
+      std::fill_n(data.begin() + 2 * columns, columns, -maximum);
+      data[3 * columns + 400] = 80.0f;
+    } else {
+      std::copy(fusionSpecials.begin(), fusionSpecials.end(), data.begin());
+      for (size_t column = 1; column < columns; column += 5)
+        mask[column] = -maximum;
+      mask[10] = 1.0e-40f;
+    }
     const int64_t shape[] = {1, static_cast<int64_t>(rows), 1,
                              static_cast<int64_t>(columns)};
     const int64_t maskShape[] = {1, 1, 1, static_cast<int64_t>(columns)};
     const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)},
                                 {"mask", maskShape, std::span<float>(mask)}};
     const OutputBinding outputs[] = {
-        {"masked", {1, rows, 1, columns}, 3e-7f, 2e-6f}};
+        {"masked", {1, rows, 1, columns}, 3e-7f, 2e-6f, true}};
     CheckPorts("fusion", inputs, outputs, {}, 180, variant);
   }
 
@@ -662,12 +770,25 @@ private:
       const auto *reference =
           std::get_if<std::vector<float>>(&results[index].data);
       ASSERT_NE(reference, nullptr);
-      const Tensor<float> expected(port.shape, *reference);
       const size_t words = port.words();
-      const Tensor<float> syncPort(
-          port.shape, std::vector<float>(firstSync, firstSync + words));
-      const Tensor<float> asyncPort(
-          port.shape, std::vector<float>(firstAsync, firstAsync + words));
+      auto expectedValues = *reference;
+      std::vector<float> syncValues(firstSync, firstSync + words);
+      std::vector<float> asyncValues(firstAsync, firstAsync + words);
+      if (port.expectNaNs) {
+        size_t nanCount = 0;
+        for (size_t i = 0; i < words; ++i) {
+          if (!std::isnan(expectedValues[i]))
+            continue;
+          ASSERT_TRUE(std::isnan(syncValues[i])) << "Before async, index " << i;
+          ASSERT_TRUE(std::isnan(asyncValues[i])) << "After async, index " << i;
+          expectedValues[i] = syncValues[i] = asyncValues[i] = 0.0f;
+          ++nanCount;
+        }
+        EXPECT_GT(nanCount, 0u);
+      }
+      const Tensor<float> expected(port.shape, std::move(expectedValues));
+      const Tensor<float> syncPort(port.shape, std::move(syncValues));
+      const Tensor<float> asyncPort(port.shape, std::move(asyncValues));
       EXPECT_TRUE(ExpectNear(syncPort, expected, port.atol, port.rtol))
           << "Before async";
       EXPECT_TRUE(ExpectNear(asyncPort, expected, port.atol, port.rtol))
@@ -1217,13 +1338,22 @@ TEST_F(OnnxTest, FusionRotarySliceConcatScale) {
     cosine[i] = static_cast<float>(std::cos(double(i) / 16.0));
     sine[i] = static_cast<float>(std::sin(double(i) / 16.0));
   }
+  std::copy(fusionSpecials.begin(), fusionSpecials.end(), data.begin());
+  std::copy(fusionSpecials.rbegin(), fusionSpecials.rend(), data.begin() + 32);
+  cosine[3] = 0.0f;
+  cosine[4] = -0.0f;
+  cosine[40] = infinity;
+  sine[5] = 0.0f;
+  sine[41] = -infinity;
+  sine[42] = fusionSpecials.front();
   Tensor<float>({1, 1, 1, 64}, std::move(cosine))
       .Write(outputDirectory() / "cos.f32");
   Tensor<float>({1, 1, 1, 64}, std::move(sine))
       .Write(outputDirectory() / "sin.f32");
   constexpr int64_t shape[] = {1, 4, 1, 64};
   const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
-  const OutputBinding outputs[] = {{"rotated", {1, 4, 1, 64}, 1e-7f, 1e-6f}};
+  const OutputBinding outputs[] = {
+      {"rotated", {1, 4, 1, 64}, 1e-7f, 1e-6f, true}};
   CheckPorts("fusion", inputs, outputs, {}, 180, "rotated");
 }
 
@@ -1231,21 +1361,22 @@ TEST_F(OnnxTest, FusionGatedProduct) {
   std::vector<float> x(256), y(256);
   FillNormal(x);
   FillNormal(y);
-  x[0] = -80.0f;
-  x[1] = 80.0f;
+  SetFusionSpecials(x, y);
   constexpr int64_t shape[] = {1, 4, 1, 64};
   const OnnxInput inputs[] = {{"x", shape, std::span<float>(x)},
                               {"y", shape, std::span<float>(y)}};
-  const OutputBinding outputs[] = {{"gated", {1, 4, 1, 64}, 1e-6f, 1e-6f}};
+  const OutputBinding outputs[] = {
+      {"gated", {1, 4, 1, 64}, 1e-6f, 1e-6f, true}};
   CheckPorts("fusion", inputs, outputs, {}, 180, "gated");
 }
 
 TEST_F(OnnxTest, FusionKeyExpandReshapeTransposeScale) {
   std::vector<float> input(32);
   FillNormal(input);
+  std::copy(fusionSpecials.begin(), fusionSpecials.end(), input.begin());
   constexpr int64_t shape[] = {1, 1, 4, 8};
   const OnnxInput inputs[] = {{"k", shape, std::span<float>(input)}};
-  const OutputBinding outputs[] = {{"keys", {1, 8, 12}, 0.0f, 0.0f}};
+  const OutputBinding outputs[] = {{"keys", {1, 8, 12}, 0.0f, 0.0f, true}};
   CheckPorts("fusion", inputs, outputs, {}, 180, "keys");
 }
 
@@ -1253,11 +1384,13 @@ TEST_F(OnnxTest, FusionTrigActivationMix) {
   std::vector<float> x(256), y(256);
   FillNormal(x);
   FillNormal(y);
+  SetFusionSpecials(x, y, /*reluOnY=*/true);
   constexpr int64_t shape[] = {1, 4, 1, 64};
   const OnnxInput inputs[] = {{"x", shape, std::span<float>(x)},
                               {"y", shape, std::span<float>(y)}};
   // Native exp, sin and cos add independent rounding errors in this graph.
-  const OutputBinding outputs[] = {{"mixed", {1, 4, 1, 64}, 1e-5f, 1e-6f}};
+  const OutputBinding outputs[] = {
+      {"mixed", {1, 4, 1, 64}, 1e-5f, 1e-6f, true}};
   CheckPorts("fusion", inputs, outputs, {}, 180, "mixed");
 }
 
@@ -1270,11 +1403,16 @@ TEST_F(OnnxTest, FusionMaskedSoftmaxTwoPasses) {
 }
 
 TEST_F(OnnxTest, ContribMatMulNBitsDeepSplitK) {
-  CheckImplicitQ4Projection(8192, 64, "deep_projection");
+  CheckQ4Projection(8192, 64, "deep_projection");
 }
 
 TEST_F(OnnxTest, ContribMatMulNBitsWideOutput) {
-  CheckImplicitQ4Projection(64, 65536, "wide_projection");
+  CheckQ4Projection(64, 65536, "wide_projection");
+}
+
+TEST_F(OnnxTest, ContribMatMulNBitsFullPackedZeroPointProjection) {
+  CheckQ4Projection(2048, 65536, "full_packed_projection",
+                    /*explicitZeroPoints=*/true);
 }
 
 TEST_F(OnnxTest, ContribQuantizedGatedMlp) {
@@ -1511,6 +1649,29 @@ TEST_F(OnnxTest, NormalizeGroupRowsOf131072) {
 TEST_F(OnnxTest, NormalizeGroupRowsOf262144) {
   CheckNormalization("group_longer_rows", {1, 32, 256, 256}, {32, 1, 1}, 1e-4f,
                      420);
+}
+
+TEST_F(OnnxTest, TiledAttentionEightTiles) { CheckTiledAttention(64); }
+
+TEST_F(OnnxTest, TiledAttentionThirtyTwoTiles) { CheckTiledAttention(256); }
+
+TEST_F(OnnxTest, AttentionSplitsUnevenHeadChunks) {
+  constexpr std::array<int64_t, 4> shape{1, 5, 4096, 4};
+  constexpr size_t words = 1 * 5 * 4096 * 4;
+  std::vector<float> q(words), k(words), v(words);
+  std::normal_distribution<float> distribution;
+  for (auto *input : {&q, &k, &v})
+    for (float &value : *input)
+      value = distribution(random());
+  const OnnxInput inputs[] = {{"q", shape, std::span<float>(q)},
+                              {"k", shape, std::span<float>(k)},
+                              {"v", shape, std::span<float>(v)}};
+  const OutputBinding outputs[] = {{"y", {1, 5, 4096, 4}, 1e-5f, 1e-4f}};
+  const auto libraries = sourceDirectory() / "libraries";
+  CheckPorts("attention_split", inputs, outputs,
+             {libraries / "udonblas/device/arena_sgemm.cl",
+              libraries / "udononnxoperators/device/reindex.cl"},
+             900, {}, "rgba32_float", true);
 }
 
 } // namespace

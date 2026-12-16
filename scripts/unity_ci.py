@@ -22,6 +22,16 @@ LOWERING_TEST_CASES = {
     "ControlFlowLoweringExecutesOnSdkUdonVm": 2,
     "FloatArrayLoadStoreLoweringExecutesOnSdkUdonVm": 1,
     "ContinuationFrameSurvivesUdonEventReturnAndResume": 1,
+    "IntegerNarrowingPreservesSignedAndUnsignedWidths": 3,
+    "OverlappingByteCopiesKeepTheirSourceValues": 1,
+    "MixedHeapFieldsInitializeAndCopyTogether": 1,
+    "IndirectAndOutOfLineHostCallsReturnToTheirCaller": 1,
+    "VariadicArgumentsPreserveValueAndOrder": 1,
+    "OutOfLineCopiesKeepBothObjectArgumentsDistinct": 1,
+    "AOnceAllocatedArrayRetainsSeparateCellsAcrossEvents": 1,
+    "LibcFormatsAndTerminatesTheOutputBuffer": 1,
+    "LibcSortAndSearchUseTheComparator": 1,
+    "LibcStreamDeliversFormattedCharacters": 1,
 }
 
 
@@ -90,6 +100,13 @@ def prepare_fixtures(root: Path, build: Path, output: Path) -> dict[str, str]:
     output.mkdir(parents=True, exist_ok=True)
     lowering = output / "lowering"
     device_fixtures = output / "device-fixtures"
+    run([
+        "ctest", "--test-dir", build, "--no-tests=error", "--output-on-failure",
+        "-R", "^host-semantics-artifact$",
+    ])
+    host_semantics = Path(
+        (build / "tests/host-semantics/artifact-path.txt").read_text(encoding="utf-8")
+    )
     run(
         [
             sys.executable,
@@ -134,6 +151,7 @@ def prepare_fixtures(root: Path, build: Path, output: Path) -> dict[str, str]:
         "UDONCL_LOWERED_UASM": str((lowering / "scalar.uasm").resolve()),
         "UDONCL_CONTINUATION_UASM": str((lowering / "continuation.uasm").resolve()),
         "UDONCL_DEVICE_FIXTURE_ROOT": str(device_fixtures.resolve()),
+        "UDONCL_HOST_SEMANTICS_BUNDLE": str(host_semantics.resolve()),
     }
 
 

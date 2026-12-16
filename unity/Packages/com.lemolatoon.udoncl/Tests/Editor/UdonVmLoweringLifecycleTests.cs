@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor.PackageManager;
+using UnityEngine;
 using VRC.Udon.Common.Interfaces;
 using VRC.Udon.Editor;
 
@@ -287,6 +289,176 @@ namespace Lemolatoon.Udoncl.Editor.Tests
                 Is.False,
                 "Lowering integration test leaked its staged Library directory."
             );
+        }
+
+        [TestCase(130, -126, 130)]
+        [TestCase(-1, -1, 65535)]
+        [TestCase(65536, 0, 0)]
+        public void IntegerNarrowingPreservesSignedAndUnsignedWidths(
+            int value,
+            int signed,
+            int unsigned
+        )
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(signed, host.Call<int>("narrow_signed", value));
+            Assert.AreEqual(unsigned, host.Call<int>("narrow_unsigned", value));
+        }
+
+        [Test]
+        public void OverlappingByteCopiesKeepTheirSourceValues()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(30, host.Call<int>("move_overlapping", 3));
+            Assert.AreEqual(10, host.Call<int>("byte_at", 0));
+            Assert.AreEqual(10, host.Call<int>("byte_at", 1));
+            Assert.AreEqual(20, host.Call<int>("byte_at", 2));
+            Assert.AreEqual(30, host.Call<int>("byte_at", 3));
+        }
+
+        [Test]
+        public void MixedHeapFieldsInitializeAndCopyTogether()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(-1.25f, host.Call<float>("row_scale", 1));
+            Assert.AreEqual(246, host.Call<int>("copy_row", 0));
+            Assert.AreEqual(2.5f, host.Call<float>("row_scale", 1));
+        }
+
+        [Test]
+        public void IndirectAndOutOfLineHostCallsReturnToTheirCaller()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(8, host.Call<int>("apply_operation", 0, 7));
+            Assert.AreEqual(14, host.Call<int>("apply_operation", 1, 7));
+            Assert.AreEqual(17, host.Call<int>("call_noinline", 4, 5));
+        }
+
+        [Test]
+        public void VariadicArgumentsPreserveValueAndOrder()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(23, host.Call<int>("variadic_arguments", 4, -3));
+            Assert.AreEqual(-46, host.Call<int>("variadic_arguments", -5, 1));
+        }
+
+        [Test]
+        public void OutOfLineCopiesKeepBothObjectArgumentsDistinct()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual('a' + 'w', host.Call<int>("clone_string_copies", 0));
+            Assert.AreEqual('d' + 'z', host.Call<int>("clone_string_copies", 3));
+        }
+
+        [Test]
+        public void AOnceAllocatedArrayRetainsSeparateCellsAcrossEvents()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(7, host.Call<int>("add_to_cell", 0, 7));
+            Assert.AreEqual(-2, host.Call<int>("add_to_cell", 1, -2));
+            Assert.AreEqual(12, host.Call<int>("add_to_cell", 4, 5));
+            Assert.AreEqual(-2, host.Call<int>("add_to_cell", 1, 0));
+        }
+
+        [Test]
+        public void LibcFormatsAndTerminatesTheOutputBuffer()
+        {
+            var host = new HostSemanticsProgram();
+            const string expected = "x=0012";
+            Assert.AreEqual(expected.Length, host.Call<int>("format_integer", 12));
+            for (int index = 0; index < expected.Length; ++index)
+                Assert.AreEqual((int)expected[index], host.Call<int>("formatted_byte", index));
+            Assert.AreEqual(0, host.Call<int>("formatted_byte", expected.Length));
+        }
+
+        [Test]
+        public void LibcSortAndSearchUseTheComparator()
+        {
+            var host = new HostSemanticsProgram();
+            Assert.AreEqual(2, host.Call<int>("sort_and_search", 3));
+            Assert.AreEqual(0, host.Call<int>("sort_and_search", -7));
+            Assert.AreEqual(3, host.Call<int>("sort_and_search", 10));
+        }
+
+        [Test]
+        public void LibcStreamDeliversFormattedCharacters()
+        {
+            var host = new HostSemanticsProgram();
+            const string expected = "-17!";
+            Assert.AreEqual(expected.Length, host.Call<int>("write_stream", -17));
+            Assert.AreEqual(expected.Length, host.Call<int>("write_stdout", -17));
+            for (int index = 0; index < expected.Length; ++index)
+            {
+                Assert.AreEqual((int)expected[index], host.Call<int>("stream_byte", index));
+                Assert.AreEqual((int)expected[index], host.Call<int>("stdout_byte", index));
+            }
+        }
+
+        private sealed class HostSemanticsProgram
+        {
+            private readonly UdonclManifest manifest;
+            private readonly IUdonProgram program;
+            private readonly IUdonVM vm;
+            private readonly IUdonHeap heap;
+
+            internal HostSemanticsProgram()
+            {
+                string bundle = Environment.GetEnvironmentVariable("UDONCL_HOST_SEMANTICS_BUNDLE");
+                if (string.IsNullOrWhiteSpace(bundle))
+                {
+                    string pointer = Path.Combine(
+                        PublicMnistOnnxRuntimeLifecycleTests.ResolveRepository(),
+                        "build",
+                        "udoncl",
+                        "tests",
+                        "host-semantics",
+                        "artifact-path.txt"
+                    );
+                    Assert.That(
+                        File.Exists(pointer),
+                        "Build the host-semantics-artifact CTest first."
+                    );
+                    bundle = File.ReadAllText(pointer).Trim();
+                }
+                manifest = JsonUtility.FromJson<UdonclManifest>(
+                    File.ReadAllText(Path.Combine(bundle, "manifest.json"))
+                );
+                program = LoadProgram(Path.Combine(bundle, manifest.program.assembly));
+                vm = CreateVm(program);
+                heap = vm.InspectHeap();
+                if (!string.IsNullOrEmpty(manifest.program.raw_heap_initializer))
+                {
+                    byte[] bytes = File.ReadAllBytes(
+                        Path.Combine(bundle, manifest.program.raw_heap_initializer)
+                    );
+                    PublicMnistOnnxRuntimeLifecycleTests.Set(
+                        heap,
+                        program,
+                        manifest.program.raw_heap_slot,
+                        PublicMnistOnnxRuntimeLifecycleTests.PackRawHeap(bytes)
+                    );
+                }
+                PublicMnistOnnxRuntimeLifecycleTests.SetTypedHeapImages(heap, program, bundle);
+            }
+
+            internal T Call<T>(string symbol, params int[] arguments)
+            {
+                ExportInfo export = manifest.exports.Single(entry => entry.c_symbol == symbol);
+                Assert.AreEqual(arguments.Length, export.parameters.Length, symbol);
+                for (int index = 0; index < arguments.Length; ++index)
+                    PublicMnistOnnxRuntimeLifecycleTests.Set(
+                        heap,
+                        program,
+                        export.parameters[index].heap_slot,
+                        arguments[index]
+                    );
+                Execute(vm, program, export.udon_event);
+                return PublicMnistOnnxRuntimeLifecycleTests.Get<T>(
+                    heap,
+                    program,
+                    export.result.heap_slot
+                );
+            }
         }
 
         private static IUdonProgram LoadProgram()

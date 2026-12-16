@@ -25,8 +25,18 @@ def main():
             "udonblas": "unity-bundle",
             "udondnn": "unity-softmax-bundle",
         }
+        host_bundle = build / "tests/host-semantics/artifact-generated/bundle"
 
         def run(command, **_kwargs):
+            if command[0] == "ctest":
+                assert command[command.index("-R") + 1] == "^host-semantics-artifact$"
+                assert Path(command[command.index("--test-dir") + 1]) == build
+                host_bundle.mkdir(parents=True)
+                (host_bundle / "manifest.json").write_text("{}", encoding="utf-8")
+                (build / "tests/host-semantics/artifact-path.txt").write_text(
+                    str(host_bundle), encoding="utf-8"
+                )
+                return
             script = Path(command[1])
             if script.name == "run_device.py":
                 library = script.parent.name
@@ -45,6 +55,7 @@ def main():
             f"it imports the package from {staged}, got {environment!r}"
         )
         device_root = Path(environment["UDONCL_DEVICE_FIXTURE_ROOT"])
+        assert Path(environment["UDONCL_HOST_SEMANTICS_BUNDLE"]) == host_bundle
         assert device_root.parent == output, device_root
         for library, bundle in bundles.items():
             assert (device_root / f"{library}-device-run" / bundle / "manifest.json").is_file()

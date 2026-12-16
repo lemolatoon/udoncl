@@ -100,6 +100,53 @@ struct SliceInput {
   }
 };
 
+struct BroadcastInput {
+  uint32_t ranksArgument;
+  uint32_t sourceRankShift;
+  uint32_t outputRankShift;
+  uint32_t sourceShapeArgument;
+  uint32_t outputShapeArgument;
+
+  using PackedDimensions = std::array<uint32_t, 2>;
+
+  bool validRankFields() const {
+    return sourceRankShift < outputRankShift && outputRankShift <= 9 &&
+           sourceRankShift % 3 == 0 && outputRankShift % 3 == 0;
+  }
+
+  std::optional<uint64_t> words(uint64_t active, uint32_t ranks,
+                                PackedDimensions source,
+                                PackedDimensions output) const {
+    if (!validRankFields())
+      return std::nullopt;
+    const uint32_t sourceRank = (ranks >> sourceRankShift) & 7u;
+    const uint32_t outputRank = (ranks >> outputRankShift) & 7u;
+    if (sourceRank > outputRank || outputRank > 4)
+      return std::nullopt;
+    const auto dimension = [](const PackedDimensions &shape, uint32_t axis) {
+      return (shape[axis / 2] >> (16 * (axis % 2))) & 0xffffu;
+    };
+    uint64_t inputWords = 1, outputWords = 1;
+    const uint32_t rankOffset = outputRank - sourceRank;
+    for (uint32_t axis = 0; axis < outputRank; ++axis) {
+      const auto extent = dimension(output, axis);
+      if (!extent || outputWords > active / extent)
+        return std::nullopt;
+      outputWords *= extent;
+      if (axis >= rankOffset) {
+        const auto inputExtent = dimension(source, axis - rankOffset);
+        if (inputExtent != 1 && inputExtent != extent)
+          return std::nullopt;
+        inputWords *= inputExtent;
+      }
+    }
+    if (outputWords != active)
+      return std::nullopt;
+    // Each source extent is one or the corresponding output's extent.
+    return inputWords;
+  }
+};
+
 } // namespace vrc
 
 #endif

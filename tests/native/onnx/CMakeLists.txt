@@ -1,7 +1,7 @@
 include("${PROJECT_SOURCE_DIR}/cmake/UdonCLTestOnnxRuntime.cmake")
 
 add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp OnnxDeviceTest.cpp
-  OnnxLinkedSessionsTest.cpp CartPoleTest.cpp SdVaeTest.cpp)
+  OnnxLinkedSessionsTest.cpp BoundedKVTest.cpp CartPoleTest.cpp SdVaeTest.cpp)
 target_compile_features(native-onnx-test PRIVATE cxx_std_20)
 target_link_libraries(native-onnx-test PRIVATE udoncl-device-test-support
   GTest::gtest_main UdonCLTest::ONNXRuntime LLVMSupport)
@@ -15,13 +15,19 @@ if(WIN32)
 endif()
 gtest_add_tests(TARGET native-onnx-test TEST_LIST native_onnx_cases)
 set_tests_properties(${native_onnx_cases} PROPERTIES LABELS "native;onnx")
-# The device-limit case links several large Native Host variants.
-set_tests_properties(OnnxTest.ResizeNearestMaximumDeviceBuffer PROPERTIES
-  RUN_SERIAL TRUE)
+# The device-limit cases link several large Native Host variants.
+set_tests_properties(OnnxTest.ResizeNearestMaximumDeviceBuffer
+  OnnxTest.ContribMatMulNBitsFullPackedZeroPointProjection
+  PROPERTIES RUN_SERIAL TRUE)
+set_tests_properties(BoundedKVTest.PreservesResidentCacheAcrossResetAndGrowth PROPERTIES TIMEOUT 900)
+set_tests_properties(OnnxTest.TiledAttentionEightTiles
+  OnnxTest.TiledAttentionThirtyTwoTiles PROPERTIES TIMEOUT 600)
 set_tests_properties(CartPoleTest.MatchesTrainedPolicy PROPERTIES
   FIXTURES_REQUIRED cartpole-policy TIMEOUT 900)
 set_tests_properties(SdVaeTest.DecodesTheFullPinnedImage PROPERTIES
   SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]" RUN_SERIAL TRUE TIMEOUT 3600)
+set_tests_properties(OnnxTest.AttentionSplitsUnevenHeadChunks PROPERTIES
+  RUN_SERIAL TRUE TIMEOUT 1800)
 set_tests_properties(OnnxTest.MatMulBeyondLibraryAttentionScores PROPERTIES
   RUN_SERIAL TRUE TIMEOUT 1500)
 if(WIN32)

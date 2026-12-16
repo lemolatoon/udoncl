@@ -7,6 +7,10 @@ freestanding headers. UdonLibC adds a C standard library for Host code. It is
 based on Picolibc and uses Udon externs wherever Udon already provides the
 operation.
 
+The historical measurements below used the former `tests/build/udon_uasm.py`
+interpreter. Current Host C behavior runs in the SDK Udon VM as part of the
+[Unity Editor gate](../validation/unity-ci.md).
+
 ## Quick reference
 
 ```cmake

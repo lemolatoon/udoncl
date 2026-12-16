@@ -310,7 +310,7 @@ python scripts/install_onnxruntime_test.py
 python -m pip install -r scripts/requirements-native-onnx.txt
 cmake --preset udoncl -DUDONCL_ENABLE_NATIVE_ONNX_TESTS=ON
 python scripts/build.py
-ctest --preset udoncl -R '^OnnxTest[.]'
+ctest --preset udoncl -L onnx
 ```
 
 The CPU SDK is verified against `cmake/onnxruntime-test-lock.json` and installed
@@ -333,12 +333,26 @@ D3D11 WARP on Windows and Vulkan lavapipe on Linux. C++ ONNX Runtime and the CPU
 Triton interpreter supply the expected values. Artifacts, tensors and process
 logs stay under `build/udoncl/test-output` for each case.
 
+Run the OpenCL Native cases with `ctest --preset udoncl -R '^OpenCLTest[.]'`.
+The [test architecture decision](adr/0006-separate-pass-native-device-and-unity-host-tests.md)
+describes MLIR pass tests, Native Device tests, Unity Host tests, and the
+infrastructure checks that support them. The Stable Diffusion example commands
+still use `onnx-native-host`, `onnx-host-trace`, and their shared Python helpers
+to run the example models on the native renderer.
+
 ## Commit validation service
 
-Commit validation runs in the background against every exact commit SHA. The
+Commit validation runs in the background against current tips by exact commit SHA. The
 binding procedure for creating, checking, and pushing commits is in
 [AGENTS.md](../AGENTS.md); this section explains the setup. The Unity Editor
 gate itself is described in [validation/unity-ci.md](validation/unity-ci.md).
+
+The ordinary CTest preset runs the MLIR, Native Device, and infrastructure
+checks. The Unity Editor gate runs the Host C semantic cases against the SDK
+Udon VM. To build that fixture independently, run
+`ctest --preset udoncl -R '^host-semantics-artifact$'` after building the compiler
+and libraries. The fixture build publishes its bundle path in
+`build/udoncl/tests/host-semantics/artifact-path.txt`.
 
 First create a dedicated Unity 2022.3 template project containing the VRChat
 Worlds SDK and Unity for MCP. It must be a real Unity project with

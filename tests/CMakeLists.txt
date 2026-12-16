@@ -1316,60 +1316,6 @@ add_test(NAME host-libc
     --output "${PROJECT_BINARY_DIR}/tests/host-libc"
 )
 set_tests_properties(host-libc PROPERTIES TIMEOUT 120)
-add_test(NAME host-narrow-integers
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_narrow_integers.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-narrow-integers"
-)
-set_tests_properties(host-narrow-integers PROPERTIES TIMEOUT 120)
-add_test(NAME host-bulk-memory
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_bulk_memory.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-bulk-memory"
-)
-set_tests_properties(host-bulk-memory PROPERTIES TIMEOUT 120)
-add_test(NAME host-typed-heaps
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_typed_heaps.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-typed-heaps"
-)
-set_tests_properties(host-typed-heaps PROPERTIES TIMEOUT 300)
-add_test(NAME host-variadics
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_variadics.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-variadics"
-)
-set_tests_properties(host-variadics PROPERTIES TIMEOUT 120)
-add_test(NAME host-noinline
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_noinline.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-noinline"
-)
-set_tests_properties(host-noinline PROPERTIES TIMEOUT 120)
-add_test(NAME host-function-pointers
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_function_pointers.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-function-pointers"
-)
-set_tests_properties(host-function-pointers PROPERTIES TIMEOUT 120)
 add_test(NAME host-link-libraries
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/host_link_libraries.py"
@@ -1426,102 +1372,30 @@ add_test(NAME udonlibc-native
 set_tests_properties(udonlibc-native PROPERTIES TIMEOUT 120)
 # The printf family in Udon: Host C linked with the UdonLibC link libraries
 # and run with the Udon assembly interpreter.
-set(udonlibc_printf_arguments)
+set(host_semantics_library_arguments)
 foreach(include IN LISTS UDONLIBC_INCLUDE_DIRECTORIES)
-  list(APPEND udonlibc_printf_arguments
+  list(APPEND host_semantics_library_arguments
        --udonlibc-include "${PROJECT_SOURCE_DIR}/${include}")
 endforeach()
 foreach(definition IN LISTS UDONLIBC_COMPILE_DEFINITIONS)
-  list(APPEND udonlibc_printf_arguments --definition "${definition}")
+  list(APPEND host_semantics_library_arguments --definition "${definition}")
 endforeach()
-list(APPEND udonlibc_printf_arguments --link-library
+list(APPEND host_semantics_library_arguments --link-library
      "${PROJECT_BINARY_DIR}/libraries/udonlibc/udonlibc.mlirbc")
 foreach(stubs IN LISTS UDONLIBC_EXTERN_STUBS)
   get_filename_component(stubs_name "${stubs}" NAME_WE)
-  list(APPEND udonlibc_printf_arguments --link-library
+  list(APPEND host_semantics_library_arguments --link-library
        "${PROJECT_BINARY_DIR}/libraries/udonlibc/udonlibc-${stubs_name}.mlirbc")
 endforeach()
-# The Byte heap test also measures a placed buffer with UdonLibC's strlen.
-add_test(NAME host-byte-heap
+add_test(NAME host-semantics-artifact
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_byte_heap.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/unity/build_host_semantics.py"
     --compiler $<TARGET_FILE:vrccl>
     --clang "${VRC_TEST_CLANG}"
     --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-byte-heap"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(host-byte-heap PROPERTIES TIMEOUT 120)
-# Out-of-line functions called on several buffers, cloned per combination of
-# the objects they reach so that the buffers are placed in the typed heaps.
-add_test(NAME host-object-clones
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_object_clones.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-object-clones"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(host-object-clones PROPERTIES TIMEOUT 300)
-# Once-allocations of a constant size as static objects of the typed heaps,
-# next to allocations that stay in UdonLibC's nano-malloc.
-add_test(NAME host-once-allocations
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_once_allocations.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/host-once-allocations"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(host-once-allocations PROPERTIES TIMEOUT 300)
-add_test(NAME udonlibc-printf
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_printf.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-printf"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(udonlibc-printf PROPERTIES TIMEOUT 600)
-# Constant-format printf calls expanded into the UdonLibC output primitives,
-# compared with the generic path of the same Host C.
-add_test(NAME udonlibc-printf-expand
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_printf_expand.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-printf-expand"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(udonlibc-printf-expand PROPERTIES TIMEOUT 600)
-# qsort, qsort_r and bsearch in Udon with constant comparators, which are
-# specialized, and with a comparator chosen at run time.
-add_test(NAME udonlibc-sort
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_sort.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-sort"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(udonlibc-sort PROPERTIES TIMEOUT 600)
-# User streams (FDEV_SETUP_STREAM, fdevopen) in Udon next to the standard
-# streams and the constant-format printf expansion.
-add_test(NAME udonlibc-streams
-  COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_streams.py"
-    --compiler $<TARGET_FILE:vrccl>
-    --clang "${VRC_TEST_CLANG}"
-    --include "${PROJECT_SOURCE_DIR}/include"
-    --output "${PROJECT_BINARY_DIR}/tests/udonlibc-streams"
-    ${udonlibc_printf_arguments}
-)
-set_tests_properties(udonlibc-streams PROPERTIES TIMEOUT 600)
+    --output "${PROJECT_BINARY_DIR}/tests/host-semantics"
+    ${host_semantics_library_arguments})
+set_tests_properties(host-semantics-artifact PROPERTIES LABELS infrastructure)
 add_test(NAME udonlibc-cmake-package
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_package.py"
@@ -1771,36 +1645,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       "${PROJECT_BINARY_DIR}/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact")
   set_tests_properties(water-md-sample PROPERTIES TIMEOUT 300
     FIXTURES_REQUIRED water-md-example-artifact)
-  # Minimal Host C programs of Host lowering bugs (tests/build/host_lowering):
-  # each builds as a Unity library through the package, and the same Host C,
-  # linked natively, runs over an OpenCL API that draws the artifact's kernel
-  # shaders on the native renderer.
-  foreach(case IN ITEMS two_buffers constant_table constant_rows
-                        equality_latch clear_kernel buffer_helper two_rows
-                        kernel_names)
-    string(REPLACE "_" "-" name "host-lowering-${case}")
-    add_executable(${name}-runner boundary/host_lowering_runner.cpp
-      "${CMAKE_CURRENT_SOURCE_DIR}/build/host_lowering/${case}.c")
-    target_compile_features(${name}-runner PRIVATE cxx_std_20)
-    set_target_properties(${name}-runner PROPERTIES
-      CXX_EXTENSIONS OFF C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
-    target_include_directories(${name}-runner PRIVATE
-      "${PROJECT_SOURCE_DIR}/third_party/OpenCL-Headers"
-      "${PROJECT_SOURCE_DIR}/include")
-    target_link_libraries(${name}-runner PRIVATE VRCNativeOpenCLRuntime)
-    add_test(NAME ${name}
-      COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_lowering.py" ${case}
-        --cmake "${CMAKE_COMMAND}"
-        --generator "${CMAKE_GENERATOR}"
-        --make-program "${CMAKE_MAKE_PROGRAM}"
-        --compiler $<TARGET_FILE:vrccl>
-        --clang "${VRC_TEST_CLANG}"
-        --llvm-link "${VRC_TEST_LLVM_LINK}"
-        --runner $<TARGET_FILE:${name}-runner>
-        --output "${PROJECT_BINARY_DIR}/tests/${name}")
-    set_tests_properties(${name} PROPERTIES TIMEOUT 1200)
-  endforeach()
   add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
   target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
   set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)
@@ -1861,19 +1705,9 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         "${PROJECT_BINARY_DIR}/tests/native-resident-memory")
     set_tests_properties(native-resident-memory PROPERTIES TIMEOUT 300)
   endif()
-  add_executable(onnx-fusion-kernels boundary/onnx_fusion.cpp)
-  target_compile_features(onnx-fusion-kernels PRIVATE cxx_std_20)
-  set_target_properties(onnx-fusion-kernels PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(onnx-fusion-kernels PRIVATE VRCNativeOpenCLRuntime)
-  add_test(NAME onnx-fusion-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_fusion.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> "${VRC_TEST_CLANG}"
-      $<TARGET_FILE:onnx-fusion-kernels>
-      "${PROJECT_BINARY_DIR}/tests/onnx-fusion")
-  set_tests_properties(onnx-fusion-execution PROPERTIES TIMEOUT 600)
-  # The bounded decoder fixture run as the generated Host dispatches it,
-  # against ONNX Runtime.
+  # Native Stable Diffusion example commands and the focused LFM2 oracle
+  # consume this trace renderer. Ordinary ONNX cases use Native AOT in
+  # tests/native/onnx.
   add_executable(onnx-host-trace boundary/onnx_host_trace.cpp)
   target_compile_features(onnx-host-trace PRIVATE cxx_std_20)
   set_target_properties(onnx-host-trace PROPERTIES CXX_EXTENSIONS OFF)
@@ -1926,14 +1760,14 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     add_custom_target(onnx-host-trace-device DEPENDS
       "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc")
     add_dependencies(onnx-host-trace onnx-host-trace-device)
-    add_test(NAME onnx-tiled-attention-execution
+    add_test(NAME onnx-tiled-attention-artifact
       COMMAND Python3::Interpreter
         "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_tiled_attention.py"
         $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
         $<TARGET_FILE:udoncl-onnx-frontend>
-        $<TARGET_FILE:onnx-host-trace> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
+        "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc" "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
         "${PROJECT_BINARY_DIR}/tests/onnx-tiled-attention")
-    set_tests_properties(onnx-tiled-attention-execution PROPERTIES TIMEOUT 900)
+    set_tests_properties(onnx-tiled-attention-artifact PROPERTIES TIMEOUT 900)
   endif()
   # Natively compiled Host C programs with UdonONNX sessions
   # (boundary/onnx_native_host.h): the UdonONNX runtime, the OpenCL AOT
@@ -2009,35 +1843,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/include")
     target_link_libraries(sd-pipeline-native PRIVATE onnx-native-host)
   endif()
-  add_test(NAME onnx-bounded-kv-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_bounded_kv.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-bounded-kv")
-  set_tests_properties(onnx-bounded-kv-execution PROPERTIES TIMEOUT 900)
-  # Small graphs of the ONNX Runtime contrib operators of the LFM2 decoder,
-  # rewritten into supported operators and run natively against ONNX
-  # Runtime.
-  add_test(NAME onnx-contrib-rewrites-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_contrib_rewrites.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
-  set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
-  # Attention scores beyond one Device buffer, computed in head chunks by
-  # udoncl-split-onnx-oversized-batched-products, against ONNX Runtime.
-  add_test(NAME onnx-attention-split-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_attention_split.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-attention-split")
-  set_tests_properties(onnx-attention-split-execution PROPERTIES TIMEOUT 1800)
   # The real LFM2.5-1.2B-JP q4 graph, compiled by udoncl_add_onnx_host_library
   # for a 32768-token conversation, decoding the ORT oracle reply one token
   # per run natively against ONNX Runtime.

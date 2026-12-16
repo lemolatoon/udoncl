@@ -81,6 +81,7 @@ struct BufferWordLimit {
   std::optional<StridedBatch> stridedBatch = std::nullopt;
   std::optional<ConcatPartition> concatPartition = std::nullopt;
   std::optional<SliceInput> sliceInput = std::nullopt;
+  std::optional<BroadcastInput> broadcastInput = std::nullopt;
   uint32_t constantDivisor = 1;
   uint32_t constantMultiplier = 1;
   uint32_t finalConstantDivisor = 1;
@@ -146,6 +147,28 @@ std::vector<BufferWordLimit> stridedSgemmWordLimits() {
   std::vector<BufferWordLimit> limits{{0, {3, 5}}, {1, {4, 5}}, {2, {3, 4, 9}}};
   limits[0].stridedBatch = StridedBatch{9, 6};
   limits[1].stridedBatch = StridedBatch{9, 7};
+  return limits;
+}
+
+std::vector<BufferWordLimit> castI64WordLimits() {
+  // Each active output reads two consecutive little-endian input words.
+  BufferWordLimit input{0, {2}};
+  input.constantMultiplier = 2;
+  return {input, {1, {2}}};
+}
+
+std::vector<BufferWordLimit> broadcastWordLimits(unsigned inputs) {
+  const unsigned active = inputs + 1;
+  const unsigned ranks = active + 1;
+  const unsigned shapes = ranks + 1;
+  std::vector<BufferWordLimit> limits;
+  for (unsigned index = 0; index < inputs; ++index) {
+    BufferWordLimit limit{index, {active}};
+    limit.broadcastInput = BroadcastInput{
+        ranks, index * 3, inputs * 3, shapes + index * 2, shapes + inputs * 2};
+    limits.push_back(limit);
+  }
+  limits.push_back({inputs, {active}});
   return limits;
 }
 
@@ -363,19 +386,29 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        // reindex.cl reads ceil(words / inner_words) indices, with each
        // index occupying index_words words. The table keeps its full bound.
        {{1, {3}, 4, {6}}, {2, {3}}}},
-      {243, "udononnx_cast_i64_f32", {32768}, {{2, 1, 16384}}, std::nullopt},
+      {243,
+       "udononnx_cast_i64_f32",
+       {32768},
+       {{2, 1, 16384}},
+       std::nullopt,
+       SiteContract::Fixed,
+       castI64WordLimits()},
       {244,
        "udononnx_equal_f32",
        {16384, 16384},
        // The rank code packs three ranks of at most four.
        {{3, 1, 16384}, {4, 0, 4 | 4 << 3 | 4 << 6}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       broadcastWordLimits(2)},
       {245,
        "udononnx_where_f32",
        {16384, 16384, 16384},
        // The rank code packs four ranks of at most four.
        {{4, 1, 16384}, {5, 0, 4 | 4 << 3 | 4 << 6 | 4 << 9}},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       broadcastWordLimits(3)},
       {246,
        "udononnx_scatter_nd_f32",
        {16384, 2048, 16384},
@@ -652,6 +685,32 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
          !SliceInput::words(*product, *rank, *source, *destination, *starts,
                             *steps)))
       return dispatch.emitError("Device Slice input has invalid coordinates");
+  }
+  if (limit.broadcastInput) {
+    const auto &broadcast = *limit.broadcastInput;
+    const auto packedI32 = [&](unsigned first) {
+      return isI32(first) && isI32(first + 1);
+    };
+    if (access != "read" || !broadcast.validRankFields() ||
+        !isI32(broadcast.ranksArgument) ||
+        !packedI32(broadcast.sourceShapeArgument) ||
+        !packedI32(broadcast.outputShapeArgument))
+      return dispatch.emitError("Device broadcast input has invalid arguments");
+    const auto packedConstant =
+        [&](unsigned first) -> std::optional<BroadcastInput::PackedDimensions> {
+      const auto x = constantArgument(dispatch, first);
+      const auto y = constantArgument(dispatch, first + 1);
+      if (!x || !y)
+        return std::nullopt;
+      return BroadcastInput::PackedDimensions{uint32_t(*x), uint32_t(*y)};
+    };
+    const auto ranks = constantArgument(dispatch, broadcast.ranksArgument);
+    const auto source = packedConstant(broadcast.sourceShapeArgument);
+    const auto output = packedConstant(broadcast.outputShapeArgument);
+    if (product && ranks && source && output &&
+        !broadcast.words(*product, *ranks, *source, *output))
+      return dispatch.emitError(
+          "Device broadcast input does not match the output shape");
   }
   if (limit.stridedBatch) {
     const auto count =
@@ -1117,6 +1176,23 @@ struct DescribeUnityDeviceKernelsPass
                     builder.getNamedAttr("starts",
                                          integer(slice.startsArgument)),
                     builder.getNamedAttr("steps", integer(slice.stepsArgument)),
+                })));
+          }
+          if (limit.broadcastInput) {
+            const auto &broadcast = *limit.broadcastInput;
+            fields.push_back(builder.getNamedAttr(
+                "broadcast_input",
+                builder.getDictionaryAttr({
+                    builder.getNamedAttr("ranks",
+                                         integer(broadcast.ranksArgument)),
+                    builder.getNamedAttr("source_rank_shift",
+                                         integer(broadcast.sourceRankShift)),
+                    builder.getNamedAttr("output_rank_shift",
+                                         integer(broadcast.outputRankShift)),
+                    builder.getNamedAttr(
+                        "source_shape", integer(broadcast.sourceShapeArgument)),
+                    builder.getNamedAttr(
+                        "output_shape", integer(broadcast.outputShapeArgument)),
                 })));
           }
           limits.push_back(builder.getDictionaryAttr(fields));

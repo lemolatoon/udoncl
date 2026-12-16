@@ -149,14 +149,16 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
     return index;
   };
   const auto setWordLimit = [&](uint32_t index, BufferWordLimit limit) {
-    const bool shaped = limit.concatPartition || limit.sliceInput;
+    const unsigned shapeCount = limit.concatPartition.has_value() +
+                                limit.sliceInput.has_value() +
+                                limit.broadcastInput.has_value();
     require(
         kernel.isGather && index < kernel.args.size() &&
             kernel.args[index].kind != KernelArgument::Scalar &&
-            (!(limit.zeroF32DisablesRead || limit.stridedBatch || shaped) ||
+            (!(limit.zeroF32DisablesRead || limit.stridedBatch || shapeCount) ||
              kernel.args[index].kind == KernelArgument::Input) &&
-            !(limit.concatPartition && limit.sliceInput) &&
-            (!shaped ||
+            shapeCount <= 1 &&
+            (!shapeCount ||
              (limit.factors.size() == 1 && !limit.ceilDivisor &&
               limit.scaleFactors.empty() && limit.packedU16Factors.empty() &&
               limit.packedU16Divisors.empty() &&
@@ -259,6 +261,23 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
             scalarIndex(properties.getInteger("rank")),
             packedIndex("source_shape"), packedIndex("destination_shape"),
             packedIndex("starts"), packedIndex("steps")};
+      }
+      if (const auto *broadcast = metadata.get("broadcast_input")) {
+        const auto &properties = object(broadcast->getAsObject());
+        auto packedIndex = [&](llvm::StringRef name) {
+          const auto first = scalarIndex(properties.getInteger(name));
+          require(args.size() - first >= 2,
+                  "Invalid Native Device packed broadcast shape arguments");
+          scalarIndex(first + 1);
+          return first;
+        };
+        limit.broadcastInput = BroadcastInput{
+            scalarIndex(properties.getInteger("ranks")),
+            u32(properties.getInteger("source_rank_shift")),
+            u32(properties.getInteger("output_rank_shift")),
+            packedIndex("source_shape"), packedIndex("output_shape")};
+        require(limit.broadcastInput->validRankFields(),
+                "Invalid Native Device packed broadcast rank arguments");
       }
       setWordLimit(u32(metadata.getInteger("buffer_arg")), std::move(limit));
     }
@@ -474,6 +493,21 @@ requiredBufferBytes(const KernelArgument &argument,
       return std::nullopt;
     words = SliceInput::words(*words, *rank, *source, *destination, *starts,
                               *steps);
+  }
+  if (limit.broadcastInput) {
+    const auto &broadcast = *limit.broadcastInput;
+    const auto ranks = signedWord(broadcast.ranksArgument);
+    const auto packed =
+        [&](uint32_t first) -> std::optional<BroadcastInput::PackedDimensions> {
+      if (first >= packet.size() || packet.size() - first < 2)
+        return std::nullopt;
+      return BroadcastInput::PackedDimensions{packet[first], packet[first + 1]};
+    };
+    const auto source = packed(broadcast.sourceShapeArgument);
+    const auto output = packed(broadcast.outputShapeArgument);
+    if (!words || !ranks || !source || !output)
+      return std::nullopt;
+    words = broadcast.words(*words, *ranks, *source, *output);
   }
   if (!words || *words > argument.requiredBytes / 4)
     return std::nullopt;

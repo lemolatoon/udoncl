@@ -1,12 +1,20 @@
 #include "DeviceTest.h"
 #include "Tensor.h"
 
+#include <cstring>
 #include <filesystem>
 #include <vector>
 
 namespace udoncl::testing {
 namespace {
 namespace fs = std::filesystem;
+
+uint32_t floatBits(float value) {
+  uint32_t bits;
+  static_assert(sizeof(bits) == sizeof(value));
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
 
 class OpenCLTest : public DeviceTest {
 protected:
@@ -39,7 +47,8 @@ protected:
   }
 
   void Build(const fs::path &artifact, const char *budget = nullptr,
-             const fs::path &hostSource = {}) {
+             const fs::path &hostSource = {},
+             const fs::path &deviceSource = {}) {
     const auto output = outputDirectory();
     const auto existing = sourceDirectory() / "tests/build/opencl_user_kernel";
     const auto host = output / "host.bc";
@@ -54,7 +63,9 @@ protected:
             {"-target", "spir-unknown-unknown", "-x", "cl", "-cl-std=CL1.2",
              "-cl-kernel-arg-info", "-O0", "-Xclang", "-disable-O0-optnone",
              "-fomit-frame-pointer", "-ffp-contract=off", "-emit-llvm", "-c",
-             (existing / "kernels.cl").u8string(), "-o", device.u8string()});
+             (deviceSource.empty() ? existing / "kernels.cl" : deviceSource)
+                 .u8string(),
+             "-o", device.u8string()});
     ASSERT_EQ(result.exitCode, 0) << result;
     result = Run(compiler(),
                  {"--plan-host-buffer-capacity", host.u8string(),
@@ -103,7 +114,146 @@ protected:
           std::filesystem::exists(artifact / variant / "artifact.mlir"))
           << variant << " published an intermediate checkpoint";
   }
+
+  void CheckLoweredHost(const std::string &source, size_t words,
+                        const std::vector<std::string> &commands,
+                        const std::vector<uint32_t> &expected,
+                        const std::string &kernels = {}) {
+    const auto output = outputDirectory();
+    const auto artifact = output / "artifact";
+    const auto fixtures =
+        sourceDirectory() / "tests/native/opencl/host_lowering";
+    const auto sourcePath = fixtures / (source + ".c");
+    if (kernels.empty()) {
+      const auto host = output / "host.bc";
+      ASSERT_NO_FATAL_FAILURE(CompileHost(sourcePath, host));
+      const auto compile = Run(
+          compiler(), {"--emit-linked-artifact", "--target=native",
+                       "--native-mode=all", "--host-llvm", host.u8string(),
+                       "--omit-intermediate-ir", "-o", artifact.u8string()});
+      ASSERT_EQ(compile.exitCode, 0) << compile;
+    } else {
+      ASSERT_NO_FATAL_FAILURE(
+          Build(artifact, nullptr, sourcePath, fixtures / kernels));
+    }
+    const auto main =
+        sourceDirectory() / "tests/native/opencl/host_lowering_main.c";
+    const Tensor<uint32_t> reference({expected.size()}, expected);
+    for (const std::string mode : {"sync", "async"}) {
+      SCOPED_TRACE(mode);
+      const auto executable = output / (mode + ".exe");
+      const auto link =
+          LinkNativeHost(artifact / mode, main, executable, mode == "async");
+      ASSERT_EQ(link.exitCode, 0) << link;
+      const auto resultFile = output / (mode + ".bin");
+      std::vector<std::string> arguments = {(artifact / mode).string(),
+                                            resultFile.string(),
+                                            std::to_string(words)};
+      arguments.insert(arguments.end(), commands.begin(), commands.end());
+      const auto result = RunNativeHost(executable, arguments, 180,
+                                        {"UDONCL_NATIVE_COMPLETION=deferred"});
+      ASSERT_EQ(result.exitCode, 0) << result;
+      EXPECT_TRUE(ExpectExact(
+          Tensor<uint32_t>::Read(resultFile, {expected.size()}), reference));
+    }
+  }
+
+  void CheckConstantTable(const std::string &source) {
+    const float table[] = {0.0f, 1.5f, 2.5f, 3.5f, 10.0f, 11.5f, 12.5f, 13.5f};
+    std::vector<std::string> commands{"initialize"};
+    std::vector<uint32_t> expected{0};
+    for (const int column : {0, 1, 2, 3, 6, -1}) {
+      commands.push_back(std::to_string(column));
+      expected.insert(expected.end(), {0, floatBits(table[column & 3]),
+                                       floatBits(table[4 + (column & 3)])});
+    }
+    commands.emplace_back("dispose");
+    expected.push_back(0);
+    CheckLoweredHost(source, 2, commands, expected);
+  }
+
+  void CheckTwoBuffers(const std::string &source) {
+    constexpr int factor = 7;
+    std::vector<uint32_t> expected{0, 0};
+    for (const int offset : {0, 100})
+      for (int index = 0; index < 32; ++index)
+        expected.push_back(floatBits(float(factor * (offset + index) + 1)));
+    expected.push_back(0);
+    CheckLoweredHost(source, 64,
+                     {"initialize", std::to_string(factor), "dispose"},
+                     expected, "kernels.cl");
+  }
 };
+
+TEST_F(OpenCLTest, DispatchesOneKernelFromTwoBufferSites) {
+  CheckTwoBuffers("two_buffers");
+}
+
+TEST_F(OpenCLTest, PassesSeparateBuffersThroughAHostHelper) {
+  CheckTwoBuffers("buffer_helper");
+}
+
+TEST_F(OpenCLTest, ReadsConstantTableAtAnIndexedByteOffset) {
+  CheckConstantTable("constant_table");
+}
+
+TEST_F(OpenCLTest, ReadsBothRowsOfAConstantTable) {
+  CheckConstantTable("constant_rows");
+}
+
+TEST_F(OpenCLTest, EvaluatesEqualityLatchAcrossSeeds) {
+  std::vector<std::string> commands{"initialize"};
+  std::vector<uint32_t> expected{0};
+  for (const int seed : {0, 1, -3, 1000}) {
+    commands.push_back(std::to_string(seed));
+    expected.insert(expected.end(), {0, floatBits(float(16 * seed + 120)),
+                                     floatBits(float(seed + 15))});
+  }
+  commands.emplace_back("dispose");
+  expected.push_back(0);
+  CheckLoweredHost("equality_latch", 2, commands, expected);
+}
+
+TEST_F(OpenCLTest, IteratesTwoRowsBeforeReturning) {
+  const float table[2][4] = {{0.5f, 1.5f, 2.5f, 3.5f},
+                             {10.5f, 11.5f, 12.5f, 13.5f}};
+  std::vector<std::string> commands{"initialize"};
+  std::vector<uint32_t> expected{0};
+  for (const int column : {0, 1, 2, 3, 6, -1}) {
+    commands.push_back(std::to_string(column));
+    expected.insert(expected.end(),
+                    {0, floatBits(table[0][column & 3] * column),
+                     floatBits(table[1][column & 3] * column)});
+  }
+  commands.emplace_back("dispose");
+  expected.push_back(0);
+  CheckLoweredHost("two_rows", 2, commands, expected);
+}
+
+TEST_F(OpenCLTest, DisposesAndRecreatesTheKernel) {
+  constexpr uint32_t invalidOperation = static_cast<uint32_t>(-59);
+  std::vector<uint32_t> expected{0, 0};
+  for (int index = 0; index < 32; ++index)
+    expected.push_back(floatBits(float(3 * index + 1)));
+  expected.insert(expected.end(),
+                  {0, invalidOperation, invalidOperation, 0, 0});
+  for (int index = 0; index < 32; ++index)
+    expected.push_back(floatBits(float(5 * index + 1)));
+  expected.push_back(0);
+  CheckLoweredHost("clear_kernel", 32,
+                   {"initialize", "3", "dispose", "3", "dispose", "initialize",
+                    "5", "dispose"},
+                   expected, "kernels.cl");
+}
+
+TEST_F(OpenCLTest, LooksUpThreeNamedKernelsAfterHostLinking) {
+  std::vector<uint32_t> expected{0, 0};
+  for (int index = 0; index < 32; ++index)
+    expected.push_back(floatBits(float(2 * index + 5)));
+  expected.push_back(0);
+  CheckLoweredHost("kernel_names", 32, {"initialize", "0", "dispose"}, expected,
+                   "kernel_names.cl");
+}
 
 TEST_F(OpenCLTest, RunsTwoUserKernelsWithIdenticalSyncAndAsyncResults) {
   const auto fixture = sourceDirectory() / "tests/native/opencl/main.c";

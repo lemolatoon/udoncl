@@ -11,6 +11,10 @@ stage 6 (once-allocations of a constant size as static objects) and stage 7
 (clones of out-of-line functions per combination of objects) done
 2026-11-30; stage 8 (an initializer image per typed heap) done 2026-12-01.
 
+The historical probes below used the former `tests/build/udon_uasm.py`
+interpreter. Current Host C behavior runs in the SDK Udon VM as part of the
+[Unity Editor gate](../validation/unity-ci.md).
+
 Today every Host C object that is not promoted to a Udon variable lives in
 the raw heap: one `SystemInt32Array` (`__vrc_raw_heap`) addressed by byte
 offsets, with `int8_t`/`int16_t` packed into words and `float` stored as

@@ -11,23 +11,37 @@ void OnnxDeviceTest::RunOnnxModels(
     const std::vector<std::filesystem::path> &deviceSources,
     const std::vector<std::string> &applicationOptions, int count,
     size_t outputWords, const std::vector<std::filesystem::path> &inputFiles,
-    unsigned runtimeTimeout, const std::filesystem::path &mainSource) {
+    unsigned runtimeTimeout, const std::filesystem::path &mainSource,
+    const std::filesystem::path &workingDirectory) {
   const auto source = sourceDirectory();
-  const auto output = outputDirectory();
+  const auto output =
+      workingDirectory.empty() ? outputDirectory() : workingDirectory;
+  std::filesystem::create_directories(output);
   std::vector<std::string> artifactOptions = {
       "--device-texel-format=rgba32_float"};
   int64_t handleCapacity = 0;
-  for (const auto &[name, model] : models) {
+  for (const auto &[name, model, frontendOptions] : models) {
     const auto host = output / (name + "-host.mlirbc");
     const auto metadata = output / (name + "-host.json");
     const auto staticData = output / (name + "-tensors");
-    auto result =
-        Run(python(),
-            {(source / "scripts/compile_onnx_mlir.py").string(), model.string(),
-             "-o", host.string(), "--frontend", onnxFrontend().string(),
-             "--lower-to-host", "--static-data-directory", staticData.string(),
-             "--host-metadata", metadata.string(), "--model-name", name,
-             "--device-texel-format=rgba32_float"});
+    std::vector<std::string> frontendCommand = {
+        (source / "scripts/compile_onnx_mlir.py").string(),
+        model.string(),
+        "-o",
+        host.string(),
+        "--frontend",
+        onnxFrontend().string(),
+        "--lower-to-host",
+        "--static-data-directory",
+        staticData.string(),
+        "--host-metadata",
+        metadata.string(),
+        "--model-name",
+        name,
+        "--device-texel-format=rgba32_float"};
+    frontendCommand.insert(frontendCommand.end(), frontendOptions.begin(),
+                           frontendOptions.end());
+    auto result = Run(python(), frontendCommand);
     ASSERT_EQ(result.exitCode, 0) << result;
     const auto file = llvm::MemoryBuffer::getFile(metadata.string());
     ASSERT_TRUE(file) << file.getError().message();
@@ -85,7 +99,7 @@ void OnnxDeviceTest::RunOnnxModels(
       host, {"--base-mutable-handle-capacity", std::to_string(handleCapacity)},
       artifactOptions,
       {"-DUDONCL_AOT_ENABLE_ONNX=1", "-I", (onnxRuntime / "src").string()},
-      count, outputWords, inputFiles, runtimeTimeout, mainSource));
+      count, outputWords, inputFiles, runtimeTimeout, mainSource, output));
 }
 
 } // namespace udoncl::testing

@@ -8,6 +8,7 @@ namespace udoncl::testing {
 struct OnnxModel {
   std::string name;
   std::filesystem::path path;
+  std::vector<std::string> frontendOptions = {};
 };
 
 class OnnxDeviceTest : public ModelDeviceTest {
@@ -19,7 +20,8 @@ protected:
                      int count, size_t outputWords,
                      const std::vector<std::filesystem::path> &inputFiles,
                      unsigned runtimeTimeout = 240,
-                     const std::filesystem::path &mainSource = {});
+                     const std::filesystem::path &mainSource = {},
+                     const std::filesystem::path &workingDirectory = {});
 };
 
 } // namespace udoncl::testing

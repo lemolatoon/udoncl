@@ -120,6 +120,8 @@ if __name__ == "__main__":
         result = model(destination, 8192, 64, has_zero_point=False)
     elif case == "wide_projection":
         result = model(destination, 64, 65536, has_zero_point=False)
+    elif case == "full_packed_projection":
+        result = model(destination, 2048, 65536, has_zero_point=True)
     elif case == "gather_normalized":
         result = gather_normalized(destination)
     elif case == "tied_embedding":
