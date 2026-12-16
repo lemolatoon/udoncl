@@ -1,7 +1,7 @@
 find_package(Threads REQUIRED)
 set_target_properties(VRCOpenCLRuntime VRCNativeOpenCLRuntime
   VRCNativeFragmentRuntime PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(VRCNativeHostRuntime SHARED Arena.cpp Device.cpp DeviceArtifact.cpp)
+add_library(VRCNativeHostRuntime SHARED Arena.cpp Device.cpp DeviceArtifact.cpp Objects.cpp)
 target_link_libraries(VRCNativeHostRuntime PRIVATE
   VRCNativeOpenCLRuntime LLVMSupport mlir_async_runtime Threads::Threads)
 set_target_properties(VRCNativeHostRuntime PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)

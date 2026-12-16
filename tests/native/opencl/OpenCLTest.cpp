@@ -38,7 +38,8 @@ protected:
     ASSERT_EQ(result.exitCode, 0) << result;
   }
 
-  void Build(const fs::path &artifact, const char *budget = nullptr) {
+  void Build(const fs::path &artifact, const char *budget = nullptr,
+             const fs::path &hostSource = {}) {
     const auto output = outputDirectory();
     const auto existing = sourceDirectory() / "tests/build/opencl_user_kernel";
     const auto host = output / "host.bc";
@@ -46,7 +47,8 @@ protected:
     const auto plan = output / "plan.json";
     const auto capacity = output / "capacity.h";
     const auto headers = output / "user-kernels";
-    ASSERT_NO_FATAL_FAILURE(CompileHost(existing / "host.c", host));
+    ASSERT_NO_FATAL_FAILURE(CompileHost(
+        hostSource.empty() ? existing / "host.c" : hostSource, host));
     auto result =
         Run(clang(),
             {"-target", "spir-unknown-unknown", "-x", "cl", "-cl-std=CL1.2",
@@ -174,6 +176,25 @@ TEST_F(OpenCLTest, SchedulesUserKernelsAcrossVirtualFrames) {
   EXPECT_TRUE(result.output == "virtual_frames=3\n" ||
               result.output == "virtual_frames=3\r\n")
       << result;
+}
+
+TEST_F(OpenCLTest, KeepsManagedStringAndBorrowedArrayThroughDeviceAwait) {
+  const auto fixtures = sourceDirectory() / "tests/native/opencl";
+  const auto output = outputDirectory();
+  const auto artifact = output / "artifact";
+  ASSERT_NO_FATAL_FAILURE(
+      Build(artifact, "device_cost=1", fixtures / "managed_objects_host.c"));
+  for (const std::string mode : {"sync", "async", "scheduled"}) {
+    SCOPED_TRACE(mode);
+    const auto variant = artifact / mode;
+    const auto executable = output / (mode + ".exe");
+    auto result = LinkNativeHost(variant, fixtures / "managed_objects_main.c",
+                                 executable, mode != "sync");
+    ASSERT_EQ(result.exitCode, 0) << result;
+    result = RunNativeHost(executable, {variant.u8string()}, 180,
+                           {"UDONCL_NATIVE_COMPLETION=deferred"});
+    EXPECT_EQ(result.exitCode, 0) << result;
+  }
 }
 
 } // namespace

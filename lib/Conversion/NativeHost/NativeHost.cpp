@@ -1,13 +1,19 @@
 #include "VRC/Conversion/NativeHost.h"
+#include "VRC/Analysis/HostGlobalAccesses.h"
 #include "VRC/Dialect/UdonHL/UdonHLDialect.h"
+#include "udoncl/array.h"
+#include "udoncl/string.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
@@ -27,6 +33,119 @@ constexpr StringLiteral storeName = "__vrc_native_host_store";
 constexpr StringLiteral copyName = "__vrc_native_host_copy";
 constexpr StringLiteral moveName = "__vrc_native_host_move";
 constexpr StringLiteral fillName = "__vrc_native_host_fill";
+constexpr StringLiteral objectSlotLoad = "__vrc_native_object_slot_load";
+constexpr StringLiteral objectSlotStore = "__vrc_native_object_slot_store";
+constexpr StringLiteral stringFromUtf16 = "__vrc_native_string_from_utf16";
+constexpr StringLiteral stringLength = "__vrc_native_string_length";
+constexpr StringLiteral stringCodeUnit = "__vrc_native_string_code_unit";
+constexpr StringLiteral arrayLength = "__vrc_native_i32_array_length";
+constexpr StringLiteral arrayGet = "__vrc_native_i32_array_get";
+constexpr StringLiteral arraySet = "__vrc_native_i32_array_set";
+
+bool isManagedReference(Type type) {
+  auto pointer = dyn_cast<host::PtrType>(type);
+  return pointer &&
+         (pointer.getAddressSpace() == UDONCL_STRING_ADDRESS_SPACE ||
+          pointer.getAddressSpace() == UDONCL_INT32_ARRAY_ADDRESS_SPACE);
+}
+
+using ObjectSlots = llvm::StringMap<uint32_t>;
+
+LogicalResult isolateObjectSlots(ModuleOp module, ObjectSlots &slots) {
+  if (llvm::none_of(module.getOps<host::GlobalOp>(), [](host::GlobalOp global) {
+        return isManagedReference(global.getStorageType());
+      }))
+    return success();
+
+  auto accesses = analyzeHostGlobalAccesses(module);
+  for (host::GlobalOp global : module.getOps<host::GlobalOp>()) {
+    Type type = global.getStorageType();
+    if (!isManagedReference(type))
+      continue;
+    Attribute initial = global.getInitialValueAttr();
+    auto integer = dyn_cast_or_null<IntegerAttr>(initial);
+    if (global.getAddressSpace() != 0 || global.getLinkage() != "internal" ||
+        global.getRelocations() ||
+        (initial && !isa<UnitAttr>(initial) &&
+         (!integer || !integer.getValue().isZero())))
+      return global.emitError("expected an internal null-initialized Native "
+                              "Host object slot");
+
+    const auto &summary = accesses.find(global.getSymName())->second;
+    if (!summary.escape.empty() ||
+        llvm::any_of(summary.accesses, [&](const HostGlobalAccess &access) {
+          return access.byteOffset != 0 || access.type != type;
+        }))
+      return global.emitError("Native Host object slot has an observable byte "
+                              "address or a retyped access");
+    if (slots.size() == UINT32_MAX)
+      return global.emitError("too many Native Host object slots");
+    slots.try_emplace(global.getSymName(), slots.size());
+
+    for (const HostGlobalAccess &access : summary.accesses) {
+      OpBuilder builder(access.operation);
+      Location loc = access.operation->getLoc();
+      auto symbol = FlatSymbolRefAttr::get(global.getSymNameAttr());
+      if (auto store = dyn_cast<host::StoreOp>(access.operation)) {
+        host::VariableStoreOp::create(builder, loc, store.getValue(), symbol);
+      } else {
+        auto load = cast<host::LoadOp>(access.operation);
+        auto replacement =
+            host::VariableLoadOp::create(builder, loc, type, symbol);
+        load.getResult().replaceAllUsesWith(replacement.getResult());
+      }
+      access.operation->erase();
+    }
+    for (Operation *address : llvm::reverse(summary.addressComputations))
+      address->erase();
+    global->setAttr("vrc.udon_variable", UnitAttr::get(module.getContext()));
+  }
+  return success();
+}
+
+StringRef objectIntrinsic(Operation *op) {
+  return llvm::TypeSwitch<Operation *, StringRef>(op)
+      .Case<host::StringFromUtf16Op>([](auto) { return stringFromUtf16; })
+      .Case<host::StringLengthOp>([](auto) { return stringLength; })
+      .Case<host::StringCodeUnitOp>([](auto) { return stringCodeUnit; })
+      .Case<host::Int32ArrayLengthOp>([](auto) { return arrayLength; })
+      .Case<host::Int32ArrayGetOp>([](auto) { return arrayGet; })
+      .Case<host::Int32ArraySetOp>([](auto) { return arraySet; })
+      .Default([](auto) { return StringRef{}; });
+}
+
+LogicalResult verifyObjectReferences(ModuleOp module, bool &usesObjects) {
+  auto walk = module.walk([&](Operation *op) -> WalkResult {
+    if (llvm::none_of(op->getOperandTypes(), isManagedReference) &&
+        llvm::none_of(op->getResultTypes(), isManagedReference))
+      return WalkResult::advance();
+    usesObjects = true;
+    if (auto cast = dyn_cast<host::IntToPtrOp>(op)) {
+      if (matchPattern(cast.getAddress(), m_Zero()))
+        return WalkResult::advance();
+      op->emitError("Native Host object references can only be created from "
+                    "null or typed object operations");
+      return WalkResult::interrupt();
+    }
+    StringRef callee;
+    if (auto call = dyn_cast<func::CallOp>(op))
+      callee = call.getCallee();
+    if (auto call = dyn_cast<host::CallOp>(op))
+      callee = call.getCallee();
+    if (!callee.empty()) {
+      auto function = module.lookupSymbol<func::FuncOp>(callee);
+      if (function && !function.isExternal())
+        return WalkResult::advance();
+    }
+    if (!objectIntrinsic(op).empty() ||
+        isa<host::RefCmpOp, host::VariableLoadOp, host::VariableStoreOp,
+            func::ReturnOp, arith::SelectOp, BranchOpInterface>(op))
+      return WalkResult::advance();
+    op->emitError("unsupported use of a Native Host object reference");
+    return WalkResult::interrupt();
+  });
+  return failure(walk.wasInterrupted());
+}
 
 struct GlobalImage {
   // Reserve the first word so that null never denotes arena storage.
@@ -94,7 +213,7 @@ struct GlobalImage {
 
 Type lowerType(Type type, Builder &builder) {
   if (auto ptr = dyn_cast<host::PtrType>(type);
-      ptr && ptr.getAddressSpace() == 0)
+      ptr && (ptr.getAddressSpace() == 0 || isManagedReference(type)))
     return builder.getI32Type();
   if (auto value = dyn_cast<async::ValueType>(type))
     return async::ValueType::get(lowerType(value.getValueType(), builder));
@@ -164,7 +283,8 @@ LogicalResult lowerLoadStore(IRRewriter &rewriter, Operation *op, bool load) {
   return success();
 }
 
-LogicalResult lowerMemory(ModuleOp module, const GlobalImage &image) {
+LogicalResult lowerMemory(ModuleOp module, const GlobalImage &image,
+                          const ObjectSlots &slots) {
   IRRewriter rewriter(module.getContext());
   module->walk([&](Block *block) {
     for (BlockArgument argument : block->getArguments())
@@ -197,6 +317,31 @@ LogicalResult lowerMemory(ModuleOp module, const GlobalImage &image) {
     Location loc = op->getLoc();
     if (isa<host::GlobalOp>(op)) {
       rewriter.eraseOp(op);
+    } else if (auto load = dyn_cast<host::VariableLoadOp>(op)) {
+      auto slot = slots.find(load.getVariable());
+      if (slot == slots.end())
+        return op->emitError("Native Host variable has no object slot");
+      rewriter.replaceOp(op, call(rewriter, loc, objectSlotLoad,
+                                  rewriter.getI32Type(),
+                                  constant(rewriter, loc, slot->second))
+                                 .getResults());
+    } else if (auto store = dyn_cast<host::VariableStoreOp>(op)) {
+      auto slot = slots.find(store.getVariable());
+      if (slot == slots.end())
+        return op->emitError("Native Host variable has no object slot");
+      Value index = constant(rewriter, loc, slot->second);
+      call(rewriter, loc, objectSlotStore, {}, {index, store.getValue()});
+      rewriter.eraseOp(op);
+    } else if (auto comparison = dyn_cast<host::RefCmpOp>(op)) {
+      auto predicate = comparison.getPredicate() == "eq"
+                           ? arith::CmpIPredicate::eq
+                           : arith::CmpIPredicate::ne;
+      rewriter.replaceOpWithNewOp<arith::CmpIOp>(
+          op, predicate, op->getOperand(0), op->getOperand(1));
+    } else if (StringRef name = objectIntrinsic(op); !name.empty()) {
+      rewriter.replaceOp(
+          op, call(rewriter, loc, name, op->getResultTypes(), op->getOperands())
+                  .getResults());
     } else if (auto address = dyn_cast<host::AddressOfOp>(op)) {
       auto offset = image.offsets.find(address.getGlobal());
       if (offset == image.offsets.end())
@@ -262,12 +407,18 @@ LogicalResult lowerMemory(ModuleOp module, const GlobalImage &image) {
 }
 
 LogicalResult lower(ModuleOp module) {
+  ObjectSlots slots;
+  bool usesObjects = false;
+  if (failed(isolateObjectSlots(module, slots)) ||
+      failed(verifyObjectReferences(module, usesObjects)))
+    return failure();
+
   GlobalImage image;
   for (host::GlobalOp global : module.getOps<host::GlobalOp>())
-    if (failed(image.add(global)))
+    if (!slots.contains(global.getSymName()) && failed(image.add(global)))
       return failure();
   for (host::GlobalOp global : module.getOps<host::GlobalOp>())
-    if (failed(image.relocate(global)))
+    if (!slots.contains(global.getSymName()) && failed(image.relocate(global)))
       return failure();
 
   OpBuilder builder = OpBuilder::atBlockEnd(module.getBody());
@@ -277,6 +428,19 @@ LogicalResult lower(ModuleOp module) {
   Type ptr = LLVM::LLVMPointerType::get(module.getContext());
   if (module.lookupSymbol(imageName) || module.lookupSymbol(initializeName))
     return module.emitError("native Host image symbol already exists");
+  if (usesObjects &&
+      (failed(declareRuntime(builder, module, objectSlotLoad, {i32}, {i32})) ||
+       failed(
+           declareRuntime(builder, module, objectSlotStore, {i32, i32}, {})) ||
+       failed(declareRuntime(builder, module, stringFromUtf16, {i32, i32},
+                             {i32})) ||
+       failed(declareRuntime(builder, module, stringLength, {i32}, {i32})) ||
+       failed(declareRuntime(builder, module, stringCodeUnit, {i32, i32},
+                             {i32})) ||
+       failed(declareRuntime(builder, module, arrayLength, {i32}, {i32})) ||
+       failed(declareRuntime(builder, module, arrayGet, {i32, i32}, {i32})) ||
+       failed(declareRuntime(builder, module, arraySet, {i32, i32, i32}, {}))))
+    return failure();
   if (failed(declareRuntime(builder, module, resetName, {ptr, i32}, {i32})) ||
       failed(declareRuntime(builder, module, enterName, {}, {i32})) ||
       failed(declareRuntime(builder, module, allocaName, {i32, i32, i32},
@@ -303,7 +467,7 @@ LogicalResult lower(ModuleOp module) {
   Value result =
       call(builder, loc, resetName, i32, {address, size}).getResult(0);
   func::ReturnOp::create(builder, loc, result);
-  if (failed(lowerMemory(module, image)))
+  if (failed(lowerMemory(module, image, slots)))
     return failure();
   for (StringRef attr : {"dlti.dl_spec", "llvm.target_triple",
                          "llvm.data_layout", "vrc.llvm_data_layout"})

@@ -1,4 +1,5 @@
 #include "Arena.h"
+#include "Objects.h"
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -6,6 +7,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -139,6 +141,23 @@ public:
     return 0;
   }
 
+  bool readUtf16(uint32_t offset, int32_t count, std::vector<uint16_t> &units) {
+    if (count < 0)
+      return false;
+    if (!count)
+      return true;
+    std::lock_guard lock(mutex);
+    uint32_t size = uint32_t(count) * 2;
+    if (!validRange(offset, size))
+      return false;
+    units.resize(count);
+    for (uint32_t i = 0; i < size; i += 2) {
+      const unsigned char *word = memory.data() + offset + i;
+      units[i / 2] = uint16_t(word[0]) | (uint16_t(word[1]) << 8);
+    }
+    return true;
+  }
+
 private:
   static bool powerOfTwo(uint32_t value) {
     return value && !(value & (value - 1));
@@ -188,7 +207,21 @@ Arena arena;
 } // namespace
 
 int32_t __vrc_native_host_reset(const void *image, uint32_t size) {
-  return arena.reset(image, size);
+  int32_t status = arena.reset(image, size);
+  if (!status)
+    vrc::native_host::resetObjects();
+  return status;
+}
+
+uint32_t __vrc_native_string_from_utf16(uint32_t units, int32_t count) {
+  std::vector<uint16_t> copy;
+  try {
+    if (arena.readUtf16(units, count, copy))
+      return vrc::native_host::registerString(std::move(copy));
+  } catch (...) {
+    return 0;
+  }
+  return 0;
 }
 
 uint32_t __vrc_native_host_enter(void) { return arena.enter(); }
