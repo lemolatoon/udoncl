@@ -1,3 +1,20 @@
+// REQUIRES: triton
+// RUN: %vrc-opt --vrc-lower-triton-to-gather="buffer-sizes=512,512,512 program-grid=2,1,1" --vrc-prove-synthesized-gather-kernels %s | %FileCheck %s
+
+// A skipped store leaves its output word intact, including in the partial
+// final program. Inactive reads use the corresponding fallback values.
+
+// CHECK: gpu.func @add_masked_kernel
+// CHECK-SAME: vrc.gather_proven
+// CHECK-SAME: vrc.output_granule = 1 : i32
+// CHECK: arith.constant 7.000000e+00 : f32
+// CHECK: scf.if
+// CHECK: memref.load %arg0
+// CHECK: scf.if
+// CHECK: memref.load %arg1
+// CHECK: scf.if
+// CHECK: memref.store {{.*}}, %arg2
+
 module {
   tt.func public @add_masked_kernel(%arg0: !tt.ptr<f32>, %arg1: !tt.ptr<f32>, %arg2: !tt.ptr<f32>, %arg3: i32) attributes {noinline = false} {
     %cst = arith.constant dense<2> : tensor<256xi32>

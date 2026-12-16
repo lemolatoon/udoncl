@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-specialize-static-allocation-contexts --split-input-file --verify-diagnostics %s
+
 // expected-error @below {{planned allocation call site is missing or ambiguous}}
 module attributes {
   vrc.static_device_resource_context_plan = {schema_version = 1 : i32, sites = [{

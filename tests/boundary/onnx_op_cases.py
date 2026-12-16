@@ -206,20 +206,6 @@ def erf(rng, shape, *, name="erf"):
     return make_case(name, [helper.make_node("Erf", ["x"], ["y"])], {"x": x}, ["y"], tolerance=(1e-6, 1e-6))
 
 
-def div(rng, shape, divisor_shape, *, constant_divisor=True, name="div"):
-    """Div(x, d) with NumPy broadcasting; `d` is an initializer or a
-    second input, bounded away from zero."""
-    divisor = (rng.uniform(0.5, 2.0, divisor_shape) * rng.choice([-1.0, 1.0], divisor_shape)).astype(np.float32)
-    node = helper.make_node("Div", ["x", "d"], ["y"])
-    inputs = {"x": _normal(rng, shape)}
-    initializers = {}
-    if constant_divisor:
-        initializers["d"] = divisor
-    else:
-        inputs["d"] = divisor
-    return make_case(name, [node], inputs, ["y"], initializers, tolerance=(0.0, 1e-6))
-
-
 def gemm(rng, m, k, n, *, trans_a=0, trans_b=1, alpha=1.0, beta=1.0, bias_shape=None, name="gemm"):
     """Gemm(a, b[, c]) with a constant b (and c); b is [n, k] for trans_b."""
     a = _normal(rng, (k, m) if trans_a else (m, k))
@@ -395,11 +381,6 @@ def _self_test(output):
 
     case = erf(rng, (3, 7))
     check(case, np.vectorize(math.erf)(case.feeds["x"].astype(np.float64)))
-
-    for name, shapes, constant in (("div_scalar", ((2, 3, 4), ()), True), ("div_broadcast_input", ((2, 3, 4), (3, 1)), False)):
-        case = div(rng, *shapes, constant_divisor=constant, name=name)
-        divisor = case.feeds["d"] if not constant else numpy_helper.to_array(case.model.graph.initializer[0])
-        check(case, case.feeds["x"].astype(np.float64) / divisor)
 
     for name, kwargs in {
         "gemm_trans_b_bias": dict(m=2, k=16, n=8, bias_shape=(8,)),

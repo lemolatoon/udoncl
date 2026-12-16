@@ -8,7 +8,7 @@ import struct
 import sys
 import tempfile
 
-from row_sum_execution import execute
+from fragment_execution import run as execute
 
 
 def matrix(shape, strides, capacity, values):

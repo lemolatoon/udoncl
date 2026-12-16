@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from dot_execution import matrix
-from row_sum_execution import execute
+from fragment_execution import run as execute
 
 
 def check_variant(compiler, optimizer, runner, output, variant, dimensions, inner, a_stride, b_stride):

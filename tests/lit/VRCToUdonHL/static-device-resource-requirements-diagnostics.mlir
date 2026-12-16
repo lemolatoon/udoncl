@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-infer-static-device-resource-requirements --split-input-file --verify-diagnostics %s
+
 module {
   func.func private @clCreateBuffer(i32, i64, i64, i32) -> i32
   func.func @Run(%bytes: i64) attributes {vrc.export_id = 1 : i32} {

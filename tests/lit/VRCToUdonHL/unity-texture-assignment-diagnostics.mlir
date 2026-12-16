@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-allocate-unity-textures --split-input-file --verify-diagnostics %s
+
 // expected-error @below {{duplicate keyed static resource identity}}
 module attributes {
   vrc.static_device_resource_discovery = {contexts = [{context_id = 0 : i32}], schema_version = 1 : i32},

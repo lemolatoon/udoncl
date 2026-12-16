@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-propagate-device-resource-provenance --split-input-file --verify-diagnostics %s
+
 module {
   "udonhl.global"() <{address_space = 0 : i32, alignment = 4 : i64, linkage = "external", storage_type = !udonhl.ptr<0>, sym_name = "external_cell"}> : () -> ()
   func.func private @clCreateBuffer() -> !udonhl.ptr<0>

@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-propagate-device-resource-provenance --vrc-resolve-static-kernel-bindings --split-input-file --verify-diagnostics %s
+
 module {
   func.func private @clCreateBuffer() -> i32
   // expected-error @below {{invalid scalar operand in Device dispatch contract}}

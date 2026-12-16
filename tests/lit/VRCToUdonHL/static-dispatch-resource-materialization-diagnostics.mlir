@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-materialize-static-dispatch-resources --split-input-file --verify-diagnostics %s
+
 module attributes {
   vrc.static_device_resource_inventory = {schema_version = 1 : i32, resources = [
     {capacity_bytes = 16 : i64, format = "rgba8_unorm", resource_id = 9 : i32, resource_kind = "allocation"}

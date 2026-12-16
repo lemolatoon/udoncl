@@ -1,4 +1,4 @@
-// RUN: udoncl-opt --vrc-analyze-static-device-resource-persistence --split-input-file --verify-diagnostics %s
+// RUN: %vrc-opt --vrc-analyze-static-device-resource-persistence --split-input-file --verify-diagnostics %s
 
 module attributes {
   vrc.static_device_resource_discovery = {contexts = [{context_id = 0 : i32, root = @Run}], schema_version = 1 : i32},

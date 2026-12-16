@@ -247,9 +247,10 @@ provider `udonatenErf`, which has no Host library function and no library
 Device kernel: it is a per-element node of the synthesized kernels. HLSL
 has no erf, so the kernel computes `x + x P(x^2)` for |x| <= 0.927734375
 and `1 - exp(Q(min(|x|, 4)))` with the sign of x above it, both within
-about 1.2 ulp of erf in float32 (least-squares fits, Horner's rule);
-`onnx-erf-execution` checks both regions, their boundary, saturation and
-the exact GELU of a transformer against ONNX Runtime.
+about 1.2 ulp of erf in float32 (least-squares fits, Horner's rule).
+The Native ONNX tests check both regions, their boundary, saturation and
+the exact GELU of a transformer against the CPU ONNX Runtime.
+[Native ONNX Device cases](../../tests/native/onnx/OnnxTest.cpp)
 
 ONNX `DequantizeLinear` is ATen `dequantize` (the PyTorch ONNX exporter
 maps `aten::dequantize` to it): `AffineQuantizer.cpp` dispatches a

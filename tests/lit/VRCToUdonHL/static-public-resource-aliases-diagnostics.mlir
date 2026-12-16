@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-resolve-static-public-resource-aliases --split-input-file --verify-diagnostics %s
+
 // expected-error @+1 {{public allocation has no Texture assignment}}
 module attributes {
   vrc.static_device_resource_inventory = {schema_version = 1 : i32, resources = [

@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-assess-static-unity-resource-lowering --verify-diagnostics %s
+
 // expected-error @below {{static dispatch readiness metadata does not match the IR}}
 module attributes {
   vrc.static_kernel_bindings = {candidate_count = 2 : i32, schema_version = 1 : i32, snapshot_count = 1 : i32, unresolved_count = 1 : i32},

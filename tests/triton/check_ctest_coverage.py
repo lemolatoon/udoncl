@@ -15,13 +15,10 @@ CORE_TESTS = {
 }
 PYTHON_TESTS = {"triton-python-export", "triton-python-sdk-consumer"}
 FRAGMENT_TESTS = {
-    "triton-masked-vector-add-execution",
-    "triton-row-sum-execution",
     "triton-long-row-sum-execution",
     "triton-dot-execution",
     "triton-tiled-dot-execution",
     "triton-tensor-view-execution",
-    "triton-indirect-gather-execution",
 }
 
 

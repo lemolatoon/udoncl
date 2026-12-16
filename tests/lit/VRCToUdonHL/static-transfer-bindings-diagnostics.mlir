@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-resolve-static-transfer-bindings --split-input-file --verify-diagnostics %s
+
 module attributes {vrc.static_device_resource_discovery = {contexts = [{context_id = 1 : i32}], schema_version = 1 : i32}, vrc.static_device_resource_provenance = {discovery_schema_version = 1 : i32, schema_version = 1 : i32}} {
   func.func private @clEnqueueWriteBuffer(i32, i32, i32, i32, i32, i32, i32, i32, i32) -> i32
   func.func @duplicate(%q: i32, %buffer: i32) {

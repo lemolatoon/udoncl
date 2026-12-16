@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-infer-static-device-resource-requirements --vrc-propagate-device-resource-provenance --vrc-classify-annotated-public-device-resources --split-input-file --verify-diagnostics %s
+
 module {
   // expected-error@+1 {{UDONCL_PUBLIC variable image holds no Device buffer the compiler can track; store the result of one clCreateBuffer in it}}
   "udonhl.global"() <{address_space = 0 : i32, alignment = 4 : i64, initial_value = 0 : i32, linkage = "internal", storage_type = !udonhl.ptr<0>, sym_name = "image"}> {udoncl.public = "float32"} : () -> ()

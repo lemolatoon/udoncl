@@ -1,4 +1,4 @@
-// RUN: udoncl-opt --vrc-build-static-device-resource-inventory --split-input-file --verify-diagnostics %s
+// RUN: %vrc-opt --vrc-build-static-device-resource-inventory --split-input-file --verify-diagnostics %s
 
 // expected-error @below {{allocation inventory inputs do not cover discovery}}
 module attributes {

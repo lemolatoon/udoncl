@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-reconcile-static-unity-buffers --split-input-file --verify-diagnostics %s
+
 // expected-error @below {{duplicate configured public Device endpoint}}
 module attributes {
   vrc.static_device_resource_inventory = {schema_version = 1 : i32, resources = []},

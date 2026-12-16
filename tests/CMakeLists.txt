@@ -387,22 +387,11 @@ add_test(NAME static-device-resource-discovery
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resources.mlir"
 )
-add_test(NAME static-device-resource-discovery-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resources_invalid.mlir"
-)
 add_test(NAME static-device-resource-context-plan
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_context_plan.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_context_plan.mlir"
-)
-add_test(NAME static-device-resource-context-plan-diagnostics
-  COMMAND vrc-opt
-    --vrc-plan-static-device-resource-context-specialization
-    --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_context_plan_invalid.mlir"
 )
 add_test(NAME static-allocation-context-specialization
   COMMAND Python3::Interpreter
@@ -410,22 +399,11 @@ add_test(NAME static-allocation-context-specialization
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_allocation_context_specialization.mlir"
 )
-add_test(NAME static-allocation-context-specialization-diagnostics
-  COMMAND vrc-opt --vrc-specialize-static-allocation-contexts
-    --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_allocation_context_specialization_invalid.mlir"
-)
 add_test(NAME static-device-resource-requirements
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_requirements.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_requirements.mlir"
-)
-add_test(NAME static-device-resource-requirements-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-infer-static-device-resource-requirements --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_requirements_invalid.mlir"
 )
 add_test(NAME static-device-resource-provenance
   COMMAND Python3::Interpreter
@@ -433,27 +411,11 @@ add_test(NAME static-device-resource-provenance
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_provenance.mlir"
 )
-add_test(NAME static-device-resource-provenance-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-propagate-device-resource-provenance --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_provenance_invalid.mlir"
-)
-add_test(NAME static-device-resource-provenance-missing-discovery
-  COMMAND vrc-opt --vrc-propagate-device-resource-provenance
-    --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_provenance_missing_discovery.mlir"
-)
 add_test(NAME static-device-resource-persistence
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_persistence.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_persistence.mlir"
-)
-add_test(NAME static-device-resource-persistence-diagnostics
-  COMMAND vrc-opt --vrc-analyze-static-device-resource-persistence
-    --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_persistence_invalid.mlir"
 )
 add_test(NAME static-device-resource-inventory
   COMMAND Python3::Interpreter
@@ -461,23 +423,11 @@ add_test(NAME static-device-resource-inventory
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_inventory.mlir"
 )
-add_test(NAME static-device-resource-inventory-diagnostics
-  COMMAND vrc-opt --vrc-build-static-device-resource-inventory
-    --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_inventory_invalid.mlir"
-)
 add_test(NAME static-kernel-bindings
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_kernel_bindings.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_kernel_bindings.mlir"
-)
-add_test(NAME static-kernel-bindings-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-propagate-device-resource-provenance
-    --vrc-resolve-static-kernel-bindings --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_kernel_bindings_invalid.mlir"
 )
 add_test(NAME static-dispatch-bindings
   COMMAND Python3::Interpreter
@@ -485,21 +435,11 @@ add_test(NAME static-dispatch-bindings
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_bindings.mlir"
 )
-add_test(NAME static-dispatch-bindings-diagnostics
-  COMMAND vrc-opt --vrc-resolve-static-kernel-bindings --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_bindings_invalid.mlir"
-)
 add_test(NAME static-transfer-bindings
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_transfer_bindings.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_transfer_bindings.mlir"
-)
-add_test(NAME static-transfer-bindings-diagnostics
-  COMMAND vrc-opt --vrc-resolve-static-transfer-bindings --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_transfer_bindings_invalid.mlir"
 )
 add_test(NAME static-public-resource-aliases
   COMMAND Python3::Interpreter
@@ -507,21 +447,11 @@ add_test(NAME static-public-resource-aliases
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_public_resource_aliases.mlir"
 )
-add_test(NAME static-public-resource-aliases-diagnostics
-  COMMAND vrc-opt --vrc-resolve-static-public-resource-aliases --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_public_resource_aliases_invalid.mlir"
-)
 add_test(NAME static-unity-buffer-reconciliation
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_reconciliation.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_reconciliation.mlir"
-)
-add_test(NAME static-unity-buffer-reconciliation-diagnostics
-  COMMAND vrc-opt --vrc-reconcile-static-unity-buffers --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_reconciliation_invalid.mlir"
 )
 add_test(NAME static-unity-buffer-layout-plan
   COMMAND Python3::Interpreter
@@ -529,21 +459,11 @@ add_test(NAME static-unity-buffer-layout-plan
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_layout_plan.mlir"
 )
-add_test(NAME static-unity-buffer-layout-plan-diagnostics
-  COMMAND vrc-opt --vrc-plan-static-unity-buffer-layout --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_buffer_layout_plan_invalid.mlir"
-)
 add_test(NAME unity-texture-assignment
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/unity_texture_assignment.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/unity_texture_assignment.mlir"
-)
-add_test(NAME unity-texture-assignment-diagnostics
-  COMMAND vrc-opt --vrc-allocate-unity-textures --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/unity_texture_assignment_invalid.mlir"
 )
 add_test(NAME static-logical-buffer-materialization
   COMMAND Python3::Interpreter
@@ -596,21 +516,11 @@ add_test(NAME static-dispatch-resource-materialization
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_resource_materialization.mlir"
 )
-add_test(NAME static-dispatch-resource-materialization-diagnostics
-  COMMAND vrc-opt --vrc-materialize-static-dispatch-resources
-    --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_dispatch_resource_materialization_invalid.mlir"
-)
 add_test(NAME static-unity-resource-lowering-readiness
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_resource_lowering_readiness.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_resource_lowering_readiness.mlir"
-)
-add_test(NAME static-unity-resource-lowering-readiness-diagnostics
-  COMMAND vrc-opt --vrc-assess-static-unity-resource-lowering
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_unity_resource_lowering_readiness_invalid.mlir"
 )
 add_test(NAME static-physical-allocation-specialization-plan
   COMMAND Python3::Interpreter
@@ -618,32 +528,17 @@ add_test(NAME static-physical-allocation-specialization-plan
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.mlir"
 )
-add_test(NAME static-physical-allocation-specialization-plan-diagnostics
-  COMMAND vrc-opt --vrc-plan-static-physical-allocation-specialization
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan_invalid.mlir"
-)
 add_test(NAME static-physical-allocation-path-specialization
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_path_specialization.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.mlir"
 )
-add_test(NAME static-physical-allocation-path-specialization-diagnostics
-  COMMAND vrc-opt --vrc-specialize-static-physical-allocation-paths
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_path_specialization_invalid.mlir"
-)
 add_test(NAME static-physical-allocation-materialization
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_materialization.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_specialization_plan.mlir"
-)
-add_test(NAME static-physical-allocation-materialization-diagnostics
-  COMMAND vrc-opt --vrc-materialize-static-physical-allocations
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_physical_allocation_materialization_invalid.mlir"
 )
 add_test(NAME static-physical-resolve-materialization
   COMMAND Python3::Interpreter
@@ -693,23 +588,11 @@ add_test(NAME static-device-resource-local-cells
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_local_cells.mlir"
 )
-add_test(NAME static-device-resource-local-cell-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-propagate-device-resource-provenance --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_local_cells_invalid.mlir"
-)
 add_test(NAME static-device-resource-global-cells
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_global_cells.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_global_cells.mlir"
-)
-add_test(NAME static-device-resource-global-cell-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-propagate-device-resource-provenance --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_device_resource_global_cells_invalid.mlir"
 )
 add_test(NAME static-cl-mem-array
   COMMAND Python3::Interpreter
@@ -717,25 +600,11 @@ add_test(NAME static-cl-mem-array
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_cl_mem_array.mlir"
 )
-add_test(NAME static-cl-mem-array-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-propagate-device-resource-provenance --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_cl_mem_array_invalid.mlir"
-)
 add_test(NAME static-annotated-public-resources
   COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_annotated_public_resources.py"
     $<TARGET_FILE:vrc-opt>
     "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_annotated_public_resources.mlir"
-)
-add_test(NAME static-annotated-public-resources-diagnostics
-  COMMAND vrc-opt --vrc-discover-static-device-resources
-    --vrc-infer-static-device-resource-requirements
-    --vrc-propagate-device-resource-provenance
-    --vrc-classify-annotated-public-device-resources --split-input-file
-    --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/frontend/static_annotated_public_resources_invalid.mlir"
 )
 add_test(NAME static-device-resource-device-memory
   COMMAND Python3::Interpreter
@@ -883,7 +752,7 @@ unset(device_texture_transpose_renderer)
 unset(device_texture_transpose_triton)
 add_test(NAME artifact-checkpoint
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/artifact_checkpoint.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/artifact_checkpoint.py"
     $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
     $<TARGET_FILE:udoncl-onnx-frontend>
     "${PROJECT_BINARY_DIR}/tests/artifact-checkpoint"
@@ -967,7 +836,7 @@ set_tests_properties(tinyllama-real-onnx-oracle PROPERTIES TIMEOUT 600)
 
 add_test(NAME onnx-oracle-sidecar
   COMMAND "${Python3_EXECUTABLE}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_oracle_sidecar.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_oracle_sidecar.py"
     "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/tests/onnx-oracle-sidecar"
 )
 # The generic ONNX operator cases operator tests build: every builder's
@@ -999,33 +868,33 @@ add_test(NAME mnist-unity-reference
 set_tests_properties(mnist-unity-reference PROPERTIES
   PASS_REGULAR_EXPRESSION "mnist_reference=written predicted=8 ")
 add_test(NAME prebuilt-sdk-installer
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/install_llvm.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/install_llvm.py"
 )
 add_test(NAME onnx-mlir-frontend-installer
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/install_onnx_mlir.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/install_onnx_mlir.py"
 )
 add_test(NAME onnx-mlir-pipeline
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/compile_onnx_mlir.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/compile_onnx_mlir.py"
 )
 add_test(NAME tinyllama-model-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_tinyllama_onnx.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_tinyllama_onnx.py"
 )
 add_test(NAME tinyllama-tokenizer-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_tinyllama_tokenizer.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_tinyllama_tokenizer.py"
 )
 add_test(NAME lfm2-model-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_lfm2_onnx.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_lfm2_onnx.py"
 )
 add_test(NAME sd15-vae-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_sd15_vae.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_sd15_vae.py"
 )
 add_test(NAME sd15-weights-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_sd15_weights.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_sd15_weights.py"
 )
 add_test(NAME sd-vae-example
   COMMAND Python3::Interpreter
@@ -1037,11 +906,11 @@ add_test(NAME sd-text-encoder-example
 )
 add_test(NAME lfm2-tokenizer-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_lfm2_tokenizer.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_lfm2_tokenizer.py"
 )
 add_test(NAME clip-tokenizer-cache
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/fetch_clip_tokenizer.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/fetch_clip_tokenizer.py"
 )
 add_test(NAME tinyllama-prefill-artifact-validator
   COMMAND Python3::Interpreter
@@ -1050,7 +919,7 @@ add_test(NAME tinyllama-prefill-artifact-validator
 )
 add_test(NAME tinyllama-focused-driver
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/tinyllama_focused_driver.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/tinyllama_focused_driver.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tinyllama-conversation-artifact-validator
@@ -1070,7 +939,7 @@ add_test(NAME lfm2-chat-artifact-validator
 )
 add_test(NAME tokenizer-table-compiler
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/compile_tokenizer_tables.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/compile_tokenizer_tables.py"
 )
 add_test(NAME byte-level-split-classes
   COMMAND Python3::Interpreter
@@ -1261,33 +1130,33 @@ add_test(NAME cartpole-example-unity-library
 set_tests_properties(cartpole-example-unity-library PROPERTIES TIMEOUT 1800
   FIXTURES_REQUIRED cartpole-policy)
 add_test(NAME build-parallelism
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/parallel.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/parallel.py"
 )
 add_test(NAME repository-line-endings
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/line_endings.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/line_endings.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME format-script-batches
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/format_script.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/format_script.py"
 )
 add_test(NAME commit-validation-service
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_service.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precheck_service.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME precheck-triton-sdk
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_triton_sdk.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precheck_triton_sdk.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME precommit-unity-menus
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/precommit_unity_menus.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precommit_unity_menus.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME precommit-lifecycle-cleanup
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/precommit_lifecycle_cleanup.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precommit_lifecycle_cleanup.py"
     "${PROJECT_SOURCE_DIR}"
 )
 set_tests_properties(precommit-lifecycle-cleanup PROPERTIES TIMEOUT 300)
@@ -1298,12 +1167,12 @@ add_test(NAME unity-device-fixture-staging
 set_tests_properties(unity-device-fixture-staging PROPERTIES LABELS infrastructure)
 add_test(NAME commit-validation-cleanup
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/precheck_cleanup.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/precheck_cleanup.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tinyllama-gate-script
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/tinyllama_gates.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/tinyllama_gates.py"
     "${PROJECT_SOURCE_DIR}"
 )
 set_tests_properties(tinyllama-gate-script PROPERTIES TIMEOUT 120)
@@ -1702,10 +1571,10 @@ add_test(NAME cmake-package-consumer
 set_tests_properties(cmake-package-consumer PROPERTIES TIMEOUT 300
   FIXTURES_SETUP cmake-package-artifacts)
 add_test(NAME generated-package-examples
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/package_examples.py")
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/package_examples.py")
 add_test(NAME cmake-finalized-artifact
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_finalized_artifact.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/cmake_finalized_artifact.py"
     --output "${PROJECT_BINARY_DIR}/tests/cmake-finalized-artifact"
     --project-build "${PROJECT_BINARY_DIR}"
     --cmake "${CMAKE_COMMAND}"
@@ -2001,14 +1870,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   endif()
   target_link_libraries(onnx-host-trace PRIVATE VRCNativeOpenCLRuntime)
   if(TARGET TritonIR)
-    add_test(NAME triton-masked-vector-add-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/masked_vector_add_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-masked-vector-add-execution")
-    add_test(NAME triton-row-sum-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/row_sum_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-row-sum-execution")
     add_test(NAME triton-long-row-sum-execution
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_execution.py"
         $<TARGET_FILE:vrc-opt> "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-execution"
@@ -2025,10 +1886,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/tensor_view_execution.py"
         $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
         "${PROJECT_BINARY_DIR}/tests/triton-tensor-view-execution")
-    add_test(NAME triton-indirect-gather-execution
-      COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/indirect_gather_execution.py"
-        $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt> $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/triton-indirect-gather-execution")
   endif()
   if(WIN32 AND TARGET VRCTritonToGather)
     add_test(NAME triton-lfm2-argmax-execution
@@ -2255,15 +2112,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-matmul")
   set_tests_properties(onnx-matmul-execution PROPERTIES TIMEOUT 900)
-  # Div as a synthesized per-element node against ONNX Runtime.
-  add_test(NAME onnx-div-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_div.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-div")
-  set_tests_properties(onnx-div-execution PROPERTIES TIMEOUT 600)
   # DequantizeLinear of constant int8/uint8 tensors as a synthesized
   # per-element node, fused into the weight reads of its readers, against
   # ONNX Runtime; the unsupported variants are rejected.
@@ -2275,15 +2123,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-dequantize")
   set_tests_properties(onnx-dequantize-execution PROPERTIES TIMEOUT 600)
-  # Erf as a synthesized per-element node against ONNX Runtime.
-  add_test(NAME onnx-erf-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_erf.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-erf")
-  set_tests_properties(onnx-erf-execution PROPERTIES TIMEOUT 600)
   # Gemm (transposes, alpha, beta and every bias broadcast) through
   # udoncl-decompose-onnx-gemm against ONNX Runtime.
   add_test(NAME onnx-gemm-execution
@@ -2373,3 +2212,31 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   set_tests_properties(lfm2-real-onnx-native PROPERTIES TIMEOUT 2400
     FIXTURES_REQUIRED lfm2-pinned-model)
 endif()
+
+set_tests_properties(
+  artifact-checkpoint
+  build-parallelism
+  clip-tokenizer-cache
+  cmake-finalized-artifact
+  commit-validation-cleanup
+  commit-validation-service
+  format-script-batches
+  generated-package-examples
+  lfm2-model-cache
+  lfm2-tokenizer-cache
+  onnx-mlir-frontend-installer
+  onnx-mlir-pipeline
+  onnx-oracle-sidecar
+  prebuilt-sdk-installer
+  precheck-triton-sdk
+  precommit-lifecycle-cleanup
+  precommit-unity-menus
+  repository-line-endings
+  sd15-vae-cache
+  sd15-weights-cache
+  tinyllama-focused-driver
+  tinyllama-gate-script
+  tinyllama-model-cache
+  tinyllama-tokenizer-cache
+  tokenizer-table-compiler
+  PROPERTIES LABELS infrastructure)

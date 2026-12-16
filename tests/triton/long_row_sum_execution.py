@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 import sys
 
-from row_sum_execution import execute
+from fragment_execution import run as execute
 
 
 def round_f32(value):

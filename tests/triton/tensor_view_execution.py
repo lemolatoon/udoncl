@@ -7,7 +7,7 @@ import struct
 import sys
 import tempfile
 
-from indirect_gather_execution import run
+from fragment_execution import run
 
 
 STANDARD = '''module {

@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-specialize-static-physical-allocation-paths --verify-diagnostics %s
+
 // expected-error @below {{planned physical allocation call is missing or not private}}
 module attributes {
   vrc.static_physical_allocation_specialization_plan = {

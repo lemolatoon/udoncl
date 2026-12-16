@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 
-from row_sum_execution import execute
+from fragment_execution import run as execute
 
 
 def build_sdk(compiler, optimizer, output, ninja, package, clang, llvm_link):

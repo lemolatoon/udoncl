@@ -2,11 +2,14 @@
 // RUN: %vrc-opt --split-input-file --verify-diagnostics --vrc-lower-triton-to-gather="buffer-sizes=2048,32 program-grid=32,1,1" --canonicalize --vrc-prove-synthesized-gather-kernels %s | %FileCheck %s
 // RUN: not %vrc-opt --split-input-file --vrc-lower-triton-to-gather="buffer-sizes=2047,32 program-grid=32,1,1" %s 2>&1 | %FileCheck %s --check-prefix=CAPACITY
 
+// RUN: not %vrc-opt --split-input-file --vrc-lower-triton-to-gather="buffer-sizes=2048,32 program-grid=1,1,1" %s 2>&1 | %FileCheck %s --check-prefix=GRID
+
 // CHECK: gpu.func @row_square_sum_kernel
 // CHECK-SAME: vrc.gather_proven
 // CHECK: scf.while
 // CHECK: arith.mulf
 // CHECK: arith.addf
+// GRID: row sum program-grid must be [output rows, 1, 1]
 // CAPACITY: unmasked row sum requires input capacity for every lane
 module {
   tt.func public @row_square_sum_kernel(%arg0: !tt.ptr<f32>, %arg1: !tt.ptr<f32>) attributes {noinline = false} {

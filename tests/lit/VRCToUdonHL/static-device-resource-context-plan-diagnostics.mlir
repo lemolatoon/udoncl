@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-plan-static-device-resource-context-specialization --split-input-file --verify-diagnostics %s
+
 // expected-error @below {{static Device context IDs must be dense from zero}}
 module attributes {
   vrc.static_device_resource_discovery = {schema_version = 1 : i32, contexts = [

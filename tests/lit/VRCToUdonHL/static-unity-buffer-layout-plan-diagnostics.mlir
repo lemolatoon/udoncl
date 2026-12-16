@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-plan-static-unity-buffer-layout --split-input-file --verify-diagnostics %s
+
 // expected-error @below {{Unity Texture assignment does not match static inventory}}
 module attributes {
   vrc.static_device_resource_inventory = {schema_version = 1 : i32, resources = [

@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-propagate-device-resource-provenance --split-input-file --verify-diagnostics %s
+
 module {
   func.func private @clCreateBuffer() -> !udonhl.ptr<0>
   func.func @Run() attributes {udoncl.export} {

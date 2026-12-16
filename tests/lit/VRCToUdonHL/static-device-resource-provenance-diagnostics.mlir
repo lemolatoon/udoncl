@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-propagate-device-resource-provenance --split-input-file --verify-diagnostics %s
+
 module {
   func.func private @clCreateBuffer() -> i32
   func.func private @unknown(i32)

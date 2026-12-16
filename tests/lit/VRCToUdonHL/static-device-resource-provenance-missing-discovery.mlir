@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-propagate-device-resource-provenance --split-input-file --verify-diagnostics %s
+
 // expected-error @below {{static device resource provenance requires discovery schema version 1}}
 module {
   func.func @Run() attributes {udoncl.export} {

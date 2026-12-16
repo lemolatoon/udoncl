@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-resolve-static-kernel-bindings --split-input-file --verify-diagnostics %s
+
 module attributes {
   vrc.static_device_resource_provenance = {
     discovery_schema_version = 1 : i32,

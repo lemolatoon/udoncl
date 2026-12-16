@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-materialize-static-physical-allocations --verify-diagnostics %s
+
 module attributes {
   vrc.static_device_resource_inventory = {resources = [{capacity_bytes = 16 : i64, format = "rgba8_unorm", persistent = true, resource_id = 0 : i32, resource_kind = "allocation"}], schema_version = 1 : i32},
   vrc.static_physical_allocation_specialization = {annotated_sink_count = 1 : i32, blocker_count = 0 : i32, cloned_function_count = 1 : i32, rewritten_call_count = 1 : i32, schema_version = 1 : i32, specialized_context_count = 1 : i32},

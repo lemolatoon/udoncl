@@ -1,3 +1,5 @@
+// RUN: %vrc-opt --vrc-discover-static-device-resources --vrc-propagate-device-resource-provenance --split-input-file --verify-diagnostics %s
+
 // A resource stored in a cl_mem array that is also indexed at a run-time
 // index is an error naming the array.
 module {
