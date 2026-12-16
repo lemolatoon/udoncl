@@ -1938,13 +1938,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
     add_custom_target(onnx-host-trace-device DEPENDS
       "${CMAKE_CURRENT_BINARY_DIR}/onnx-host-trace-device.bc")
     add_dependencies(onnx-host-trace onnx-host-trace-device)
-    # Hand-written HLSL kernels: the D3D11 renderer compiles them directly.
-    add_test(NAME onnx-trace-resident
-      COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_trace_resident.py"
-        $<TARGET_FILE:onnx-host-trace>
-        "${PROJECT_BINARY_DIR}/tests/onnx-trace-resident")
-    set_tests_properties(onnx-trace-resident PROPERTIES TIMEOUT 600)
     # Library kernels drawn from the HLSL Unity gets for them, against
     # their CPU builds and ONNX Runtime.
     add_test(NAME onnx-trace-library-kernels
@@ -2057,16 +2050,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       $<TARGET_FILE:onnx-host-trace>
       "${PROJECT_BINARY_DIR}/tests/onnx-contrib-rewrites")
   set_tests_properties(onnx-contrib-rewrites-execution PROPERTIES TIMEOUT 900)
-  # LayerNormalization, InstanceNormalization and exported GroupNorm, with
-  # rows in one and in two passes, against ONNX Runtime.
-  add_test(NAME onnx-normalization-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/onnx_normalization.py"
-      $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
-      $<TARGET_FILE:udoncl-onnx-frontend>
-      $<TARGET_FILE:onnx-host-trace>
-      "${PROJECT_BINARY_DIR}/tests/onnx-normalization")
-  set_tests_properties(onnx-normalization-execution PROPERTIES TIMEOUT 900)
   # MatMuls beyond the arena SGEMM kernels (outputs, K, broadcast batches)
   # against ONNX Runtime.
   add_test(NAME onnx-matmul-execution

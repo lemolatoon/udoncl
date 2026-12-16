@@ -278,6 +278,17 @@ void scenario(Machine &m, Recorder &recorder,
   m.fill(S, 0x3F800000);
   m.draw(sum2, {S, A}, C, {});
   read(C, "filled S");
+
+  // A Host operation consumes a draw, writes a new buffer, and the Device
+  // consumes that value. Negation changes only the sign bit of these floats.
+  m.draw(scaleAdd, {C}, D, {0.5f, 2.0f});
+  auto negated = m.read(D);
+  for (auto &word : negated)
+    word ^= 0x80000000u;
+  m.write(E, 0, negated);
+  m.draw(sum2, {E, A}, B, {});
+  read(B, "host transform");
+  read(B, "host transform again");
   checkpoint("end");
 }
 } // namespace
@@ -354,9 +365,11 @@ int main(int argc, char **argv) {
           at(9, 8, 8); // The copies ran on the GPU.
         else if (label == "filled S")
           at(10, 9, 9);
-        else if (label == "end")
+        else if (label == "end") {
+          at(12, 10, 11);
           expect(c.relayouts == 0 && c.deviceCopies == 3,
                  "no relayout and three device copies");
+        }
         end = c;
       });
     }

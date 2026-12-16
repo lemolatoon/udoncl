@@ -1,5 +1,7 @@
 import os
+import shlex
 import subprocess
+import sys
 
 import lit.formats
 
@@ -15,6 +17,7 @@ config.test_exec_root = os.path.join(config.udoncl_obj_root, "tests", "lit")
 config.substitutions.append(("%vrc-opt", config.vrc_opt))
 config.substitutions.append(("%vrc-translate", config.vrc_translate))
 config.substitutions.append(("%FileCheck", config.filecheck))
+config.substitutions.append(("%python", shlex.quote(sys.executable)))
 
 help_text = subprocess.check_output([config.vrc_opt, "--help"], text=True)
 if "--vrc-lower-triton-to-gather" in help_text:

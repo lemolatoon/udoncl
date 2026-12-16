@@ -30,6 +30,12 @@ ONNX_CASES = {
     "OnnxTest.ResizeNearestOpset19Upsample",
     "OnnxTest.ResizeNearestOutputSizes",
     "OnnxTest.ResizeNearestPyTorchHalfPixelUpsample",
+    "OnnxTest.NormalizeGroupFromExportedPattern",
+    "OnnxTest.NormalizeGroupRowsOf131072",
+    "OnnxTest.NormalizeGroupRowsOf262144",
+    "OnnxTest.NormalizeInstanceSpatialAxes",
+    "OnnxTest.NormalizeLayerLastAxis",
+    "OnnxTest.NormalizeLayerTrailingAxes",
     "OnnxTest.MatMulRelu",
     "OnnxTest.ReduceMeanAxesInput",
     "OnnxTest.ReduceMeanEmptyAxesIdentity",
@@ -63,6 +69,11 @@ CORE_CASES = {
 }
 
 TRITON_CASES = {
+    "TritonTest.DotWithFlattenedTiles",
+    "TritonTest.DotWithLoopedInnerTiles",
+    "TritonTest.DotWithStridesAndAccumulator",
+    "TritonTest.DotWithTwoDimensionalTiles",
+    "TritonTest.DotWithoutAccumulator",
     "TritonTest.GuardedIndirectGather",
     "TritonTest.MaskedAddSingleLane",
     "TritonTest.MaskedAddPartialSecondProgram",
@@ -72,6 +83,7 @@ TRITON_CASES = {
     "TritonTest.RowSumNearFull",
     "TritonTest.RowSumFull",
     "TritonTest.RowSquareSum",
+    "TritonTest.TransposedAffineView",
 }
 
 

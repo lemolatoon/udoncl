@@ -13,11 +13,31 @@ constexpr int block = 256;
 struct TritonKernel {
   const char *source;
   const char *name;
-  const char *signature;
-  const char *grid;
-  const char *bufferSizes;
-  const char *hostDefine;
+  std::string signature;
+  std::string grid;
+  std::string bufferSizes;
+  std::vector<std::string> hostDefines;
+  double absoluteTolerance = 0;
 };
+
+enum class DotVariant {
+  Default,
+  Strided,
+  Grid2D,
+  GridFlat,
+  KLoop,
+  WARPDenormal
+};
+
+std::string CommaSeparated(const std::vector<int> &items) {
+  std::ostringstream joined;
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i)
+      joined << ',';
+    joined << items[i];
+  }
+  return joined.str();
+}
 
 class TritonTest : public ModelDeviceTest {
 protected:
@@ -48,7 +68,7 @@ protected:
     ASSERT_EQ(result.exitCode, 0) << result;
     const TritonKernel kernel = {
         "masked_add.py", "masked_add",  "*fp32,*fp32,*fp32,i32,256",
-        "2,1,1",         "512,512,512", ""};
+        "2,1,1",         "512,512,512", {}};
     RunAgainstReference(kernel, count, {words}, {x, y, initial});
   }
 
@@ -76,7 +96,7 @@ protected:
                                  "*fp32,*i32,*fp32,16",
                                  "2,1,1",
                                  "16,32,32",
-                                 "-DUDONCL_TEST_GUARDED_INDIRECT"};
+                                 {"-DUDONCL_TEST_GUARDED_INDIRECT"}};
     RunAgainstReference(kernel, 1, {32}, {input, indices});
   }
 
@@ -100,7 +120,7 @@ protected:
                                  "*fp32,*fp32,i32,259,512",
                                  "3,1,1",
                                  "777,3",
-                                 "-DUDONCL_TEST_ROW_SUM"};
+                                 {"-DUDONCL_TEST_ROW_SUM"}};
     RunAgainstReference(kernel, count, {3}, {input});
   }
 
@@ -120,8 +140,145 @@ protected:
     const TritonKernel kernel = {
         "row_reduction.py", "row_square_sum_kernel",
         "*fp32,*fp32,64",   "32,1,1",
-        "2048,32",          "-DUDONCL_TEST_ROW_SQUARE_SUM"};
+        "2048,32",          {"-DUDONCL_TEST_ROW_SQUARE_SUM"}};
     RunAgainstReference(kernel, 1, {32}, {input});
+  }
+
+  void TransposedView() {
+    const auto input = outputDirectory() / "input.f32";
+    const auto reference = outputDirectory() / "reference.f32";
+    const auto script =
+        sourceDirectory() / "tests/native/triton/tensor_view_reference.py";
+    auto &generator = random();
+    std::vector<float> values(4 * 8);
+    for (auto &value : values)
+      value = static_cast<float>(int(generator() % 513) - 256) / 16;
+    Tensor<float>({4, 8}, std::move(values)).Write(input);
+
+    const auto result = RunTriton(
+        {PythonPath(script), PythonPath(input), PythonPath(reference)}, true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    const TritonKernel kernel = {
+        "tensor_view.py", "transposed_affine",          "*fp32,*fp32", "1,1,1",
+        "32,32",          {"-DUDONCL_TEST_TENSOR_VIEW"}};
+    RunAgainstReference(kernel, 1, {8, 4}, {input});
+  }
+
+  void Dot(DotVariant variant) {
+    const bool dense = variant == DotVariant::Default;
+    const bool flush = variant == DotVariant::WARPDenormal;
+    const bool strided = variant == DotVariant::Strided || flush;
+    const bool flat = variant == DotVariant::GridFlat;
+    const bool loop = variant == DotVariant::KLoop;
+    const int rows = dense ? 16 : (strided ? 8 : 13);
+    const int columns = dense ? 8 : (strided ? 16 : 21);
+    const int depth = dense ? 16 : (strided ? 8 : (loop ? 19 : 11));
+    const int aRow = dense ? depth : (strided ? 19 : (loop ? 23 : 17));
+    const int aInner = strided ? 2 : 1;
+    const int bInner = dense ? columns : 1;
+    const int bColumn = dense ? 1 : (strided ? 11 : (loop ? 23 : 15));
+    const int cRow = strided ? 21 : 23;
+    const int outputWords = rows * columns;
+
+    std::vector<std::filesystem::path> inputs;
+    std::vector<int> capacities;
+    auto addMatrix = [&](int height, int width, int rowStride, int colStride,
+                         const auto &value) {
+      const int capacity =
+          (height - 1) * rowStride + (width - 1) * colStride + 1;
+      std::vector<float> values(capacity, -8192.0f);
+      for (int row = 0; row < height; ++row)
+        for (int col = 0; col < width; ++col)
+          values[row * rowStride + col * colStride] = value(row, col);
+      inputs.push_back(outputDirectory() /
+                       ("matrix-" + std::to_string(inputs.size()) + ".f32"));
+      capacities.push_back(capacity);
+      Tensor<float>({static_cast<size_t>(capacity)}, std::move(values))
+          .Write(inputs.back());
+    };
+
+    addMatrix(rows, depth, aRow, aInner, [=](int row, int k) {
+      if (flush)
+        return 0x1p-127f;
+      return strided ? 1.0f + (3 * row + k + 1) / 4096.0f
+                     : (2 * row - k) / 32.0f;
+    });
+    addMatrix(depth, columns, bInner, bColumn, [=](int k, int col) {
+      if (flush)
+        return 0x1p120f;
+      return strided ? 0.5f + (2 * k - col - 1) / 4096.0f
+                     : (k + 5 * col - 3) / 64.0f;
+    });
+    if (!dense)
+      addMatrix(rows, columns, cRow, 1, [=](int row, int col) {
+        if (flush)
+          return 0.0f;
+        return strided ? (3 * row - 5 * col + 2) / 128.0f
+                       : (row - 3 * col) / 16.0f;
+      });
+    capacities.push_back(outputWords);
+
+    const char *kernelName;
+    const char *grid = "1,1,1";
+    std::vector<int> constants = {rows, columns, depth};
+    std::string signature = "*fp32,*fp32,*fp32,";
+    if (dense) {
+      kernelName = "dot_default_kernel";
+    } else if (strided) {
+      kernelName = "dot_kernel";
+      constants.insert(constants.end(),
+                       {aRow, aInner, bInner, bColumn, cRow, 1, 0});
+    } else {
+      kernelName = loop ? "tiled_dot_loop_kernel" : "tiled_dot_kernel";
+      grid = flat ? "4,1,1" : "2,2,1";
+      constants.insert(constants.end(), {8, 16, 16, aRow, bColumn, cRow});
+      if (!loop)
+        constants.push_back(flat);
+    }
+    if (!dense)
+      signature += "*fp32,";
+    signature += CommaSeparated(constants);
+
+    std::vector<std::string> defines{
+        "-DUDONCL_TEST_DOT",
+        std::string("-DTRITON_DOT_LAUNCH=") + kernelName + "_launch",
+        "-DX_WORDS=" + std::to_string(capacities[0]),
+        "-DY_WORDS=" + std::to_string(capacities[1]),
+        "-DOUTPUT_WORDS=" + std::to_string(outputWords)};
+    if (!dense)
+      defines.push_back("-DZ_WORDS=" + std::to_string(capacities[2]));
+    const auto script =
+        sourceDirectory() / "tests/native/triton/dot_reference.py";
+    std::vector<std::string> args{
+        PythonPath(script),
+        "--kernel",
+        kernelName,
+        "--grid",
+        grid,
+        "--constants",
+        CommaSeparated(constants),
+        "--output",
+        PythonPath(outputDirectory() / "reference.f32"),
+        "--words",
+        std::to_string(outputWords),
+        "--inputs"};
+    for (const auto &input : inputs)
+      args.push_back(PythonPath(input));
+    if (flush)
+      args.push_back("--flush-denormals");
+    const auto result = RunTriton(args, true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+
+    const TritonKernel kernel{"dot.py",
+                              kernelName,
+                              std::move(signature),
+                              grid,
+                              CommaSeparated(capacities),
+                              std::move(defines),
+                              strided && !flush ? 2e-6 : 0};
+    RunAgainstReference(
+        kernel, 1, {static_cast<size_t>(rows), static_cast<size_t>(columns)},
+        inputs);
   }
 
 private:
@@ -155,10 +312,8 @@ private:
     ASSERT_EQ(result.exitCode, 0) << result;
 
     const auto host = output / "host.bc";
-    std::vector<std::string> hostOptions;
-    if (*kernel.hostDefine)
-      hostOptions.push_back(kernel.hostDefine);
-    ASSERT_NO_FATAL_FAILURE(CompileHost(fixture / "host.c", host, hostOptions));
+    ASSERT_NO_FATAL_FAILURE(
+        CompileHost(fixture / "host.c", host, kernel.hostDefines));
     const auto headers = output / "headers";
     const std::vector<std::string> deviceOptions = {
         "--user-device-mlir", device.string(), "--host-link-library",
@@ -179,8 +334,15 @@ private:
         Tensor<float>::Read(output / "sync-output.f32", outputShape);
     const auto async =
         Tensor<float>::Read(output / "async-output.f32", outputShape);
-    EXPECT_TRUE(ExpectBitwiseEqual(sync, expected)) << "Before async";
-    EXPECT_TRUE(ExpectBitwiseEqual(async, expected)) << "After async";
+    if (kernel.absoluteTolerance) {
+      EXPECT_TRUE(ExpectNear(sync, expected, kernel.absoluteTolerance, 0))
+          << "Before async";
+      EXPECT_TRUE(ExpectNear(async, expected, kernel.absoluteTolerance, 0))
+          << "After async";
+    } else {
+      EXPECT_TRUE(ExpectBitwiseEqual(sync, expected)) << "Before async";
+      EXPECT_TRUE(ExpectBitwiseEqual(async, expected)) << "After async";
+    }
     EXPECT_TRUE(ExpectBitwiseEqual(sync, async));
   }
 
@@ -234,6 +396,26 @@ TEST_F(TritonTest, RowSumNearFull) { RowSum(258); }
 TEST_F(TritonTest, RowSumFull) { RowSum(259); }
 
 TEST_F(TritonTest, RowSquareSum) { RowSquares(); }
+
+TEST_F(TritonTest, TransposedAffineView) { TransposedView(); }
+
+TEST_F(TritonTest, DotWithoutAccumulator) { Dot(DotVariant::Default); }
+
+TEST_F(TritonTest, DotWithStridesAndAccumulator) { Dot(DotVariant::Strided); }
+
+TEST_F(TritonTest, DotWithTwoDimensionalTiles) { Dot(DotVariant::Grid2D); }
+
+TEST_F(TritonTest, DotWithFlattenedTiles) { Dot(DotVariant::GridFlat); }
+
+TEST_F(TritonTest, DotWithLoopedInnerTiles) { Dot(DotVariant::KLoop); }
+
+TEST_F(TritonTest, DotFlushesDenormalInputOnWARP) {
+#ifdef _WIN32
+  Dot(DotVariant::WARPDenormal);
+#else
+  GTEST_SKIP() << "Windows D3D11 denormal behavior";
+#endif
+}
 
 } // namespace
 } // namespace udoncl::testing

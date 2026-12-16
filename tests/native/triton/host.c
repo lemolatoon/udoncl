@@ -23,6 +23,19 @@ extern cl_int row_square_sum_kernel_launch(cl_program program,
                                            cl_mem output);
 #define X_WORDS (32 * 64)
 #define OUTPUT_WORDS 32
+#elif defined(UDONCL_TEST_TENSOR_VIEW)
+extern cl_int transposed_affine_launch(cl_program program,
+                                       cl_command_queue queue, cl_mem x,
+                                       cl_mem output);
+#define X_WORDS 32
+#define OUTPUT_WORDS 32
+#elif defined(UDONCL_TEST_DOT)
+extern cl_int TRITON_DOT_LAUNCH(cl_program program, cl_command_queue queue,
+                                cl_mem x, cl_mem y,
+#ifdef Z_WORDS
+                                cl_mem z,
+#endif
+                                cl_mem output);
 #else
 extern cl_int masked_add_launch(cl_program program, cl_command_queue queue,
                                 cl_mem x, cl_mem y, cl_mem output,
@@ -38,6 +51,10 @@ static uint32_t x_words[X_WORDS], output_words[OUTPUT_WORDS];
 #ifdef Y_WORDS
 static uint32_t y_words[Y_WORDS];
 static cl_mem y;
+#endif
+#ifdef Z_WORDS
+static uint32_t z_words[Z_WORDS];
+static cl_mem z;
 #endif
 static cl_context context;
 static cl_command_queue queue;
@@ -61,7 +78,13 @@ UDONCL_EXPORT cl_int fixture_set_input(cl_int port, cl_int index,
     y_words[index] = word;
     break;
 #endif
-#ifdef MASKED_ADD
+#if defined(Z_WORDS)
+  case 2:
+    if (index >= Z_WORDS)
+      return CL_INVALID_VALUE;
+    z_words[index] = word;
+    break;
+#elif defined(MASKED_ADD)
   case 2:
     if (index >= OUTPUT_WORDS)
       return CL_INVALID_VALUE;
@@ -91,6 +114,12 @@ static cl_int release(cl_int status) {
   if (y) {
     clReleaseMemObject(y);
     y = 0;
+  }
+#endif
+#ifdef Z_WORDS
+  if (z) {
+    clReleaseMemObject(z);
+    z = 0;
   }
 #endif
   if (x) {
@@ -140,6 +169,11 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   if (status != CL_SUCCESS)
     return release(status);
 #endif
+#ifdef Z_WORDS
+  z = clCreateBuffer(context, CL_MEM_READ_ONLY, sizeof(z_words), 0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+#endif
   output = clCreateBuffer(context, CL_MEM_READ_WRITE, sizeof(output_words), 0,
                           &status);
   if (status != CL_SUCCESS)
@@ -151,6 +185,12 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
     return release(status);
 #ifdef Y_WORDS
   status = clEnqueueWriteBuffer(queue, y, CL_TRUE, 0, sizeof(y_words), y_words,
+                                0, 0, 0);
+  if (status != CL_SUCCESS)
+    return release(status);
+#endif
+#ifdef Z_WORDS
+  status = clEnqueueWriteBuffer(queue, z, CL_TRUE, 0, sizeof(z_words), z_words,
                                 0, 0, 0);
   if (status != CL_SUCCESS)
     return release(status);
@@ -174,6 +214,14 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   status = row_sum_kernel_launch(program, queue, x, output, count);
 #elif defined(UDONCL_TEST_ROW_SQUARE_SUM)
   status = row_square_sum_kernel_launch(program, queue, x, output);
+#elif defined(UDONCL_TEST_TENSOR_VIEW)
+  status = transposed_affine_launch(program, queue, x, output);
+#elif defined(UDONCL_TEST_DOT)
+#ifdef Z_WORDS
+  status = TRITON_DOT_LAUNCH(program, queue, x, y, z, output);
+#else
+  status = TRITON_DOT_LAUNCH(program, queue, x, y, output);
+#endif
 #else
   status = masked_add_launch(program, queue, x, y, output, count);
 #endif

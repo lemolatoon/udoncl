@@ -207,6 +207,34 @@ protected:
     CheckPorts("resize", inputs, outputs, {}, runtimeTimeout, variant);
   }
 
+  void CheckNormalization(const std::string &variant,
+                          const std::vector<int64_t> &shape,
+                          const std::vector<size_t> &parameterShape, float atol,
+                          unsigned runtimeTimeout = 180) {
+    const std::vector<size_t> outputShape(shape.begin(), shape.end());
+    const size_t words = std::accumulate(shape.begin(), shape.end(), size_t{1},
+                                         std::multiplies{});
+    const size_t parameters =
+        std::accumulate(parameterShape.begin(), parameterShape.end(), size_t{1},
+                        std::multiplies{});
+    std::normal_distribution<float> activations(0.5f, 2.0f);
+    std::normal_distribution<float> coefficients;
+    std::vector<float> data(words), scale(parameters), bias(parameters);
+    for (float &value : data)
+      value = activations(random());
+    for (float &value : scale)
+      value = coefficients(random());
+    for (float &value : bias)
+      value = coefficients(random());
+    Tensor<float>(parameterShape, std::move(scale))
+        .Write(outputDirectory() / "scale.f32");
+    Tensor<float>(parameterShape, std::move(bias))
+        .Write(outputDirectory() / "bias.f32");
+    const OnnxInput inputs[] = {{"x", shape, std::span<float>(data)}};
+    const OutputBinding outputs[] = {{"y", outputShape, atol, 1e-4f}};
+    CheckPorts("normalization", inputs, outputs, {}, runtimeTimeout, variant);
+  }
+
   std::filesystem::path OpTensorDeviceSource() {
     return sourceDirectory() / "libraries/udondnn/device/large_pointwise.cl";
   }
@@ -731,6 +759,32 @@ TEST_F(OnnxTest, ResizeNearestOutputSizes) {
 
 TEST_F(OnnxTest, ResizeNearestMaximumDeviceBuffer) {
   CheckResize("largest_buffer", {1, 256, 256, 256}, {1, 256, 512, 512}, 420);
+}
+
+TEST_F(OnnxTest, NormalizeLayerLastAxis) {
+  CheckNormalization("layer_last_axis", {2, 5, 64}, {64}, 1e-5f);
+}
+
+TEST_F(OnnxTest, NormalizeLayerTrailingAxes) {
+  CheckNormalization("layer_trailing_axes", {2, 3, 4, 8}, {4, 8}, 1e-5f);
+}
+
+TEST_F(OnnxTest, NormalizeInstanceSpatialAxes) {
+  CheckNormalization("instance", {2, 3, 5, 4}, {3}, 1e-5f);
+}
+
+TEST_F(OnnxTest, NormalizeGroupFromExportedPattern) {
+  CheckNormalization("group", {1, 8, 8, 8}, {8, 1, 1}, 1e-4f);
+}
+
+TEST_F(OnnxTest, NormalizeGroupRowsOf131072) {
+  CheckNormalization("group_long_rows", {1, 64, 256, 256}, {64, 1, 1}, 1e-4f,
+                     420);
+}
+
+TEST_F(OnnxTest, NormalizeGroupRowsOf262144) {
+  CheckNormalization("group_longer_rows", {1, 32, 256, 256}, {32, 1, 1}, 1e-4f,
+                     420);
 }
 
 } // namespace
