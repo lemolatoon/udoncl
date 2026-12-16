@@ -1,6 +1,6 @@
 // Behavior of the UdonLibC stdio buffer backend (UdonLibC::stdio_buffer)
-// through <stdio.h> and its exports. tests/build/udonlibc_native.py builds
-// the backend and this test with UDONLIBC_STDIO_BUFFER_BYTES=8.
+// through <stdio.h> and its exports. tests/infrastructure/udonlibc_native.py
+// builds the backend and this test with UDONLIBC_STDIO_BUFFER_BYTES=8.
 
 #include <stdio.h>
 #include <string.h>

@@ -1,6 +1,6 @@
 // Gives every UdonLibC symbol the name udonlibc_<name> in the native UdonLibC
-// tests (tests/build/udonlibc_native.py), which include this header first in
-// the library sources and in the tests. The assembler names of these
+// tests (tests/infrastructure/udonlibc_native.py), which include this header
+// first in the library sources and in the tests. The assembler names of these
 // declarations carry over to the later declarations and definitions, also
 // where Picolibc #undefs a name, so the native C library the test driver uses
 // is never replaced.

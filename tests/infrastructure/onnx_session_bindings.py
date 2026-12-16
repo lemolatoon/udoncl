@@ -34,7 +34,7 @@ def main():
     run([args.cmake, '--install', args.project_build.resolve(), '--prefix',
          install, '--component', 'UdonCLCompiler'])
     packages = install / 'lib/cmake'
-    source = root / 'tests/build/onnx_session_bindings'
+    source = root / 'tests/infrastructure/onnx_session_bindings'
     output.mkdir(parents=True, exist_ok=True)
     host_copy = output / 'host.c'
     host = (source / 'host.c').read_text(encoding='utf-8')

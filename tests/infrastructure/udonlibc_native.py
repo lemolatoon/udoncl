@@ -4,7 +4,7 @@ No Udon VM or Host IR interpreter runs general Host C, so the behavior of the
 library code is checked natively: the same Picolibc and UdonLibC sources,
 headers and configuration (picolibc.h, the UdonLibC compile definitions) as
 the Host link library, compiled for the host machine by the pinned Clang
-without system headers. tests/runtime/udonlibc_rename.h renames every library
+without system headers. tests/infrastructure/runtime/udonlibc_rename.h renames every library
 symbol to udonlibc_<name>, so the native C library that the test driver uses
 is not replaced.
 """
@@ -15,8 +15,8 @@ import shutil
 import subprocess
 import sys
 
-# The behavior tests, tests/runtime/udonlibc_<module>.c, which
-# tests/runtime/udonlibc_main.c runs.
+# The behavior tests, tests/infrastructure/runtime/udonlibc_<module>.c, which
+# tests/infrastructure/runtime/udonlibc_main.c runs.
 MODULES = ['string', 'ctype', 'stdlib', 'math', 'stdio', 'malloc', 'printf',
            'printf_int', 'print', 'sort']
 # The arena of malloc in the native tests (UDONLIBC_HEAP_BYTES).
@@ -70,7 +70,7 @@ def main():
         *runtime, '-std=c11', '-O1', '-ffp-contract=off', '-nostdlibinc',
         '-ffreestanding', '-fno-builtin', '-Werror=implicit-function-declaration',
         *(f'-D{definition}' for definition in args.definition),
-        '-include', root / 'tests/runtime/udonlibc_rename.h',
+        '-include', root / 'tests/infrastructure/runtime/udonlibc_rename.h',
         *(f'-I{root / include}' for include in args.include),
         # <udoncl/export.h>, as in libraries/udonlibc/CMakeLists.txt.
         f'-I{root / "include"}',
@@ -105,10 +105,10 @@ def main():
     for module in MODULES:
         tests.append(output / f'udonlibc_{module}{extension}')
         run([args.clang, *heap_flags, '-c',
-             root / f'tests/runtime/udonlibc_{module}.c', '-o', tests[-1]])
+             root / f'tests/infrastructure/runtime/udonlibc_{module}.c', '-o', tests[-1]])
     main_object = output / f'udonlibc_main{extension}'
     run([args.clang, *runtime, '-std=c11', '-c',
-         root / 'tests/runtime/udonlibc_main.c', '-o', main_object])
+         root / 'tests/infrastructure/runtime/udonlibc_main.c', '-o', main_object])
     run_tests(args.clang, runtime, output / 'udonlibc-native',
               [main_object, *tests, *objects], MODULES)
 
@@ -124,10 +124,10 @@ def main():
              root / 'libraries/udonlibc' / source, '-o', buffer_objects[-1]])
     buffer_test = output / f'udonlibc_stdio_buffer{extension}'
     run([args.clang, *buffer_flags, '-c',
-         root / 'tests/runtime/udonlibc_stdio_buffer.c', '-o', buffer_test])
+         root / 'tests/infrastructure/runtime/udonlibc_stdio_buffer.c', '-o', buffer_test])
     buffer_main = output / f'udonlibc_main_stdio_buffer{extension}'
     run([args.clang, *runtime, '-std=c11', '-DUDONLIBC_STDIO_BUFFER_MAIN',
-         '-c', root / 'tests/runtime/udonlibc_main.c', '-o', buffer_main])
+         '-c', root / 'tests/infrastructure/runtime/udonlibc_main.c', '-o', buffer_main])
     run_tests(args.clang, runtime, output / 'udonlibc-native-stdio-buffer',
               [buffer_main, buffer_test, *buffer_objects, *objects],
               ['stdio_buffer'])
@@ -146,11 +146,11 @@ def main():
              root / 'libraries/udonlibc' / source, '-o', debuglog_objects[-1]])
     debuglog_test = output / f'udonlibc_stdio_debuglog{extension}'
     run([args.clang, *debuglog_flags, '-c',
-         root / 'tests/runtime/udonlibc_stdio_debuglog.c', '-o',
+         root / 'tests/infrastructure/runtime/udonlibc_stdio_debuglog.c', '-o',
          debuglog_test])
     debuglog_main = output / f'udonlibc_main_stdio_debuglog{extension}'
     run([args.clang, *runtime, '-std=c11', '-DUDONLIBC_STDIO_DEBUGLOG_MAIN',
-         '-c', root / 'tests/runtime/udonlibc_main.c', '-o', debuglog_main])
+         '-c', root / 'tests/infrastructure/runtime/udonlibc_main.c', '-o', debuglog_main])
     run_tests(args.clang, runtime, output / 'udonlibc-native-stdio-debuglog',
               [debuglog_main, debuglog_test, *debuglog_objects, *objects],
               ['stdio_debuglog'])

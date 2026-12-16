@@ -58,19 +58,17 @@ UDONCL_EXPORT udononnxStatus_t initialize(void) {
   sum = create(CL_MEM_WRITE_ONLY, ELEMENTS * sizeof(float), &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  past =
-      create(CL_MEM_READ_ONLY, CAPACITY * WIDTH * sizeof(float), &error);
+  past = create(CL_MEM_READ_ONLY, CAPACITY * WIDTH * sizeof(float), &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
   step = create(CL_MEM_READ_ONLY, WIDTH * sizeof(float), &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  present =
-      create(CL_MEM_WRITE_ONLY, CAPACITY * WIDTH * sizeof(float), &error);
+  present = create(CL_MEM_WRITE_ONLY, CAPACITY * WIDTH * sizeof(float), &error);
   if (error != CL_SUCCESS)
     return UDONONNX_STATUS_OPENCL_ERROR;
-  status = udononnxCreateSession(context, queue, "session_model_host",
-                                 &sum_session);
+  status =
+      udononnxCreateSession(context, queue, "session_model_host", &sum_session);
   if (status != UDONONNX_STATUS_SUCCESS)
     return status;
   status = udononnxCreateSession(context, queue, "bounded", &concat_session);

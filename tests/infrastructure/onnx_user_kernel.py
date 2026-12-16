@@ -36,7 +36,7 @@ def main():
     run([args.cmake, '--install', args.project_build.resolve(), '--prefix',
          install, '--component', 'UdonCLCompiler'])
     run([
-        args.cmake, '-S', root / 'tests/build/onnx_user_kernel', '-B',
+        args.cmake, '-S', root / 'tests/infrastructure/onnx_user_kernel', '-B',
         consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',
         f'-DCMAKE_PREFIX_PATH={install}',

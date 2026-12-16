@@ -36,9 +36,9 @@ def main():
     run([args.cmake, '--install', project_build, '--prefix', install,
          '--component', 'UdonCLCompiler'])
     package_root = install / 'lib/cmake'
-    # tests/build/static_initialization builds the transpose component three
+    # tests/infrastructure/static_initialization builds the transpose component three
     # ways from one Host C source (see its host.c).
-    source = root / 'tests/build/static_initialization'
+    source = root / 'tests/infrastructure/static_initialization'
     run([
         args.cmake, '-S', source, '-B', consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',

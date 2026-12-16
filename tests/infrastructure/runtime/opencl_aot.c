@@ -9,17 +9,17 @@
 #include <udononnxruntime_internal.h>
 
 size_t udononnx_matmul_nbits_cpu_gid;
-#include "../../libraries/udononnxoperators/device/matmul_nbits.cl"
+#include "../../../libraries/udononnxoperators/device/matmul_nbits.cl"
 size_t udononnx_gather_cpu_gid;
-#include "../../libraries/udononnxoperators/device/gather.cl"
+#include "../../../libraries/udononnxoperators/device/gather.cl"
 size_t udononnx_unary_cpu_gid;
-#include "../../libraries/udononnxoperators/device/unary.cl"
+#include "../../../libraries/udononnxoperators/device/unary.cl"
 size_t udononnx_reindex_cpu_gid;
-#include "../../libraries/udononnxoperators/device/reindex.cl"
+#include "../../../libraries/udononnxoperators/device/reindex.cl"
 size_t udonaten_argmax_cpu_gid;
-#include "../../libraries/udonaten/device/argmax.cl"
+#include "../../../libraries/udonaten/device/argmax.cl"
 size_t udonaten_normal_cpu_gid;
-#include "../../libraries/udonaten/device/normal.cl"
+#include "../../../libraries/udonaten/device/normal.cl"
 
 #define EXPECT(condition)                                                      \
   do {                                                                         \

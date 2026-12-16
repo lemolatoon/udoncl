@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../libraries/udonlibc/src/stdio/print.h"
+#include "../../../libraries/udonlibc/src/stdio/print.h"
 #include "udonlibc_test.h"
 
 enum { BUFFER = 96 };

@@ -1,7 +1,7 @@
-// Runs the lane_merge kernel of tests/build/word_texel_lane_merge, built with
-// four words per RGBA32 float texel, on the native fragment renderer (D3D11
-// WARP) and compares every output word with a CPU reference. The input mixes
-// the three branches of the kernel within the four lanes of each texel.
+// Runs the lane_merge kernel of tests/infrastructure/word_texel_lane_merge,
+// built with four words per RGBA32 float texel, on the native fragment renderer
+// (D3D11 WARP) and compares every output word with a CPU reference. The input
+// mixes the three branches of the kernel within the four lanes of each texel.
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
 #include <cstdint>
 #include <cstring>

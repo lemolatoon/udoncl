@@ -43,7 +43,7 @@ def main():
     consumer = output / 'consumer'
     run([args.cmake, '--install', args.project_build.resolve(), '--prefix',
          install, '--component', 'UdonCLCompiler'])
-    source = root / 'tests/build/public_buffers'
+    source = root / 'tests/infrastructure/public_buffers'
     run([
         args.cmake, '-S', source, '-B', consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',

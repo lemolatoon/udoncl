@@ -59,7 +59,8 @@ protected:
              const fs::path &hostSource = {}, const fs::path &deviceSource = {},
              const char *texelFormat = nullptr) {
     const auto output = outputDirectory();
-    const auto existing = sourceDirectory() / "tests/build/opencl_user_kernel";
+    const auto existing =
+        sourceDirectory() / "tests/infrastructure/opencl_user_kernel";
     const auto host = output / "host.bc";
     const auto device = output / "device.bc";
     const auto plan = output / "plan.json";

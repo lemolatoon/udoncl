@@ -1,9 +1,9 @@
 // Behavior of the UdonLibC malloc, free, calloc and realloc: Picolibc's
 // nano-malloc over the static arena of the Host source heap.c, which
-// tests/build/udonlibc_native.py compiles with UDONLIBC_HEAP_BYTES=4096.
-// The chunk header is a size_t and chunks are aligned to max_align_t, so the
-// sizes differ between the native build and the SPIR Host; the checks depend
-// only on the arena size.
+// tests/infrastructure/udonlibc_native.py compiles with
+// UDONLIBC_HEAP_BYTES=4096. The chunk header is a size_t and chunks are aligned
+// to max_align_t, so the sizes differ between the native build and the SPIR
+// Host; the checks depend only on the arena size.
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>

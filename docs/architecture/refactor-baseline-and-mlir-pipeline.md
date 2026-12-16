@@ -1309,7 +1309,7 @@ hundred tests. The major groups are:
 | analysis | `tests/analysis` | liveness, allocation, interference |
 | frontend | `tests/frontend` | individual passes, attributes, diagnostics |
 | codegen | `tests/codegen` | UdonAsm and textual Udon output |
-| runtime | `tests/runtime` | OpenCL/ONNX/stream/tokenizer host behavior |
+| runtime | `tests/infrastructure/runtime` | OpenCL/ONNX/stream/tokenizer host behavior |
 | boundary | `tests/boundary` | compiler bundles and native GPU execution |
 | build/package | `tests/build` | CMake consumers, ONNX tools, artifact schema |
 
@@ -1318,7 +1318,7 @@ pass. This is the strongest existing base for refactoring pass orchestration.
 
 Several large tests mix orchestration and assertions:
 
-- `tests/build/cmake_package.py`
+- `tests/infrastructure/cmake_package.py`
 - `tests/codegen/udon.py`
 - `tests/boundary/onnx_runtime.py`
 - `tests/build/onnx_cpp_lowering.py`

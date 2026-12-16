@@ -254,7 +254,7 @@ UDONCL_EXPORT int clear(void) {
 }
 ''')
     # Only the static Device resource analysis of a Host linked with the
-    # OpenCL runtime resolves the variables (tests/build/public_buffers.py).
+    # OpenCL runtime resolves the variables (tests/infrastructure/public_buffers.py).
     harness.rejected(
         'public', None,
         'UDONCL_PUBLIC requires the static Device resource analysis of a '

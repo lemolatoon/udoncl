@@ -1,5 +1,5 @@
 // The CHECK macro of the native UdonHostUtils behavior tests
-// (tests/build/udonhostutils_native.py). Each test file defines
+// (tests/infrastructure/udonhostutils_native.py). Each test file defines
 // udonhostutils_<module>_tests, which udonhostutils_main.c runs.
 #ifndef UDONHOSTUTILS_TEST_H
 #define UDONHOSTUTILS_TEST_H

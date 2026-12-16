@@ -1,5 +1,5 @@
 // The CHECK macro of the native UdonLibC behavior tests
-// (tests/build/udonlibc_native.py). Each test file defines
+// (tests/infrastructure/udonlibc_native.py). Each test file defines
 // udonlibc_<module>_tests, which udonlibc_main.c runs.
 #ifndef UDONLIBC_TEST_H
 #define UDONLIBC_TEST_H

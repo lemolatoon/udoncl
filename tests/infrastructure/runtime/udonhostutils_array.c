@@ -1,7 +1,8 @@
 // Behavior of the UdonHostUtils bridges between C buffers and Udon arrays
 // and strings (<udonhost/array.h>), compiled natively by
-// tests/build/udonhostutils_native.py. udon_int32_array_t and udon_string_t
-// are the native structures of <udoncl/array.h> and <udoncl/string.h>.
+// tests/infrastructure/udonhostutils_native.py. udon_int32_array_t and
+// udon_string_t are the native structures of <udoncl/array.h> and
+// <udoncl/string.h>.
 
 #include <string.h>
 #include <udonhost/array.h>

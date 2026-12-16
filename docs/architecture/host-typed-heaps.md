@@ -890,7 +890,7 @@ Done 2026-11-30.
 - Survey of the Hosts: saxpy, onnx-mnist, water-md, lfm2-chat, the
   TinyLlama tokenizer and the static-initialization component call no
   `malloc` or `calloc` in Udon code (their OpenCL objects are
-  compiler-assigned resources; the `calloc` of `tests/runtime/*_host.c` is
+  compiler-assigned resources; the `calloc` of `tests/infrastructure/runtime/*_host.c` is
   the native harness). UdonLibC's `fdevopen` calls `calloc(1, sizeof(FILE))`
   in the function that calls it, an export (`open_stream`) in the
   udonlibc-streams Host, so it is `malloc_not_once`. The malloc Host of

@@ -1,6 +1,6 @@
 """Run a kernel whose word lanes diverge with four words per RGBA32 texel.
 
-tests/build/word_texel_lane_merge is a Unity library whose Host launches one
+tests/infrastructure/word_texel_lane_merge is a Unity library whose Host launches one
 user OpenCL C kernel, lane_merge, with DEVICE_TEXEL_FORMAT rgba32_float: one
 fragment computes the four words of a texel, so neighbouring words take
 different branches and the shader merges the branch results per lane. This
@@ -39,7 +39,7 @@ def run(command):
 
 binary = output / "build"
 run([
-    args.cmake, "-S", root / "tests/build/word_texel_lane_merge", "-B", binary,
+    args.cmake, "-S", root / "tests/infrastructure/word_texel_lane_merge", "-B", binary,
     "-G", args.generator, f"-DCMAKE_MAKE_PROGRAM={args.make_program}",
     f"-DUdonCL_DIR={root / 'cmake'}",
     f"-DUDONCLC_EXECUTABLE={Path(args.compiler).resolve()}",

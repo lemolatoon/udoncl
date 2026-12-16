@@ -1,7 +1,7 @@
 // Runs the user OpenCL C kernels of two Unity library artifacts on the native
 // fragment renderer: the SAXPY example, and the SAXPY and scale kernels of
-// tests/build/opencl_user_kernel, whose Host C launches them in sequence.
-// Every result word must equal the Host reference bit for bit.
+// tests/infrastructure/opencl_user_kernel, whose Host C launches them in
+// sequence. Every result word must equal the Host reference bit for bit.
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
 #include <cstdint>
 #include <cstring>

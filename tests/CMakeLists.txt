@@ -106,7 +106,7 @@ file(WRITE
   "${CMAKE_CURRENT_BINARY_DIR}/generated/udondnn_device_source.h"
   "#define UDONDNN_DEVICE_SOURCE \"udondnn-stream-runtime\"\n")
 add_executable(opencl-aot-runtime
-  runtime/opencl_aot.c
+  infrastructure/runtime/opencl_aot.c
   "${PROJECT_SOURCE_DIR}/libraries/udonblas/src/udonblas.c"
   "${PROJECT_SOURCE_DIR}/libraries/udondnn/src/udondnn.c"
   "${PROJECT_SOURCE_DIR}/libraries/udonaten/src/udonaten.c"
@@ -142,7 +142,7 @@ if(NOT WIN32)
 endif()
 add_test(NAME opencl-aot-runtime COMMAND opencl-aot-runtime)
 add_executable(udontokenizers-runtime
-  runtime/udontokenizers.c
+  infrastructure/runtime/udontokenizers.c
   "${PROJECT_SOURCE_DIR}/libraries/udontokenizers/src/udontokenizers.c")
 target_compile_features(udontokenizers-runtime PRIVATE c_std_11)
 set_target_properties(udontokenizers-runtime PROPERTIES
@@ -153,7 +153,7 @@ target_include_directories(udontokenizers-runtime PRIVATE
 add_test(NAME udontokenizers-runtime COMMAND udontokenizers-runtime)
 if(TARGET VRCOpenCLRuntime)
   add_executable(udonblas-stream-runtime
-    runtime/udonblas_stream.c
+    infrastructure/runtime/udonblas_stream.c
     "${PROJECT_SOURCE_DIR}/libraries/udonblas/src/udonblas.c")
   target_compile_features(udonblas-stream-runtime PRIVATE c_std_11)
   set_target_properties(udonblas-stream-runtime PROPERTIES
@@ -169,7 +169,7 @@ if(TARGET VRCOpenCLRuntime)
   add_test(NAME udonblas-stream-runtime COMMAND udonblas-stream-runtime)
 
   add_executable(udondnn-stream-runtime
-    runtime/udondnn_stream.c
+    infrastructure/runtime/udondnn_stream.c
     "${PROJECT_SOURCE_DIR}/libraries/udondnn/src/udondnn.c")
   target_compile_features(udondnn-stream-runtime PRIVATE c_std_11)
   set_target_properties(udondnn-stream-runtime PROPERTIES
@@ -187,8 +187,8 @@ if(TARGET VRCOpenCLRuntime)
   # The public UdonONNX session API: behavior on the native runtime, and its
   # signatures pinned to the mirrored ONNX Runtime C API.
   add_executable(udononnx-api
-    runtime/udononnx_api.c
-    runtime/udononnx_api_conformance.c
+    infrastructure/runtime/udononnx_api.c
+    infrastructure/runtime/udononnx_api_conformance.c
     "${PROJECT_SOURCE_DIR}/libraries/udononnxruntime/src/udononnxruntime.c")
   target_compile_features(udononnx-api PRIVATE c_std_11)
   set_target_properties(udononnx-api PROPERTIES
@@ -898,7 +898,7 @@ add_test(NAME clip-tokenizer-cache
 )
 add_test(NAME tinyllama-prefill-artifact-validator
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_tinyllama_prefill_artifact.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/validate_tinyllama_prefill_artifact.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tinyllama-focused-driver
@@ -908,17 +908,17 @@ add_test(NAME tinyllama-focused-driver
 )
 add_test(NAME tinyllama-conversation-artifact-validator
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_tinyllama_conversation_artifact.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/validate_tinyllama_conversation_artifact.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tinyllama-chat-artifact-validator
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_tinyllama_chat_artifact.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/validate_tinyllama_chat_artifact.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME lfm2-chat-artifact-validator
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_lfm2_chat_artifact.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/validate_lfm2_chat_artifact.py"
     "${PROJECT_SOURCE_DIR}"
 )
 add_test(NAME tokenizer-table-compiler
@@ -1019,7 +1019,7 @@ add_test(NAME lfm2-tokenizer-chat
 )
 add_test(NAME udontokenizers-cmake-byte-level
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udontokenizers_cmake_byte_level.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udontokenizers_cmake_byte_level.py"
     --root "${PROJECT_SOURCE_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/udontokenizers-cmake-byte-level"
     --cmake "${CMAKE_COMMAND}"
@@ -1099,7 +1099,7 @@ set_tests_properties(cartpole-policy PROPERTIES TIMEOUT 300
 # members of its generated binding, and the U# exhibit's calls into it.
 add_test(NAME cartpole-example-unity-library
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/cartpole_example.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/cartpole_example.py"
     --model "${PROJECT_BINARY_DIR}/tests/cartpole-policy/cartpole.onnx"
     --output "${PROJECT_BINARY_DIR}/tests/cartpole-example"
     --cmake "${CMAKE_COMMAND}"
@@ -1167,7 +1167,7 @@ add_test(NAME tinyllama-gate-script
 set_tests_properties(tinyllama-gate-script PROPERTIES TIMEOUT 120)
 add_test(NAME onnx-q4-assigned-buffer-component
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_q4_component.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_q4_component.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/onnx-q4-component"
@@ -1181,7 +1181,7 @@ add_test(NAME onnx-q4-assigned-buffer-component
 set_tests_properties(onnx-q4-assigned-buffer-component PROPERTIES TIMEOUT 120)
 add_test(NAME onnx-rms-assigned-buffer-component
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_rms_component.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_rms_component.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/onnx-rms-component"
@@ -1195,7 +1195,7 @@ add_test(NAME onnx-rms-assigned-buffer-component
 set_tests_properties(onnx-rms-assigned-buffer-component PROPERTIES TIMEOUT 120)
 add_test(NAME onnx-transpose-assigned-buffer-component
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_transpose_component.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_transpose_component.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/onnx-transpose-component"
@@ -1209,7 +1209,7 @@ add_test(NAME onnx-transpose-assigned-buffer-component
 set_tests_properties(onnx-transpose-assigned-buffer-component PROPERTIES TIMEOUT 120)
 add_test(NAME onnx-session-bindings
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_session_bindings.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_session_bindings.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/onnx-session-bindings"
@@ -1223,7 +1223,7 @@ add_test(NAME onnx-session-bindings
 set_tests_properties(onnx-session-bindings PROPERTIES TIMEOUT 300)
 add_test(NAME onnx-user-kernel
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/onnx_user_kernel.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/onnx_user_kernel.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/onnx-user-kernel"
@@ -1237,7 +1237,7 @@ add_test(NAME onnx-user-kernel
 set_tests_properties(onnx-user-kernel PROPERTIES TIMEOUT 300)
 add_test(NAME static-initialization-artifact
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/static_initialization.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/static_initialization.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/static-initialization"
@@ -1251,7 +1251,7 @@ add_test(NAME static-initialization-artifact
 set_tests_properties(static-initialization-artifact PROPERTIES TIMEOUT 180)
 add_test(NAME public-buffers
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/public_buffers.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/public_buffers.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/public-buffers"
@@ -1264,7 +1264,7 @@ add_test(NAME public-buffers
 set_tests_properties(public-buffers PROPERTIES TIMEOUT 300)
 add_test(NAME host-buffer-plan
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_buffer_plan.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/host_buffer_plan.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/host-buffer-plan"
@@ -1277,7 +1277,7 @@ add_test(NAME host-buffer-plan
 set_tests_properties(host-buffer-plan PROPERTIES TIMEOUT 300)
 add_test(NAME host-annotations
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_annotations.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/host_annotations.py"
     --compiler $<TARGET_FILE:vrccl>
     --clang "${VRC_TEST_CLANG}"
     --include "${PROJECT_SOURCE_DIR}/include"
@@ -1295,7 +1295,7 @@ add_test(NAME host-libc
 set_tests_properties(host-libc PROPERTIES TIMEOUT 120)
 add_test(NAME host-link-libraries
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/host_link_libraries.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/host_link_libraries.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/hll"
@@ -1340,7 +1340,7 @@ foreach(source IN LISTS UDONLIBC_STDIO_DEBUGLOG_SOURCES)
 endforeach()
 add_test(NAME udonlibc-native
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_native.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udonlibc_native.py"
     --clang "${VRC_TEST_CLANG}"
     --root "${PROJECT_SOURCE_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/udonlibc-native"
@@ -1375,7 +1375,7 @@ add_test(NAME host-semantics-artifact
 set_tests_properties(host-semantics-artifact PROPERTIES LABELS infrastructure)
 add_test(NAME udonlibc-cmake-package
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonlibc_package.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udonlibc_package.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/ulc"
@@ -1398,7 +1398,7 @@ foreach(include IN LISTS UDONHOSTUTILS_INCLUDE_DIRECTORIES)
 endforeach()
 add_test(NAME udonhostutils-native
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonhostutils_native.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udonhostutils_native.py"
     --clang "${VRC_TEST_CLANG}"
     --root "${PROJECT_SOURCE_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/udonhostutils-native"
@@ -1407,7 +1407,7 @@ add_test(NAME udonhostutils-native
 set_tests_properties(udonhostutils-native PROPERTIES TIMEOUT 120)
 add_test(NAME udonhostutils-cmake-package
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/udonhostutils_package.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/udonhostutils_package.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/uhu"
@@ -1419,7 +1419,7 @@ add_test(NAME udonhostutils-cmake-package
 )
 set_tests_properties(udonhostutils-cmake-package PROPERTIES TIMEOUT 300)
 add_test(NAME cmake-package-consumer
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/build/cmake_package.py"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/cmake_package.py"
     --source "${PROJECT_SOURCE_DIR}/examples/hello-kernel"
     --output "${PROJECT_BINARY_DIR}/tests/cmake-package"
     --project-build "${PROJECT_BINARY_DIR}"
@@ -1451,7 +1451,7 @@ set_tests_properties(cmake-finalized-artifact PROPERTIES TIMEOUT 300)
 # built against the installed SDK through Udon assembly.
 add_test(NAME lfm2-chat-unity-library
   COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/build/lfm2_chat_unity_library.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/lfm2_chat_unity_library.py"
     --root "${PROJECT_SOURCE_DIR}"
     --project-build "${PROJECT_BINARY_DIR}"
     --output "${PROJECT_BINARY_DIR}/tests/lfm2-chat-unity-library"
@@ -1576,7 +1576,7 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
   # Check that the Water MD Package Sample uses the generated binding API.
   add_test(NAME water-md-sample
     COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/build/validate_water_md_sample.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/infrastructure/validate_water_md_sample.py"
       "${PROJECT_SOURCE_DIR}"
       "${PROJECT_BINARY_DIR}/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact")
   set_tests_properties(water-md-sample PROPERTIES TIMEOUT 300

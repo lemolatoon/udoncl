@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infrastructure"))
 from unity_artifact import compile_unity_artifact
 
 compiler, clang, llvm_link, output = sys.argv[1:]
@@ -171,7 +171,7 @@ assert "duplicate named Device kernel 'mlir_scale'" in result.stderr, result.std
 
 # Link the same MLIR kernel into a Unity artifact and dispatch it after a
 # source OpenCL kernel, taking its input from that kernel's output.
-fixture = root / "tests/build/opencl_user_kernel"
+fixture = root / "tests/infrastructure/opencl_user_kernel"
 includes = ["-I", root / "include", "-I", root / "third_party/OpenCL-Headers"]
 host_text = (fixture / "host.c").read_text().replace("user_scale", "mlir_scale")
 app = compile_source("mixed_host", "c", host_text, *includes)

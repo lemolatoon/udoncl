@@ -36,7 +36,7 @@ def main():
          install, '--component', 'UdonCLCompiler'])
     # The project is copied so that the test can change its link library.
     source = output / 'source'
-    shutil.copytree(root / 'tests/build/host_link_libraries', source)
+    shutil.copytree(root / 'tests/infrastructure/host_link_libraries', source)
     configure = [
         args.cmake, '-S', source, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',

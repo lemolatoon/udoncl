@@ -8,7 +8,7 @@
 #include <string.h>
 #include <udonlibc/stdio_hooks.h>
 
-#include "../../libraries/udonlibc/src/stdio/print.h"
+#include "../../../libraries/udonlibc/src/stdio/print.h"
 #include "udonlibc_test.h"
 
 // What udonlibc_write received for each file descriptor.

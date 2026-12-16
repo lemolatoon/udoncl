@@ -1,8 +1,8 @@
-// Behavior of the UdonLibC <string.h> functions. tests/build/udonlibc_native.py
-// compiles this file and the UdonLibC Picolibc sources natively with the
-// UdonLibC headers and configuration only (no system headers), and renames
-// every library symbol to udonlibc_<name> (udonlibc_rename.h) so the native C
-// library is not replaced.
+// Behavior of the UdonLibC <string.h> functions.
+// tests/infrastructure/udonlibc_native.py compiles this file and the UdonLibC
+// Picolibc sources natively with the UdonLibC headers and configuration only
+// (no system headers), and renames every library symbol to udonlibc_<name>
+// (udonlibc_rename.h) so the native C library is not replaced.
 
 // strnlen and strtok_r are POSIX.
 #define _POSIX_C_SOURCE 200809L

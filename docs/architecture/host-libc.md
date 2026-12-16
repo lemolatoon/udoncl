@@ -1217,7 +1217,7 @@ library functions.
   dispatchers), so `udonlibc-native` checks the behavior of the library code
   natively: the same Picolibc and UdonLibC C sources, headers and
   configuration (`UdonLibCSources.cmake`), compiled for the build machine by the pinned
-  Clang without system headers. `tests/runtime/udonlibc_rename.h` renames
+  Clang without system headers. `tests/infrastructure/runtime/udonlibc_rename.h` renames
   every library symbol to `udonlibc_<name>` with assembler labels, which
   also hold where Picolibc `#undef`s a name, so the native C library of the
   test driver is not replaced. Native `long` and `size_t` differ from the
@@ -1250,7 +1250,7 @@ library functions.
   `realloc` growing, shrinking, `NULL` and 0, and exhaustion of the arena
   with `ENOMEM`, then merging of the freed blocks. Its checks depend only
   on the arena size, because the native chunk header and alignment differ
-  from the SPIR Host. The sort test (`tests/runtime/udonlibc_sort.c`)
+  from the SPIR Host. The sort test (`tests/infrastructure/runtime/udonlibc_sort.c`)
   compares `qsort`, the GNU `qsort_r` and `__bsd_qsort_r` with an
   insertion sort under the same comparator: random, sorted, reversed,
   constant and few-valued arrays of every count from 0 to 64 and of 1000
@@ -1261,7 +1261,7 @@ library functions.
   function, failing `put`, `get` and `flush`, the sticky `_FDEV_EOF`,
   streams open only for reading or writing, a null `flush`, and standard
   streams untouched by `fflush(NULL)`.
-- The `printf` family natively (`tests/runtime/udonlibc_printf.c`,
+- The `printf` family natively (`tests/infrastructure/runtime/udonlibc_printf.c`,
   `udonlibc_printf_int.c` and the stream checks of `udonlibc_stdio.c`):
   integers of every length, flags, width, precision, `*`, `%s %c %p %%`,
   positional arguments, `%f %e %g %a` of float values (zeros, subnormals,
@@ -1270,7 +1270,7 @@ library functions.
   and the integer variant. Native `long` may be 32-bit, so the 64-bit
   checks use `long long`.
 - `udonlibc-native` also compares the output primitives of the
-  constant-format expansion (`tests/runtime/udonlibc_print.c`) with
+  constant-format expansion (`tests/infrastructure/runtime/udonlibc_print.c`) with
   `snprintf` for every flag set, width and precision (including negative
   `*` values) of every integer conversion, `%c` and `%s` at several buffer
   sizes, sequences of primitives that are cut at every byte, and the stream
@@ -1360,7 +1360,7 @@ library functions.
   in their raw heap.
 - `udonhostutils-native` compiles the UdonHostUtils sources natively with
   the pinned Clang (freestanding, without system headers) and runs their
-  behavior tests (`tests/runtime/udonhostutils_<module>.c`): every UTF-8
+  behavior tests (`tests/infrastructure/runtime/udonhostutils_<module>.c`): every UTF-8
   length, the maximum code point, overlong forms, encoded surrogates,
   truncated sequences, unpaired surrogates, empty input and destinations
   that are too small, the bridges on the native `udon_int32_array_t` and

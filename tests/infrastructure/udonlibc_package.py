@@ -195,7 +195,7 @@ def main():
     # The UdonLibC headers are not among the UdonCL headers of every Host.
     assert not (install / 'include/string.h').exists()
     run([
-        args.cmake, '-S', root / 'tests/build/udonlibc_package', '-B',
+        args.cmake, '-S', root / 'tests/infrastructure/udonlibc_package', '-B',
         consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',
         f'-DUdonCL_DIR={install / "lib/cmake/UdonCL"}',

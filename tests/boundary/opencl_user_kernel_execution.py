@@ -3,9 +3,9 @@
 A Host C on the standard OpenCL API launches OpenCL C kernels of its own
 DEVICE_LIBRARIES through the linked OpenCL runtime. This builds two such
 Unity libraries through the source-tree UdonCL package, the SAXPY example and
-tests/build/opencl_user_kernel, and runs the kernel shaders of their artifacts
+tests/infrastructure/opencl_user_kernel, and runs the kernel shaders of their artifacts
 on the native fragment renderer, which must reproduce the Host reference
-bit for bit. A third library, tests/build/opencl_user_kernel_overflow,
+bit for bit. A third library, tests/infrastructure/opencl_user_kernel_overflow,
 launches its kernel over more work items than its output buffer holds
 words, and its build must fail with that diagnostic.
 """
@@ -85,12 +85,12 @@ def build(source, target, binary):
 
 _, example = build(root / "tests/fixtures/saxpy", "saxpy-unity-library", output / "saxpy")
 _, user = build(
-    root / "tests/build/opencl_user_kernel",
+    root / "tests/infrastructure/opencl_user_kernel",
     "opencl-user-kernel",
     output / "opencl-user-kernel",
 )
 _, mixed = build(
-    root / "tests/build/opencl_user_kernel",
+    root / "tests/infrastructure/opencl_user_kernel",
     "opencl-user-kernel-mixed",
     output / "opencl-user-kernel-mixed",
 )
@@ -107,7 +107,7 @@ assert {name: kernel[0] for name, kernel in mixed.items()} == {
 
 # 8192 x 2 work items write 65536 bytes; the output cl_mem holds 16384.
 overflow = output / "opencl-user-kernel-overflow"
-configure(root / "tests/build/opencl_user_kernel_overflow", overflow)
+configure(root / "tests/infrastructure/opencl_user_kernel_overflow", overflow)
 rejected = subprocess.run(
     [args.cmake, "--build", overflow, "--target", "opencl-user-kernel-overflow"],
     text=True,

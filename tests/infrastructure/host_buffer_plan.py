@@ -39,7 +39,7 @@ def main():
     run([args.cmake, '--install', args.project_build.resolve(), '--prefix',
          install, '--component', 'UdonCLCompiler'])
     run([
-        args.cmake, '-S', root / 'tests/build/host_buffer_plan', '-B',
+        args.cmake, '-S', root / 'tests/infrastructure/host_buffer_plan', '-B',
         consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',
         f'-DUdonCL_DIR={install / "lib/cmake/UdonCL"}',

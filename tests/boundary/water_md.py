@@ -2,7 +2,7 @@
 NumPy reference (tests/boundary/water_md_reference.py).
 
 `build` compiles the kernels of examples/water-md as a Unity library through
-the source-tree UdonCL package (udoncl_add_unity_library, tests/build/water_md)
+the source-tree UdonCL package (udoncl_add_unity_library, tests/infrastructure/water_md)
 with the rgba32_float texel format on Windows and rgba8_unorm elsewhere, so
 every kernel goes through the gather proof and the HLSL emitter. `kernels`
 runs each kernel's artifact shader on the native fragment renderer (D3D11
@@ -56,7 +56,7 @@ def build(args):
     binary.mkdir(parents=True)
     run(
         [
-            args.cmake, "-S", root / "tests/build/water_md", "-B", binary, "-G", args.generator,
+            args.cmake, "-S", root / "tests/infrastructure/water_md", "-B", binary, "-G", args.generator,
             f"-DCMAKE_MAKE_PROGRAM={args.make_program}", f"-DUdonCL_DIR={root / 'cmake'}",
             f"-DUDONCLC_EXECUTABLE={Path(args.compiler).resolve()}",
             f"-DUDONCL_CLANG_EXECUTABLE={Path(args.clang).resolve()}",

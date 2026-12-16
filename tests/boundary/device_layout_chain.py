@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infrastructure"))
 from unity_artifact import compile_unity_artifact
 
 compiler, output = sys.argv[1:]

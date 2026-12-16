@@ -260,6 +260,6 @@ and compares all logits against CPU ONNX Runtime. Enable it with
 `cmake --preset udoncl -DUDONCL_ENABLE_LFM2_LOGIT_ORACLE=ON` and run
 `ctest --preset udoncl -R '^lfm2-real-onnx-native$'` after building the
 compiler. `lfm2-chat-unity-library`
-(`tests/build/lfm2_chat_unity_library.py`) builds this example against the
+(`tests/infrastructure/lfm2_chat_unity_library.py`) builds this example against the
 installed SDK with the cached model and tokenizer, and fails if the Unity
 library stops compiling to Udon assembly; it does not run it.

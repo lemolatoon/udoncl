@@ -3,7 +3,7 @@
 #pragma push_macro("UDONCL_EXPORT")
 #undef UDONCL_EXPORT
 #define UDONCL_EXPORT static
-#include "../../build/opencl_user_kernel/host.c"
+#include "../../infrastructure/opencl_user_kernel/host.c"
 #pragma pop_macro("UDONCL_EXPORT")
 
 #include "udoncl/array.h"

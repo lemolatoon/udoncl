@@ -8,7 +8,7 @@ import subprocess
 import sys
 from tempfile import mkdtemp
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infrastructure"))
 from unity_artifact import unity_artifact_commands
 
 

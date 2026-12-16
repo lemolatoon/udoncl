@@ -531,7 +531,7 @@ after the `Ort` -> `udononnx` substitution. The release is pinned from the
 PyPI release index (onnxruntime 1.32.0, the current stable release on
 2026-11-24); the signatures come from the OrtApi reference on
 onnxruntime.ai, because github.com/microsoft/onnxruntime was not reachable
-from the build machine. `tests/runtime/udononnx_api_conformance.c` pins each
+from the build machine. `tests/infrastructure/runtime/udononnx_api_conformance.c` pins each
 signature to the ORT declaration it mirrors.
 
 | UdonONNX | ONNX Runtime C API |

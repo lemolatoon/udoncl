@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "infrastructure"))
 from unity_artifact import compile_unity_artifact
 
 compiler, clang, output = sys.argv[1:]

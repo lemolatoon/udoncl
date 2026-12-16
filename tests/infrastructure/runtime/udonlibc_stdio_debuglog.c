@@ -1,6 +1,6 @@
 // Behavior of the UdonLibC Debug.Log backend (UdonLibC::stdio_debuglog)
-// through <stdio.h>. tests/build/udonlibc_native.py builds the backend and
-// this test with UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES=8.
+// through <stdio.h>. tests/infrastructure/udonlibc_native.py builds the backend
+// and this test with UDONLIBC_STDIO_DEBUGLOG_LINE_BYTES=8.
 //
 // A native build has neither managed strings nor a Unity console, so this
 // file defines udonStringFromUtf16, udonDebugLog, udonDebugLogWarning and

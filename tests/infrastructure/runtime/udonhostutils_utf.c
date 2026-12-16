@@ -1,5 +1,5 @@
 // Behavior of the UdonHostUtils UTF helpers (<udonhost/utf.h>), compiled
-// natively by tests/build/udonhostutils_native.py.
+// natively by tests/infrastructure/udonhostutils_native.py.
 
 #include <string.h>
 #include <udonhost/utf.h>

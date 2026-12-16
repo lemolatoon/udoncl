@@ -15,8 +15,8 @@ import shutil
 import subprocess
 import sys
 
-# The behavior tests, tests/runtime/udonhostutils_<module>.c, which
-# tests/runtime/udonhostutils_main.c runs.
+# The behavior tests, tests/infrastructure/runtime/udonhostutils_<module>.c, which
+# tests/infrastructure/runtime/udonhostutils_main.c runs.
 MODULES = ['utf', 'array', 'sort']
 
 
@@ -58,11 +58,11 @@ def main():
     for module in MODULES:
         objects.append(output / f'udonhostutils_{module}{extension}')
         run([args.clang, *test_flags, '-c',
-             root / f'tests/runtime/udonhostutils_{module}.c', '-o',
+             root / f'tests/infrastructure/runtime/udonhostutils_{module}.c', '-o',
              objects[-1]])
     main_object = output / f'udonhostutils_main{extension}'
     run([args.clang, *test_flags, '-c',
-         root / 'tests/runtime/udonhostutils_main.c', '-o', main_object])
+         root / 'tests/infrastructure/runtime/udonhostutils_main.c', '-o', main_object])
     executable = output / 'udonhostutils-native'
     if sys.platform == 'win32':
         executable = executable.with_suffix('.exe')

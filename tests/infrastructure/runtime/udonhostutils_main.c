@@ -1,5 +1,5 @@
 // Runs the native UdonHostUtils behavior tests
-// (tests/build/udonhostutils_native.py).
+// (tests/infrastructure/udonhostutils_native.py).
 #include <stdio.h>
 
 typedef void udonhostutils_test_failure(const char *file, int line,

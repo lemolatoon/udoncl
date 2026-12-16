@@ -88,7 +88,7 @@ def main():
     # Host.
     assert not (install / 'include/udonhost').exists()
     run([
-        args.cmake, '-S', root / 'tests/build/udonhostutils_package', '-B',
+        args.cmake, '-S', root / 'tests/infrastructure/udonhostutils_package', '-B',
         consumer, '-G', args.generator,
         f'-DCMAKE_MAKE_PROGRAM={args.make_program}',
         f'-DUdonCL_DIR={install / "lib/cmake/UdonCL"}',

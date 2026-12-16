@@ -1,5 +1,6 @@
-// Runs the native UdonLibC behavior tests (tests/build/udonlibc_native.py).
-// This file uses the native C library; the tests use only UdonLibC.
+// Runs the native UdonLibC behavior tests
+// (tests/infrastructure/udonlibc_native.py). This file uses the native C
+// library; the tests use only UdonLibC.
 #include <stdio.h>
 
 typedef void udonlibc_test_failure(const char *file, int line,
