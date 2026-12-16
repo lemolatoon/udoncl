@@ -1,4 +1,7 @@
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
+  add_subdirectory(native)
+endif()
 if(TARGET TritonIR)
   add_test(NAME triton-parse-ttir
     COMMAND "$<TARGET_FILE:vrc-opt>" "${CMAKE_CURRENT_SOURCE_DIR}/triton/vector_add.ttir")
