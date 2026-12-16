@@ -336,6 +336,9 @@ std::unique_ptr<mlir::Pass> createLowerHostToNativePass() {
   return std::make_unique<LowerHostToNativePass>();
 }
 
-void registerNativeHostPasses() { PassRegistration<LowerHostToNativePass>(); }
+void registerNativeHostPasses() {
+  PassRegistration<LowerHostToNativePass>();
+  registerPass([] { return createLowerHostDeviceToNativePass(); });
+}
 
 } // namespace vrc

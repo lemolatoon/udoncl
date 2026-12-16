@@ -8,6 +8,18 @@ namespace {
 native_opencl::Session *active = nullptr;
 }
 namespace native_opencl {
+static std::vector<GatherInputShape>
+gatherInputShapes(const GatherBinding &binding) {
+  std::vector<GatherInputShape> result;
+  for (size_t index = 0; index < binding.inputWidths.size(); ++index) {
+    const uint32_t width = binding.inputWidths[index];
+    const uint32_t words = binding.inputWords[index];
+    result.push_back(
+        {width, std::max(1u, words / width + (words % width != 0))});
+  }
+  return result;
+}
+
 Session::Session(native_test::KernelBinding selected, const std::string &text,
                  const std::string &entry, const std::string &fragment,
                  const std::string &vertex)
@@ -53,8 +65,10 @@ Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
         !globalHeight || uint64_t(globalWidth) * globalHeight != binding.words)
       throw std::runtime_error("invalid gather binding");
     if (!binding.inputWidths.empty() &&
-        (!memory || !memory->onDevice() || !binding.texelWords ||
+        (!memory || !binding.texelWords ||
          binding.inputWidths.size() != binding.inputCount ||
+         (!memory->onDevice() &&
+          binding.inputWords.size() != binding.inputCount) ||
          std::any_of(binding.inputWidths.begin(), binding.inputWidths.end(),
                      [&](uint32_t pitch) {
                        return !pitch || pitch % binding.texelWords;
@@ -76,7 +90,7 @@ Session::Session(const std::string &text, std::vector<GatherBinding> kernels,
     else
       gatherRenderers.push_back(createGatherRenderer(
           binding.fragment, vertex, width, height, binding.inputCount,
-          binding.texelWords, binding.inputHeight));
+          binding.texelWords, binding.inputHeight, gatherInputShapes(binding)));
   }
   if (!memory)
     active = this;
@@ -134,12 +148,20 @@ int Session::drawGather(uint32_t id, const unsigned char *const *inputs,
       // A taller input texture holds width * inputHeight words of every
       // input; otherwise each input supplies the written words.
       size_t copyBytes = binding.inputHeight ? inputBytes : bytes;
-      std::vector<uint8_t> packedInputs(inputBytes * inputCount);
+      const auto shapes = gatherInputShapes(binding);
+      std::vector<uint8_t> packedInputs;
       for (size_t input = 0; input < inputCount; ++input) {
         if (!inputs[input])
           return 0;
-        std::memcpy(packedInputs.data() + inputBytes * input, inputs[input],
-                    copyBytes);
+        size_t capacity = inputBytes;
+        size_t copy = copyBytes;
+        if (!shapes.empty()) {
+          capacity = size_t(shapes[input].width) * shapes[input].height * 4;
+          copy = capacity;
+        }
+        const size_t offset = packedInputs.size();
+        packedInputs.resize(offset + capacity);
+        std::memcpy(packedInputs.data() + offset, inputs[input], copy);
       }
       std::vector<uint8_t> target;
       if (destination) {
@@ -307,6 +329,7 @@ void Session::drawInMemory(size_t index, const uint32_t *inputs,
   size_t width = binding.width ? binding.width : binding.words;
   size_t inputWords =
       binding.inputHeight ? width * binding.inputHeight : size_t(binding.words);
+  const auto shapes = gatherInputShapes(binding);
   std::vector<std::vector<uint32_t>> padded;
   padded.reserve(inputCount + 1);
   auto surface = [&](uint32_t handle, size_t words) {
@@ -316,8 +339,12 @@ void Session::drawInMemory(size_t index, const uint32_t *inputs,
     return reinterpret_cast<const unsigned char *>(padded.back().data());
   };
   std::vector<const unsigned char *> bytes;
-  for (size_t input = 0; input < inputCount; ++input)
-    bytes.push_back(surface(inputs[input], inputWords));
+  for (size_t input = 0; input < inputCount; ++input) {
+    const size_t words =
+        shapes.empty() ? inputWords
+                       : size_t(shapes[input].width) * shapes[input].height;
+    bytes.push_back(surface(inputs[input], words));
+  }
   const unsigned char *target = surface(output, binding.words);
   std::vector<uint32_t> result(binding.words);
   if (!drawGather(binding.id, bytes.data(), bytes.size(), binding.words * 4,

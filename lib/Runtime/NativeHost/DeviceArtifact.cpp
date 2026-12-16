@@ -1,0 +1,232 @@
+#include "DeviceArtifact.h"
+
+#include "VRC/Dialect/VRCGPU/GatherLimits.h"
+#include "llvm/Support/JSON.h"
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+
+namespace vrc::native_host {
+namespace {
+namespace fs = std::filesystem;
+namespace json = llvm::json;
+
+std::string utf8(const fs::path &path) {
+  const auto text = path.u8string();
+  return {reinterpret_cast<const char *>(text.data()), text.size()};
+}
+
+void require(bool condition, const std::string &message) {
+  if (!condition)
+    throw std::runtime_error(message);
+}
+
+uint32_t u32(std::optional<int64_t> value) {
+  require(value && *value >= 0 && *value <= UINT32_MAX,
+          "Native artifact integer is outside the uint32 range");
+  return uint32_t(*value);
+}
+
+const json::Object &object(const json::Object *value) {
+  require(value != nullptr, "Native artifact needs an object");
+  return *value;
+}
+
+const json::Array &array(const json::Array *value) {
+  require(value != nullptr, "Native artifact needs an array");
+  return *value;
+}
+
+std::string string(const json::Object &value, llvm::StringRef key) {
+  auto result = value.getString(key);
+  require(result && !result->empty(),
+          "Native artifact is missing the " + key.str() + " string");
+  return result->str();
+}
+
+fs::path asset(const fs::path &directory, const std::string &name) {
+  fs::path relative = fs::u8path(name);
+  require(!relative.empty() && !relative.has_root_path(),
+          "Native artifact asset has an absolute path");
+  const auto path = fs::canonical(directory / relative);
+  const auto match = std::mismatch(directory.begin(), directory.end(),
+                                   path.begin(), path.end());
+  require(match.first == directory.end() && fs::is_regular_file(path),
+          "Native artifact asset is outside its directory: " + name);
+  return path;
+}
+
+DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
+  const auto &args = array(value.getArray("args"));
+  const auto &extent = object(value.getObject("target_texture"));
+  const auto &descriptor = object(value.getObject("descriptor"));
+  const auto &global = array(value.getArray("global_size"));
+  const auto &passes = array(value.getArray("passes"));
+  require(global.size() == 3 && passes.size() == 1 && args.size() <= 16,
+          "Native Device needs one single-output fragment pass");
+  const uint32_t output =
+      u32(object(passes[0].getAsObject()).getInteger("output_arg"));
+  require(output < args.size() &&
+              descriptor.getString("byte_order") == "little",
+          "Invalid native fragment descriptor");
+  const std::string format = string(extent, "format");
+  const uint32_t texelWords = format == "rgba8_unorm"    ? 1
+                              : format == "rgba32_float" ? 4
+                                                         : 0;
+  const uint32_t width = u32(extent.getInteger("width"));
+  const uint32_t height = u32(extent.getInteger("height"));
+  const uint32_t globalWidth = u32(global[0].getAsInteger());
+  const uint32_t globalHeight = u32(global[1].getAsInteger());
+  const uint64_t words = uint64_t(globalWidth) * globalHeight;
+  require(width && height && texelWords && words &&
+              words <= vrcgpu::gatherMaxWords &&
+              width <= vrcgpu::gatherSurfaceExtent &&
+              height <= vrcgpu::gatherSurfaceExtent &&
+              uint64_t(width) * texelWords * height >= words &&
+              global[2].getAsInteger() == 1 &&
+              extent.getBoolean("srgb") == false &&
+              extent.getBoolean("mipmaps") == false,
+          "Invalid native fragment geometry");
+
+  DeviceKernel kernel;
+  kernel.isGather = value.getString("profile") == "gather-f32";
+  auto &gather = kernel.gather;
+  gather.id = u32(value.getInteger("id"));
+  require(gather.id != 0, "Native fragment kernel ID must be positive");
+  gather.name = string(value, "name");
+  auto shader = asset(directory, string(value, "hlsl"));
+#ifndef _WIN32
+  shader = asset(
+      directory,
+      utf8(shader.lexically_relative(directory).replace_extension(".spv")));
+#endif
+  gather.fragment = utf8(shader);
+  gather.width = width * texelWords;
+  gather.height = height;
+  gather.words = uint32_t(words);
+  gather.globalWidth = globalWidth;
+  gather.globalHeight = globalHeight;
+  gather.texelWords = texelWords;
+  gather.inputCount = 0;
+  gather.scalarCount = 0;
+  uint32_t largestInput = 0;
+  for (uint32_t index = 0; index < args.size(); ++index) {
+    const auto &arg = object(args[index].getAsObject());
+    require(u32(arg.getInteger("index")) == index,
+            "Native Device arguments must follow original source order");
+    if (arg.getString("kind") == "buffer") {
+      const uint32_t bytes = u32(arg.getInteger("required_bytes"));
+      require(bytes % 4 == 0 && arg.getString("access") ==
+                                    (index == output ? "write" : "read"),
+              "Invalid Native Device buffer descriptor");
+      kernel.args.push_back(
+          {index == output ? KernelArgument::Output : KernelArgument::Input,
+           bytes});
+      if (index != output) {
+        ++gather.inputCount;
+        largestInput = std::max(largestInput, bytes / 4);
+        gather.inputWords.push_back(bytes / 4);
+      }
+    } else {
+      require(index != output && u32(arg.getInteger("byte_size")) == 4 &&
+                  u32(arg.getInteger("scalar_payload_offset")) ==
+                      4 * gather.scalarCount,
+              "Invalid Native Device scalar descriptor");
+      kernel.args.push_back({KernelArgument::Scalar, 4});
+      ++gather.scalarCount;
+    }
+  }
+  require(u32(descriptor.getInteger("scalar_payload_bytes")) ==
+              gather.scalarCount * 4,
+          "Invalid Native Device scalar payload size");
+  if (const auto *guard = value.get("guarded_word_prefix")) {
+    const auto &metadata = object(guard->getAsObject());
+    const uint32_t count = u32(metadata.getInteger("count_arg"));
+    const auto &buffers = array(metadata.getArray("buffer_args"));
+    require(kernel.isGather && count < args.size() &&
+                args[count].getAsObject()->getString("kind") == "i32" &&
+                !buffers.empty(),
+            "Invalid Native Device guarded count argument");
+    kernel.guardedCountArgument = count;
+    for (const auto &binding : buffers) {
+      const uint32_t index = u32(binding.getAsInteger());
+      require(index < kernel.args.size() &&
+                  kernel.args[index].kind != KernelArgument::Scalar &&
+                  !kernel.args[index].usesGuardedPrefix,
+              "Invalid Native Device guarded buffer argument");
+      kernel.args[index].usesGuardedPrefix = true;
+    }
+  }
+  if (kernel.isGather) {
+    if (const auto *pitches = value.get("input_pitches")) {
+      const auto &values = array(pitches->getAsArray());
+      require(values.size() == gather.inputCount,
+              "Native Device input pitch count does not match read arguments");
+      for (const auto &entry : values) {
+        const uint32_t pitch = u32(entry.getAsInteger());
+        require(pitch && pitch % texelWords == 0 &&
+                    pitch / texelWords <= vrcgpu::gatherSurfaceExtent,
+                "Invalid Native Device input pitch");
+        gather.inputWidths.push_back(pitch);
+      }
+    }
+    const uint32_t rows =
+        largestInput / gather.width + (largestInput % gather.width != 0);
+    if (rows > height)
+      gather.inputHeight = rows;
+  } else {
+    require(format == "rgba8_unorm" && words == 1 && width == 1 &&
+                height == 1 && output == 0 && args.size() == 2 &&
+                gather.inputCount == 0 &&
+                args[1].getAsObject()->getString("kind") == "f32",
+            "Unsupported single-invocation Native Device fragment");
+  }
+  return kernel;
+}
+
+StaticTensor readTensor(const fs::path &directory, const json::Object &value) {
+  const uint32_t id = u32(value.getInteger("id"));
+  const uint32_t bytes = u32(value.getInteger("byte_length"));
+  require(id <= INT32_MAX && bytes, "Invalid Native Device static tensor");
+  const auto path = asset(directory, string(value, "path"));
+  require(fs::file_size(path) == bytes,
+          "Native Device static tensor size mismatch");
+  StaticTensor tensor{0u - (id + 1), bytes,
+                      std::vector<uint32_t>((uint64_t(bytes) + 3) / 4)};
+  std::ifstream input(path, std::ios::binary);
+  require(
+      bool(input.read(reinterpret_cast<char *>(tensor.words.data()), bytes)),
+      "Cannot read Native Device static tensor");
+  return tensor;
+}
+} // namespace
+
+DeviceArtifact readDeviceArtifact(const std::filesystem::path &directory) {
+  const fs::path root = fs::canonical(directory);
+  std::ifstream stream(asset(root, "manifest.json"), std::ios::binary);
+  std::string text{std::istreambuf_iterator<char>(stream), {}};
+  auto parsed = json::parse(text);
+  if (!parsed)
+    throw std::runtime_error(llvm::toString(parsed.takeError()));
+  const auto &value = object(parsed->getAsObject());
+  DeviceArtifact result;
+  result.mode = string(value, "native_mode");
+  require(result.mode == "sync" || result.mode == "async" ||
+              result.mode == "scheduled",
+          "Invalid Native Device mode");
+  const auto &device = object(value.getObject("device"));
+  for (const auto &kernel : array(device.getArray("kernels")))
+    result.kernels.push_back(readKernel(root, object(kernel.getAsObject())));
+#ifndef _WIN32
+  if (!result.kernels.empty())
+    result.vertex = utf8(asset(root, "fullscreen.spv"));
+#endif
+  if (const auto *tensors = value.getArray("static_tensors"))
+    for (const auto &tensor : *tensors)
+      result.tensors.push_back(readTensor(root, object(tensor.getAsObject())));
+  return result;
+}
+
+} // namespace vrc::native_host

@@ -1,4 +1,9 @@
-add_mlir_library(VRCNativeHostLowering DISABLE_INSTALL NativeHost.cpp
-  LINK_LIBS PUBLIC VRCDialectUdonHL MLIRArithDialect MLIRAsyncDialect
-    MLIRFuncDialect MLIRLLVMDialect MLIRPass)
+add_mlir_library(VRCNativeHostLowering DISABLE_INSTALL
+  NativeHost.cpp NativeHostAOT.cpp NativeHostDevice.cpp
+  LINK_LIBS PUBLIC VRCDialectUdonHL VRCConversionVRC MLIRArithDialect MLIRAsyncDialect
+    MLIRFuncDialect MLIRLLVMDialect MLIRPass MLIRAsyncTransforms MLIRAsyncToLLVM
+    MLIRArithToLLVM MLIRControlFlowToLLVM MLIRFuncToLLVM MLIRIndexToLLVM MLIRMathToLLVM
+    MLIRMemRefToLLVM MLIRReconcileUnrealizedCasts MLIRSCFToControlFlow MLIRVectorToLLVMPass
+    MLIRBuiltinToLLVMIRTranslation MLIRLLVMToLLVMIRTranslation
+    MLIRTargetLLVMIRExport LLVMBitWriter LLVMPasses)
 vrc_configure_target(VRCNativeHostLowering)

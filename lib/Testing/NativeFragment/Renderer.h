@@ -23,6 +23,9 @@ public:
 };
 std::unique_ptr<FragmentRenderer>
 createFragmentRenderer(const std::string &shader, const std::string &vertex);
+struct GatherInputShape {
+  uint32_t width, height;
+};
 // `width` counts words; with `texelWords` 4 every texture is
 // R32G32B32A32_FLOAT with width / 4 texels per row (the same bytes). The
 // input textures have `inputHeight` rows (0: the target's `height`), so a
@@ -32,7 +35,8 @@ std::unique_ptr<FragmentRenderer>
 createGatherRenderer(const std::string &shader, const std::string &vertex,
                      uint32_t width, uint32_t height = 1,
                      uint32_t inputCount = 1, uint32_t texelWords = 1,
-                     uint32_t inputHeight = 0);
+                     uint32_t inputHeight = 0,
+                     const std::vector<GatherInputShape> &inputShapes = {});
 // GPU-resident Device memory of a native session: one texture per Device
 // buffer that stays on the GPU between draws, so the output of one draw is
 // the next draw's input without a readback. A texture holds `rows` rows of

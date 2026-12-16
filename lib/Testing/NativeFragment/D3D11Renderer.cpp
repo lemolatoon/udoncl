@@ -745,9 +745,13 @@ createFragmentRenderer(const std::string &shader, const std::string &) {
 std::unique_ptr<FragmentRenderer>
 createGatherRenderer(const std::string &shader, const std::string &,
                      uint32_t width, uint32_t height, uint32_t inputCount,
-                     uint32_t texelWords, uint32_t inputHeight) {
+                     uint32_t texelWords, uint32_t inputHeight,
+                     const std::vector<GatherInputShape> &inputShapes) {
   if (!width || !height || uint64_t(width) * height < 1 || !inputCount)
     throw std::runtime_error("invalid gather extent");
+  if (!inputShapes.empty())
+    throw std::runtime_error(
+        "Independent input textures require resident D3D11");
   return std::make_unique<Renderer>(shader, width, height, inputCount,
                                     texelWords, inputHeight);
 }

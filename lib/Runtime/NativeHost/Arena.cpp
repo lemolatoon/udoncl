@@ -119,6 +119,26 @@ public:
                 size);
   }
 
+  int32_t read(uint32_t offset, void *destination, uint32_t size) {
+    if (!size)
+      return 0;
+    std::lock_guard lock(mutex);
+    if (!destination || !validRange(offset, size))
+      return -1;
+    std::memcpy(destination, memory.data() + offset, size);
+    return 0;
+  }
+
+  int32_t write(uint32_t offset, const void *source, uint32_t size) {
+    if (!size)
+      return 0;
+    std::lock_guard lock(mutex);
+    if (!source || !validRange(offset, size))
+      return -1;
+    std::memcpy(memory.data() + offset, source, size);
+    return 0;
+  }
+
 private:
   static bool powerOfTwo(uint32_t value) {
     return value && !(value & (value - 1));
@@ -129,10 +149,14 @@ private:
   }
 
   unsigned char *access(uint32_t offset, uint32_t size, uint32_t alignment) {
-    if (offset < 4 || !powerOfTwo(alignment) || offset % alignment ||
-        uint64_t(offset) + size > memory.size())
+    if (!validRange(offset, size) || !powerOfTwo(alignment) ||
+        offset % alignment)
       invalid("out-of-bounds or misaligned logical access");
     return memory.data() + offset;
+  }
+
+  bool validRange(uint32_t offset, uint32_t size) const {
+    return offset >= 4 && uint64_t(offset) + size <= memory.size();
   }
 
   void releaseBlock(Allocation allocation) {
@@ -199,4 +223,14 @@ void __vrc_native_host_move(uint32_t destination, uint32_t source,
 void __vrc_native_host_fill(uint32_t destination, uint32_t value,
                             uint32_t size) {
   arena.fill(destination, value, size);
+}
+
+int32_t __vrc_native_host_read_bytes(uint32_t offset, void *destination,
+                                     uint32_t size) {
+  return arena.read(offset, destination, size);
+}
+
+int32_t __vrc_native_host_write_bytes(uint32_t offset, const void *source,
+                                      uint32_t size) {
+  return arena.write(offset, source, size);
 }

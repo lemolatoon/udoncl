@@ -24,6 +24,9 @@ struct GatherBinding {
   // Optional input pitches, in words, for a resident draw with a separately
   // sized output. An empty list uses the shared legacy width.
   std::vector<uint32_t> inputWidths;
+  // Required logical words for each read argument, when specified by the
+  // manifest. The input texture rounds each independently to whole rows.
+  std::vector<uint32_t> inputWords;
 };
 // What resident memory moved: `uploads` and `readbacks` count whole buffers
 // sent to or read from the GPU, `deviceCopies` copies between resident

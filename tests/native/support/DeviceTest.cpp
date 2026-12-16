@@ -2,6 +2,7 @@
 
 #include "llvm/Support/Program.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdlib>
@@ -131,6 +132,109 @@ ProcessResult DeviceTest::Run(const fs::path &executable,
                                 redirects, timeoutSeconds, 0, &launchError);
   return {exitCode, printableCommand.str(), readLog(stdoutPath),
           readLog(stderrPath), std::move(launchError)};
+}
+
+ProcessResult DeviceTest::LinkNativeHost(const fs::path &artifactDirectory,
+                                         const fs::path &mainSource,
+                                         const fs::path &executable,
+                                         bool asyncRuntime) {
+#ifndef _WIN32
+  const fs::path shaders = artifactDirectory / "kernels";
+  if (fs::is_directory(shaders)) {
+    auto glslang = llvm::sys::findProgramByName("glslangValidator");
+    if (!glslang)
+      return {-1, "glslangValidator", "", "", glslang.getError().message()};
+    const auto compileShader = [&](const fs::path &input, const char *stage) {
+      fs::path output = input;
+      output.replace_extension(".spv");
+      return Run(fs::u8path(*glslang),
+                 {"-D", "-V", "-S", stage, "-e", stage, "--auto-map-bindings",
+                  "--auto-map-locations", input.u8string(), "-o",
+                  output.u8string()});
+    };
+    const fs::path vertex = artifactDirectory / "fullscreen.hlsl";
+    std::ofstream(vertex)
+        << "float4 vert(uint id : SV_VertexID) : SV_Position {\n"
+           "  return float4(id == 2 ? 3.0 : -1.0, id == 1 ? 3.0 : -1.0, 0, "
+           "1);\n"
+           "}\n";
+    auto vertexResult = compileShader(vertex, "vert");
+    if (vertexResult.exitCode)
+      return vertexResult;
+    std::vector<fs::path> fragments;
+    for (const auto &shader : fs::directory_iterator(shaders))
+      if (shader.path().extension() == ".hlsl")
+        fragments.push_back(shader.path());
+    std::sort(fragments.begin(), fragments.end());
+    for (const auto &fragment : fragments) {
+      auto result = compileShader(fragment, "frag");
+      if (result.exitCode)
+        return result;
+    }
+  }
+#endif
+  fs::path mainObject = executable;
+  mainObject.replace_extension(".o");
+  std::vector<std::string> compile = {
+      "-std=c11",
+      "-c",
+      mainSource.u8string(),
+      "-I" + (sourceDirectory() / "lib/Runtime/NativeHost").u8string(),
+      "-I" + (sourceDirectory() / "include").u8string(),
+      "-o",
+      mainObject.u8string()};
+#ifdef _WIN32
+  compile.emplace_back("-fms-runtime-lib=dll");
+#endif
+  auto mainResult = Run(clang(), compile);
+  if (mainResult.exitCode)
+    return mainResult;
+  std::vector<std::string> link = {"--driver-mode=g++",
+                                   mainObject.u8string(),
+                                   (artifactDirectory / "host.bc").u8string(),
+                                   UDONCL_TEST_NATIVE_LINK_LIBRARY,
+                                   "-o",
+                                   executable.u8string()};
+  if (asyncRuntime)
+    link.emplace_back(UDONCL_TEST_ASYNC_LINK_LIBRARY);
+  const auto runtime = fs::u8path(UDONCL_TEST_NATIVE_RUNTIME);
+  const auto async = fs::u8path(UDONCL_TEST_ASYNC_RUNTIME);
+#ifdef _WIN32
+  link.emplace_back("-fms-runtime-lib=dll");
+  for (const auto &library : {runtime, async})
+    fs::copy_file(library, executable.parent_path() / library.filename(),
+                  fs::copy_options::overwrite_existing);
+#else
+  link.emplace_back("-Wl,-rpath," + runtime.parent_path().u8string());
+  link.emplace_back("-Wl,-rpath," + async.parent_path().u8string());
+#endif
+  return Run(clang(), link);
+}
+
+ProcessResult DeviceTest::RunNativeHost(const fs::path &executable,
+                                        const std::vector<std::string> &args,
+                                        unsigned timeoutSeconds,
+                                        std::vector<std::string> environment) {
+  if (!std::getenv("UDONCL_NATIVE_SHADER_CACHE"))
+    environment.push_back("UDONCL_NATIVE_SHADER_CACHE=" +
+                          (outputDirectory() / "shader-cache").u8string());
+#ifndef _WIN32
+  if (!std::getenv("VK_DRIVER_FILES") && !std::getenv("VK_ICD_FILENAMES")) {
+    const fs::path icds("/usr/share/vulkan/icd.d");
+    if (fs::is_directory(icds)) {
+      for (const auto &entry : fs::directory_iterator(icds)) {
+        const auto name = entry.path().filename().u8string();
+        if (name.rfind("lvp_icd", 0) == 0 &&
+            entry.path().extension() == ".json") {
+          environment.push_back("VK_DRIVER_FILES=" + entry.path().u8string());
+          environment.push_back("VK_ICD_FILENAMES=" + entry.path().u8string());
+          break;
+        }
+      }
+    }
+  }
+#endif
+  return Run(executable, args, timeoutSeconds, environment);
 }
 
 } // namespace udoncl::testing

@@ -44,6 +44,14 @@ protected:
                     const std::vector<std::string> &arguments,
                     unsigned timeoutSeconds = 180,
                     const std::vector<std::string> &environment = {});
+  ProcessResult LinkNativeHost(const std::filesystem::path &artifactDirectory,
+                               const std::filesystem::path &mainSource,
+                               const std::filesystem::path &executable,
+                               bool asyncRuntime = false);
+  ProcessResult RunNativeHost(const std::filesystem::path &executable,
+                              const std::vector<std::string> &args,
+                              unsigned timeoutSeconds = 180,
+                              std::vector<std::string> environment = {});
 
 private:
   std::filesystem::path outputPath;

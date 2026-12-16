@@ -256,6 +256,8 @@ struct ScheduleUdonDeviceWorkPass
     // The legacy schedule checks budgets at complete-at-issue awaits alone.
     SmallVector<Operation *> commands;
     SmallVector<runtime::AwaitOp> yieldPoints;
+    bool preserveDeviceAwaits =
+        module->hasAttr("vrc.native_preserve_device_awaits");
     for (func::FuncOp function : module.getOps<func::FuncOp>()) {
       auto effect = function->getAttrOfType<StringAttr>("vrc.async_effect");
       if (function.isDeclaration() || !effect ||
@@ -264,7 +266,7 @@ struct ScheduleUdonDeviceWorkPass
       WalkResult result = function.walk([&](Operation *operation) {
         bool command = isDeviceCommand(operation);
         auto await = dyn_cast<runtime::AwaitOp>(operation);
-        bool foldable = await &&
+        bool foldable = await && !preserveDeviceAwaits &&
                         !await->hasAttr("vrc.cooperative_checkpoint") &&
                         completesAtIssue(await.getEvent());
         if (!command && !foldable)
@@ -444,7 +446,10 @@ struct ScheduleUdonDeviceWorkPass
     // work issued after it starts a new slice.
     SmallVector<runtime::AwaitOp> suspensions;
     module.walk([&](runtime::AwaitOp await) {
-      if (!llvm::is_contained(yieldPoints, await))
+      // Retaining a Native completion wait does not create a virtual frame.
+      bool retained =
+          preserveDeviceAwaits && completesAtIssue(await.getEvent());
+      if (!retained && !llvm::is_contained(yieldPoints, await))
         suspensions.push_back(await);
     });
     for (runtime::AwaitOp await : suspensions) {

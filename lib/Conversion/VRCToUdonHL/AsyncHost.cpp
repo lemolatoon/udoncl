@@ -435,6 +435,9 @@ struct LowerHostToAsyncPass
           builder, operation.getLoc(), valueType, operation.getEvent());
       if (operation->hasAttr("vrc.cooperative_checkpoint"))
         value->setAttr("vrc.cooperative_checkpoint", builder.getUnitAttr());
+      if (operation->hasAttr("vrc.device_work_budget_checkpoint"))
+        value->setAttr("vrc.device_work_budget_checkpoint",
+                       builder.getUnitAttr());
       auto awaited =
           async::AwaitOp::create(builder, operation.getLoc(), value.getValue());
       operation.getStatus().replaceAllUsesWith(awaited.getResult());

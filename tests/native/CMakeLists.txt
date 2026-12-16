@@ -26,7 +26,11 @@ target_compile_definitions(udoncl-device-test-support PRIVATE
   UDONCL_TEST_CLANG="${LLVM_TOOLS_BINARY_DIR}/clang${CMAKE_EXECUTABLE_SUFFIX}"
   UDONCL_TEST_LLVM_LINK="${LLVM_TOOLS_BINARY_DIR}/llvm-link${CMAKE_EXECUTABLE_SUFFIX}"
   UDONCL_TEST_CMAKE="${CMAKE_COMMAND}"
-  UDONCL_TEST_PYTHON="${Python3_EXECUTABLE}")
+  UDONCL_TEST_PYTHON="${Python3_EXECUTABLE}"
+  UDONCL_TEST_NATIVE_RUNTIME="$<TARGET_FILE:VRCNativeHostRuntime>"
+  UDONCL_TEST_NATIVE_LINK_LIBRARY="$<TARGET_LINKER_FILE:VRCNativeHostRuntime>"
+  UDONCL_TEST_ASYNC_RUNTIME="$<TARGET_FILE:mlir_async_runtime>"
+  UDONCL_TEST_ASYNC_LINK_LIBRARY="$<TARGET_LINKER_FILE:mlir_async_runtime>")
 
 add_executable(native-test-support-test
   ../infrastructure/native_test_support.cpp)
@@ -34,3 +38,18 @@ target_link_libraries(native-test-support-test PRIVATE
   udoncl-device-test-support GTest::gtest_main)
 gtest_add_tests(TARGET native-test-support-test TEST_LIST native_support_tests)
 set_tests_properties(${native_support_tests} PROPERTIES LABELS infrastructure)
+
+add_executable(native-device-bridge-test support/native_device_bridge_test.cpp)
+target_include_directories(native-device-bridge-test PRIVATE
+  "${PROJECT_SOURCE_DIR}/lib/Runtime/NativeHost")
+target_link_libraries(native-device-bridge-test PRIVATE
+  udoncl-device-test-support GTest::gtest_main VRCNativeHostRuntime mlir_async_runtime)
+gtest_add_tests(TARGET native-device-bridge-test TEST_LIST native_bridge_tests)
+set_tests_properties(${native_bridge_tests} PROPERTIES
+  LABELS infrastructure ENVIRONMENT "UDONCL_NATIVE_COMPLETION=deferred")
+if(WIN32)
+  set_tests_properties(${native_bridge_tests} PROPERTIES ENVIRONMENT_MODIFICATION
+    "PATH=path_list_prepend:$<TARGET_FILE_DIR:VRCNativeHostRuntime>;PATH=path_list_prepend:$<TARGET_FILE_DIR:mlir_async_runtime>")
+endif()
+
+add_subdirectory(opencl)

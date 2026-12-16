@@ -78,7 +78,13 @@ class Renderer final : public FragmentRenderer {
   VkDescriptorSet descriptor = VK_NULL_HANDLE;
   VkCommandBuffer command = VK_NULL_HANDLE;
   std::string name;
-  uint32_t width = 1, height = 1, inputCount = 0, inputHeight = 1;
+  uint32_t width = 1, height = 1, inputCount = 0, texelBytes = 4;
+  size_t inputBytes = 0;
+  struct Input {
+    uint32_t width, height;
+    size_t offset;
+  };
+  std::vector<Input> inputs;
   bool gather = false;
   uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags) {
     VkPhysicalDeviceMemoryProperties properties;
@@ -130,13 +136,26 @@ class Renderer final : public FragmentRenderer {
 public:
   Renderer(const std::string &fragment, const std::string &vertex,
            uint32_t x = 0, uint32_t y = 1, uint32_t inputsRequested = 1,
-           uint32_t inputRows = 0)
-      : width(x ? x : 1), height(y), inputCount(x ? inputsRequested : 0),
-        inputHeight(inputRows ? inputRows : y), gather(x != 0) {
-    if (!height || uint64_t(width) * height > vrc::vrcgpu::gatherMaxWords ||
-        uint64_t(width) * inputHeight > vrc::vrcgpu::gatherMaxWords ||
-        inputCount > 13 || (gather && !inputCount))
+           uint32_t inputRows = 0, uint32_t texelWords = 1,
+           const std::vector<GatherInputShape> &inputShapes = {})
+      : width(x ? x / texelWords : 1), height(y),
+        inputCount(x ? inputsRequested : 0), texelBytes(texelWords * 4),
+        gather(x != 0) {
+    if (!height ||
+        uint64_t(width) * texelWords * height > vrc::vrcgpu::gatherMaxWords ||
+        inputCount > 13 || (gather && !inputCount) ||
+        (!inputShapes.empty() && inputShapes.size() != inputCount))
       throw std::runtime_error("gather extent exceeds supported profile");
+    for (uint32_t index = 0; index < inputCount; ++index) {
+      const auto shape = inputShapes.empty()
+                             ? GatherInputShape{x, inputRows ? inputRows : y}
+                             : inputShapes[index];
+      if (!shape.width || !shape.height || shape.width % texelWords ||
+          uint64_t(shape.width) * shape.height > vrc::vrcgpu::gatherMaxWords)
+        throw std::runtime_error("invalid gather input texture extent");
+      inputs.push_back({shape.width / texelWords, shape.height, inputBytes});
+      inputBytes += size_t(shape.width) * shape.height * 4;
+    }
     auto application =
         info<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
     application.pApplicationName = "udoncl native boundary test";
@@ -186,15 +205,15 @@ public:
     check(vkCreateDevice(physical, &deviceInfo, nullptr, &state.device));
     vkGetDeviceQueue(state.device, family, 0, &queue);
     makeBuffer(state.uniform, 64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    makeBuffer(state.readback, width * height * 4,
+    makeBuffer(state.readback, size_t(width) * height * texelBytes,
                VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     if (gather)
-      makeBuffer(state.upload, width * inputHeight * 4 * inputCount,
-                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+      makeBuffer(state.upload, inputBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     auto imageInfo =
         info<VkImageCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.format = texelWords == 4 ? VK_FORMAT_R32G32B32A32_SFLOAT
+                                       : VK_FORMAT_R8G8B8A8_UNORM;
     imageInfo.extent = {width, height, 1};
     imageInfo.mipLevels = imageInfo.arrayLayers = 1;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -221,11 +240,11 @@ public:
     if (gather) {
       imageInfo.usage =
           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-      imageInfo.extent = {width, inputHeight, 1};
       state.inputs.resize(inputCount);
       state.inputMemories.resize(inputCount);
       state.inputViews.resize(inputCount);
       for (uint32_t index = 0; index < inputCount; ++index) {
+        imageInfo.extent = {inputs[index].width, inputs[index].height, 1};
         check(vkCreateImage(state.device, &imageInfo, nullptr,
                             &state.inputs[index]));
         vkGetImageMemoryRequirements(state.device, state.inputs[index],
@@ -422,16 +441,18 @@ public:
             std::span<const uint8_t> destination = {}) override {
     if (destination.empty())
       return drawOnce(input, scalars, false);
-    if (!gather || destination.size() != size_t(width) * height * 4)
+    if (!gather || destination.size() != size_t(width) * height * texelBytes)
       throw std::runtime_error("invalid fragment destination size");
     // The render pass clears its target. Two draws over clears that differ
     // in every byte agree exactly on the texels the kernel writes; every
     // other texel keeps the destination's word.
     std::vector<uint8_t> first = drawOnce(input, scalars, false);
     std::vector<uint8_t> second = drawOnce(input, scalars, true);
-    for (size_t texel = 0; texel < first.size(); texel += 4)
-      if (std::memcmp(first.data() + texel, second.data() + texel, 4) != 0)
-        std::memcpy(first.data() + texel, destination.data() + texel, 4);
+    for (size_t texel = 0; texel < first.size(); texel += texelBytes)
+      if (std::memcmp(first.data() + texel, second.data() + texel,
+                      texelBytes) != 0)
+        std::memcpy(first.data() + texel, destination.data() + texel,
+                    texelBytes);
     return first;
   }
 
@@ -439,9 +460,7 @@ private:
   std::vector<uint8_t> drawOnce(std::span<const uint8_t> input,
                                 std::span<const uint8_t> scalars,
                                 bool alternateClear) {
-    size_t inputBytes = size_t(width) * inputHeight * 4;
-    if (scalars.size() > 64 ||
-        (gather ? input.size() != inputBytes * inputCount : !input.empty()))
+    if (scalars.size() > 64 || input.size() != inputBytes)
       throw std::runtime_error("invalid fragment input/payload size");
     void *mapped;
     check(vkMapMemory(state.device, state.uniform.memory, 0, 64, 0, &mapped));
@@ -475,9 +494,9 @@ private:
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                              nullptr, 1, &barrier);
         VkBufferImageCopy upload{};
-        upload.bufferOffset = inputBytes * index;
+        upload.bufferOffset = inputs[index].offset;
         upload.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        upload.imageExtent = {width, inputHeight, 1};
+        upload.imageExtent = {inputs[index].width, inputs[index].height, 1};
         vkCmdCopyBufferToImage(
             command, state.upload.buffer, state.inputs[index],
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &upload);
@@ -534,7 +553,7 @@ private:
     bufferBarrier.srcQueueFamilyIndex = bufferBarrier.dstQueueFamilyIndex =
         VK_QUEUE_FAMILY_IGNORED;
     bufferBarrier.buffer = state.readback.buffer;
-    bufferBarrier.size = width * height * 4;
+    bufferBarrier.size = size_t(width) * height * texelBytes;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1,
                          &bufferBarrier, 0, nullptr);
@@ -547,8 +566,8 @@ private:
     check(vkWaitForFences(state.device, 1, &state.fence, VK_TRUE,
                           30000000000ull));
     check(vkMapMemory(state.device, state.readback.memory, 0,
-                      width * height * 4, 0, &mapped));
-    std::vector<uint8_t> result(width * height * 4);
+                      size_t(width) * height * texelBytes, 0, &mapped));
+    std::vector<uint8_t> result(size_t(width) * height * texelBytes);
     std::memcpy(result.data(), mapped, result.size());
     vkUnmapMemory(state.device, state.readback.memory);
     return result;
@@ -563,13 +582,14 @@ createFragmentRenderer(const std::string &shader, const std::string &vertex) {
 std::unique_ptr<FragmentRenderer>
 createGatherRenderer(const std::string &shader, const std::string &vertex,
                      uint32_t width, uint32_t height, uint32_t inputCount,
-                     uint32_t texelWords, uint32_t inputHeight) {
+                     uint32_t texelWords, uint32_t inputHeight,
+                     const std::vector<GatherInputShape> &inputShapes) {
   if (!width || !height || uint64_t(width) * height < 1 || !inputCount)
     throw std::runtime_error("invalid gather extent");
-  if (texelWords != 1)
-    throw std::runtime_error("the Vulkan renderer supports RGBA8 word texels");
+  if ((texelWords != 1 && texelWords != 4) || width % texelWords)
+    throw std::runtime_error("invalid gather word texel format or width");
   return std::make_unique<Renderer>(shader, vertex, width, height, inputCount,
-                                    inputHeight);
+                                    inputHeight, texelWords, inputShapes);
 }
 
 // The Vulkan renderer has no resident device: a resident session keeps its

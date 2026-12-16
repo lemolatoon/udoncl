@@ -9,6 +9,7 @@
 #include "VRC/Conversion/LLVMToHighLevel/Import.h"
 #include "VRC/Conversion/LLVMToHighLevel/LinkHostLibraries.h"
 #include "VRC/Conversion/LLVMToHighLevel/Passes.h"
+#include "VRC/Conversion/NativeHost.h"
 #include "VRC/Conversion/Passes.h"
 #include "VRC/Conversion/OpenCLDispatchSequence.h"
 #include "VRC/Conversion/StaticDeviceResourcePipeline.h"
@@ -295,6 +296,21 @@ cl::opt<bool> emitNativeDevice(
 cl::opt<bool> emitLinkedArtifact(
     "emit-linked-artifact",
     cl::desc("Save the linked UdonHL Host, VRCGPU Device and package"));
+enum class ArtifactTarget { Unity, Native };
+cl::opt<ArtifactTarget> artifactTarget(
+    "target", cl::init(ArtifactTarget::Unity),
+    cl::desc("Select the Host artifact backend"),
+    cl::values(clEnumValN(ArtifactTarget::Unity, "unity", "Udon Assembly"),
+               clEnumValN(ArtifactTarget::Native, "native", "LLVM bitcode")));
+enum class ArtifactNativeMode { Sync, Async, Scheduled, All };
+cl::opt<ArtifactNativeMode> artifactNativeMode(
+    "native-mode", cl::init(ArtifactNativeMode::Sync),
+    cl::desc("Select Native Host variants for the artifact"),
+    cl::values(clEnumValN(ArtifactNativeMode::Sync, "sync", "Blocking Host"),
+               clEnumValN(ArtifactNativeMode::Async, "async", "Coroutine Host"),
+               clEnumValN(ArtifactNativeMode::Scheduled, "scheduled",
+                          "Coroutine Host with cooperative Device scheduling"),
+               clEnumValN(ArtifactNativeMode::All, "all", "All variants")));
 cl::opt<bool> asyncDeviceWorkAccounting(
     "async-device-work-accounting",
     cl::desc("Instrument Host slices to report estimated issued Device work "
@@ -3061,6 +3077,167 @@ LogicalResult describeFinalizedDevice(ModuleOp deviceModule,
   return success();
 }
 
+LogicalResult
+publishNativeArtifacts(ModuleOp host, ModuleOp device, bool gatherProfile,
+                       ArrayRef<UnityBuffer> buffers, ArrayAttr staticTensors,
+                       StringRef texelFormat, const json::Object &config,
+                       ArrayRef<const json::Object *> kernelConfigs) {
+  llvm::DenseMap<int64_t, int64_t> logicalOutputBytes;
+  if (device) {
+    // ONNX fused kernels can guard a logical prefix of a padded draw.
+    // Preserve the verified output extent before the GPU function is lowered.
+    WalkResult extents = device.walk([&](gpu::GPUFuncOp kernel) {
+      auto logical =
+          kernel->getAttrOfType<IntegerAttr>("vrc.gather_logical_output_words");
+      if (!logical)
+        return WalkResult::advance();
+      auto id = kernel->getAttrOfType<IntegerAttr>("vrc.kernel_id");
+      auto launch = kernel->getAttrOfType<IntegerAttr>("vrc.words");
+      if (!id || !launch || logical.getInt() <= 0 ||
+          logical.getInt() > launch.getInt() ||
+          logical.getInt() > INT64_MAX / 4 ||
+          !logicalOutputBytes.try_emplace(id.getInt(), logical.getInt() * 4)
+               .second) {
+        kernel.emitError("invalid Native Device logical output extent");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (extents.wasInterrupted())
+      return failure();
+    PassManager lowering(host.getContext());
+    if (gatherProfile)
+      lowering.addPass(::vrc::createLowerGatherDevicePass());
+    else
+      lowering.addPass(::vrc::createLowerDeviceSingleInvocationPass());
+    if (failed(lowering.run(device)) || failed(verify(device)))
+      return failure();
+  }
+  json::Object base = ::vrc::buildBoundaryManifest(host);
+  if (failed(describeFinalizedDevice(device, base)))
+    return failure();
+  (*base.getObject("target"))["platform"] = "native";
+  (*base.getObject("device"))["buffers"] =
+      unityBufferManifest(buffers, texelFormat);
+  auto name = host->getAttrOfType<StringAttr>("vrc.program");
+  if (!name)
+    return host.emitError("Native Host is missing its program name");
+  base["program"] =
+      json::Object{{"name", name.getValue()}, {"bitcode", "host.bc"}};
+  base["artifact_stage"] = "native-udoncl-library";
+  base["native_export_abi"] = "udoncl-logical-c32";
+  auto onnxBinding = unityOnnxBindingManifest(host);
+  if (failed(onnxBinding))
+    return failure();
+  if (*onnxBinding)
+    base[(*onnxBinding)->first] = std::move((*onnxBinding)->second);
+
+  FileMap shaders, tensors, externalTensors;
+  if (device)
+    for (auto kernel : device.getOps<::vrc::vrcgpu::KernelOp>()) {
+      std::string path =
+          "kernels/kernel_" + std::to_string(kernel.getKernelId()) + ".hlsl";
+      raw_string_ostream out(shaders[path]);
+      if (failed(::vrc::emitFragmentHLSL(kernel, out)))
+        return failure();
+    }
+  if (auto *kernels = base.getObject("device")->getArray("kernels"))
+    for (auto &kernel : *kernels) {
+      auto *record = kernel.getAsObject();
+      auto id = *record->getInteger("id");
+      (*record)["hlsl"] = "kernels/kernel_" + std::to_string(id) + ".hlsl";
+      record->erase("shader");
+      if (auto logical = logicalOutputBytes.find(id);
+          logical != logicalOutputBytes.end()) {
+        json::Object *output = nullptr;
+        for (auto &argument : *record->getArray("args")) {
+          auto *arg = argument.getAsObject();
+          if (arg->getString("access") != "write")
+            continue;
+          if (output)
+            return host.emitError("Native Device kernel has multiple outputs");
+          output = arg;
+        }
+        if (!output ||
+            output->getInteger("required_bytes").value_or(0) < logical->second)
+          return host.emitError(
+              "Native Device kernel output extent exceeds its draw");
+        (*output)["required_bytes"] = logical->second;
+        (*record)["logical_output_bytes"] = logical->second;
+      }
+    }
+  if (staticTensors) {
+    json::Array data;
+    for (mlir::Attribute attr : staticTensors) {
+      auto tensor = cast<DictionaryAttr>(attr);
+      auto descriptor = describeStaticTensor(tensor, texelFormat);
+      auto payload = readStaticTensorPayload(tensor, frontendStaticTensorPath);
+      if (failed(descriptor) || failed(payload))
+        return failure();
+      std::string path =
+          udoncl::staticTensorPath(*descriptor->getInteger("id"));
+      (*descriptor)["path"] = path;
+      addStaticTensorPayload(path, std::move(*payload), tensors,
+                             externalTensors);
+      data.push_back(std::move(*descriptor));
+    }
+    base["static_tensors"] = std::move(data);
+  }
+
+  using Mode = ::vrc::NativeHostMode;
+  FileMap files, externalFiles;
+  for (auto [selection, mode, label] :
+       {std::tuple{ArtifactNativeMode::Sync, Mode::Sync, "sync"},
+        std::tuple{ArtifactNativeMode::Async, Mode::Async, "async"},
+        std::tuple{ArtifactNativeMode::Scheduled, Mode::Scheduled,
+                   "scheduled"}}) {
+    if (artifactNativeMode != ArtifactNativeMode::All &&
+        artifactNativeMode != selection)
+      continue;
+    OwningOpRef<ModuleOp> variant = cast<ModuleOp>(host->clone());
+    if (mode == Mode::Scheduled) {
+      DeviceWorkFrameBudget frame;
+      ::vrc::ScheduleUdonDeviceWorkPassOptions budget;
+      PassManager schedule(host.getContext());
+      if (failed(readDeviceWorkBudget(config, budget, frame)) ||
+          failed(attachDeviceFragmentCosts(*variant, kernelConfigs)))
+        return failure();
+      // Native queued draws have genuine completion status even when the
+      // equivalent Unity command is complete at issue.
+      budget.preLaunchDeviceBudget = true;
+      (*variant)->setAttr("vrc.native_preserve_device_awaits",
+                          UnitAttr::get(host.getContext()));
+      schedule.addPass(::vrc::createScheduleUdonDeviceWorkPass(budget));
+      if (failed(schedule.run(*variant)))
+        return failure();
+    }
+    auto bitcode = ::vrc::emitNativeHostBitcode(*variant, mode);
+    if (failed(bitcode))
+      return failure();
+    std::string prefix = artifactNativeMode == ArtifactNativeMode::All
+                             ? std::string(label) + "/"
+                             : "";
+    json::Object manifest = base;
+    manifest["native_mode"] = label;
+    files[prefix + "manifest.json"] =
+        formatv("{0:2}\n", json::Value(json::Object(manifest))).str();
+    auto checkpoint = udoncl::createArtifactCheckpoint(
+        false, host, device, std::move(manifest), {}, staticTensors, false, {},
+        AsyncBudgetMode::Local);
+    if (failed(checkpoint))
+      return failure();
+    files[prefix + "artifact.mlir"] = std::move(*checkpoint);
+    files[prefix + "host.bc"] = std::move(*bitcode);
+    for (const auto &[path, content] : shaders)
+      files[prefix + path] = content;
+    for (const auto &[path, content] : tensors)
+      files[prefix + path] = content;
+    for (const auto &[path, source] : externalTensors)
+      externalFiles[prefix + path] = source;
+  }
+  return success(publish(files, externalFiles));
+}
+
 bool hasPhysicalSlot(ModuleOp module, StringRef slot) {
   auto data = module->getAttrOfType<ArrayAttr>("udonasm.data");
   return data && llvm::any_of(data, [&](mlir::Attribute entry) {
@@ -3620,6 +3797,13 @@ int main(int argc, char **argv) {
       !configureArtifact) {
     errs() << "--async-budget-mode requires --emit-linked-artifact or "
               "--configure-artifact\n";
+    return 1;
+  }
+  if ((artifactTarget == ArtifactTarget::Native && !emitLinkedArtifact) ||
+      (artifactNativeMode.getNumOccurrences() &&
+       artifactTarget != ArtifactTarget::Native)) {
+    errs() << "--target=native requires --emit-linked-artifact and "
+              "--native-mode requires --target=native\n";
     return 1;
   }
   if (asyncDeviceWorkAccounting && !emitLinkedArtifact) {
@@ -4263,6 +4447,18 @@ int main(int argc, char **argv) {
       setModuleTexelFormat(*unityDeviceModule, unityTexelFormat);
       if (failed(verify(*unityDeviceModule)))
         return 1;
+    }
+    if (artifactTarget == ArtifactTarget::Native) {
+      auto staticTensors =
+          (*module)->getAttrOfType<ArrayAttr>("udoncl.static_tensors");
+      (*module)->removeAttr("udoncl.static_tensors");
+      (*module)->setAttr("vrc.runtime_validation.read_write_alias",
+                         BoolAttr::get(&context, runtimeValidation));
+      if (failed(propagateUnityHostAsyncEffects(*module)))
+        return 1;
+      return failed(publishNativeArtifacts(
+          *module, *unityDeviceModule, unityGatherProfile, unityBuffers,
+          staticTensors, unityTexelFormat, *unityConfig, unityDeviceConfigs));
     }
     if ((*module)->hasAttr("vrc.static_device_resource_provenance")) {
       PassManager kernelBindings(&context);

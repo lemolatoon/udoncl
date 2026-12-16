@@ -1,3 +1,8 @@
-add_library(VRCNativeHostRuntime STATIC Arena.cpp)
-target_compile_features(VRCNativeHostRuntime PRIVATE cxx_std_17)
-set_target_properties(VRCNativeHostRuntime PROPERTIES CXX_EXTENSIONS OFF)
+find_package(Threads REQUIRED)
+set_target_properties(VRCOpenCLRuntime VRCNativeOpenCLRuntime
+  VRCNativeFragmentRuntime PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(VRCNativeHostRuntime SHARED Arena.cpp Device.cpp DeviceArtifact.cpp)
+target_link_libraries(VRCNativeHostRuntime PRIVATE
+  VRCNativeOpenCLRuntime LLVMSupport mlir_async_runtime Threads::Threads)
+set_target_properties(VRCNativeHostRuntime PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+vrc_configure_target(VRCNativeHostRuntime)

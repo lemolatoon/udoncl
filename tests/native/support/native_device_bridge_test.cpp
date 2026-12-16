@@ -1,0 +1,97 @@
+#include "Arena.h"
+#include "Device.h"
+#include "DeviceTest.h"
+
+#include "mlir/ExecutionEngine/AsyncRuntime.h"
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <string>
+
+namespace udoncl::testing {
+namespace {
+
+class DeviceBridgeTest : public DeviceTest {
+protected:
+  void TearDown() override { udonclNativeDeviceClose(); }
+
+  void Open(const char *mode, const char *staticTensors = "[]") {
+    const auto path = outputDirectory() / "manifest.json";
+    std::ofstream(path) << "{\"native_mode\":\"" << mode
+                        << "\",\"device\":{\"kernels\":[]},\"static_tensors\":"
+                        << staticTensors << '}';
+    ASSERT_EQ(udonclNativeDeviceOpen(outputDirectory().u8string().c_str()), 0);
+    const std::array<unsigned char, 64> image{};
+    ASSERT_EQ(__vrc_native_host_reset(image.data(), image.size()), 0);
+  }
+};
+
+TEST_F(DeviceBridgeTest, TransfersLogicalBytesInSubmissionOrder) {
+  ASSERT_NO_FATAL_FAILURE(Open("async"));
+  const uint32_t original = __vrc_native_device_allocate(21, 13);
+  const uint32_t copy = __vrc_native_device_allocate(22, 13);
+  ASSERT_NE(original, 0);
+  ASSERT_NE(copy, 0);
+  ASSERT_NE(original, copy);
+
+  __vrc_native_host_store(8, 0x44332211, 4, 4);
+  const int32_t upload = __vrc_native_device_upload(original, 0, 4, 8);
+  ASSERT_GT(upload, 0);
+  __vrc_native_host_store(8, 0xffffffff, 4, 4);
+  const int32_t copied = __vrc_native_device_copy(original, copy, 1, 1, 3);
+  ASSERT_GT(copied, 0);
+  __vrc_native_host_store(12, 0xab, 1, 1);
+  const int32_t filled = __vrc_native_device_fill(copy, 4, 9, 12, 1);
+  ASSERT_GT(filled, 0);
+  const int32_t readback = __vrc_native_device_readback(copy, 0, 13, 16);
+  ASSERT_GT(readback, 0);
+  EXPECT_EQ(__vrc_native_device_wait(readback), 0);
+  EXPECT_EQ(__vrc_native_device_wait(upload), 0);
+  EXPECT_EQ(__vrc_native_device_wait(copied), 0);
+  EXPECT_EQ(__vrc_native_device_wait(filled), 0);
+  EXPECT_EQ(__vrc_native_host_load(16, 4, 4), 0x44332200);
+  EXPECT_EQ(__vrc_native_host_load(20, 8, 4), 0xabababababababab);
+  EXPECT_EQ(__vrc_native_host_load(28, 1, 1), 0xab);
+
+  EXPECT_LT(__vrc_native_device_wait(
+                __vrc_native_device_readback(copy, UINT32_MAX, 4, 16)),
+            0);
+  EXPECT_LT(__vrc_native_device_upload(original, 0, 4, UINT32_MAX), 0);
+  EXPECT_EQ(__vrc_native_device_wait(__vrc_native_device_release(original)), 0);
+  EXPECT_LT(__vrc_native_device_wait(
+                __vrc_native_device_readback(original, 0, 4, 16)),
+            0);
+}
+
+TEST_F(DeviceBridgeTest, ConsumesAnAsyncTicketExactlyOnce) {
+  ASSERT_NO_FATAL_FAILURE(Open("async"));
+  const int32_t ticket = __vrc_native_device_release(0x7777);
+  ASSERT_GT(ticket, 0);
+  using namespace mlir::runtime;
+  auto *completion =
+      static_cast<AsyncValue *>(__vrc_native_device_async(ticket));
+  ASSERT_NE(completion, nullptr);
+  mlirAsyncRuntimeAwaitValue(completion);
+  int32_t status = 0;
+  std::memcpy(&status, mlirAsyncRuntimeGetValueStorage(completion),
+              sizeof(status));
+  EXPECT_EQ(status, -38);
+  mlirAsyncRuntimeDropRef(completion, 1);
+  EXPECT_EQ(__vrc_native_device_wait(ticket), -58);
+}
+
+TEST_F(DeviceBridgeTest, PreservesReadOnlyStaticTensorBytes) {
+  const auto payload = outputDirectory() / "tensor.bin";
+  std::ofstream(payload, std::ios::binary).write("\x12\x34\x56\x78", 4);
+  ASSERT_NO_FATAL_FAILURE(
+      Open("sync", R"([{"id":0,"path":"tensor.bin","byte_length":4}])"));
+  EXPECT_EQ(__vrc_native_device_readback(UINT32_MAX, 0, 4, 8), 0);
+  EXPECT_EQ(__vrc_native_host_load(8, 4, 4), 0x78563412);
+  EXPECT_LT(__vrc_native_device_upload(UINT32_MAX, 0, 4, 8), 0);
+  EXPECT_LT(__vrc_native_device_release(UINT32_MAX), 0);
+}
+
+} // namespace
+} // namespace udoncl::testing

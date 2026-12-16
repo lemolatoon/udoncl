@@ -22,6 +22,9 @@ void __vrc_native_host_move(uint32_t destination, uint32_t source,
                             uint32_t size);
 void __vrc_native_host_fill(uint32_t destination, uint32_t value,
                             uint32_t size);
+int32_t __vrc_native_host_read_bytes(uint32_t offset, void *dst, uint32_t size);
+int32_t __vrc_native_host_write_bytes(uint32_t offset, const void *src,
+                                      uint32_t size);
 
 #ifdef __cplusplus
 }
