@@ -11,3 +11,11 @@ set_tests_properties(LongWaterMdTest.IceHoldsAndOnlyTheHeatedCornerMelts
   PROPERTIES RUN_SERIAL TRUE SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]" TIMEOUT 14500)
 set_tests_properties(LongWaterMdTest.LiquidSpreadsAndSlumpsOnTheFloor
   PROPERTIES RUN_SERIAL TRUE SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]" TIMEOUT 3700)
+
+add_executable(native-device-renderer-test DeviceWordTest.cpp ResidentDeviceTest.cpp)
+target_link_libraries(native-device-renderer-test PRIVATE
+  udoncl-device-test-support GTest::gtest_main VRCNativeOpenCLRuntime)
+add_dependencies(native-device-renderer-test vrccl)
+gtest_add_tests(TARGET native-device-renderer-test TEST_LIST renderer_tests)
+set_tests_properties(${renderer_tests} PROPERTIES LABELS "native;opencl"
+  TIMEOUT 300 SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]")

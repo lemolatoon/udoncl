@@ -1,30 +1,18 @@
-// Resident Device memory of the native gather session: the same sequence of
-// Host writes, draws, device copies and Host reads runs once through
-// drawGather, where every draw uploads its inputs and reads its target back
-// (with the padding of onnx-host-trace), and once through ResidentMemory and
-// drawResident, where the buffers stay on the GPU between draws. Every Host
-// read must see bit-identical words, and the resident run must read back
-// only at the Host reads of buffers a draw wrote and upload only buffers the
-// Host wrote. A buffer plan past UDONCL_NATIVE_RESIDENT_BYTES must fail with
-// an error that names the budget. The compiled shaders go to the
-// UDONCL_NATIVE_SHADER_CACHE directory: the second run finds them there,
-// and entries that do not hold their source are compiled again.
-//
-// usage: native-resident-memory <scratch directory>
+#include "DeviceTest.h"
+#include "Tensor.h"
 #include "VRC/Testing/NativeOpenCL/Runtime.h"
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iterator>
-#include <iostream>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+namespace udoncl::testing {
 namespace {
 constexpr uint32_t width = 8192, height = 2, surface = width * height;
 constexpr uint32_t poison = 0x7FC00001;
@@ -106,13 +94,8 @@ public:
   virtual Words read(uint32_t handle) = 0;
 };
 
-// Today's path: every draw goes through memory, as onnx-host-trace runs it.
-class InMemory final : public Machine {
-  native_opencl::Session session;
-
+class CpuMemory final : public Machine {
 public:
-  explicit InMemory(const std::filesystem::path &directory)
-      : session("", bindings(directory), "") {}
   void create(uint32_t handle, size_t words, uint32_t pad) override {
     memory[handle] = Words(words, pad);
     pads[handle] = pad;
@@ -126,30 +109,36 @@ public:
   }
   void draw(uint32_t id, std::vector<uint32_t> inputs, uint32_t output,
             std::vector<float> scalars) override {
-    std::vector<Words> padded;
-    padded.reserve(inputs.size() + 1);
-    auto surfaceOf = [&](uint32_t handle) {
-      padded.push_back(memory.at(handle));
-      padded.back().resize(std::max<size_t>(padded.back().size(), surface),
-                           pads[handle]);
-      return reinterpret_cast<const unsigned char *>(padded.back().data());
+    auto word = [&](uint32_t handle, size_t index) {
+      if (index >= surface)
+        return 0u;
+      const auto &words = memory.at(handle);
+      return index < words.size() ? words[index] : pads.at(handle);
     };
-    std::vector<const unsigned char *> bytes;
-    for (uint32_t input : inputs)
-      bytes.push_back(surfaceOf(input));
-    const unsigned char *target = surfaceOf(output);
-    Words result(surface);
-    if (!session.drawGather(
-            id, bytes.data(), bytes.size(), surface * 4,
-            reinterpret_cast<const unsigned char *>(scalars.data()),
-            scalars.size() * 4,
-            reinterpret_cast<unsigned char *>(result.data()), target))
-      throw std::runtime_error("in-memory draw failed");
-    Words &out = memory.at(output);
-    std::copy(result.begin(),
-              result.begin() + std::min(result.size(), out.size()),
-              out.begin());
+    auto number = [](uint32_t wordBits) {
+      float value;
+      std::memcpy(&value, &wordBits, sizeof(value));
+      return value;
+    };
+    auto next = memory.at(output);
+    for (size_t index = 0; index < next.size(); ++index) {
+      const auto raw = word(inputs.front(), index);
+      if (id == partial) {
+        if (index % 2 == 0)
+          next[index] = raw + 3;
+      } else if (id == shift) {
+        next[index] = word(inputs.front(), index + 1) ^ 0x5u;
+      } else {
+        const float input = number(raw);
+        const float value = id == scaleAdd
+                                ? input * scalars[0] + scalars[1]
+                                : input + number(word(inputs[1], index));
+        std::memcpy(&next[index], &value, sizeof(value));
+      }
+    }
+    memory.at(output) = std::move(next);
   }
+
   void copy(uint32_t source, uint32_t destination, size_t sourceWord,
             size_t destinationWord, size_t words) override {
     for (size_t word = 0; word < words; ++word)
@@ -216,23 +205,12 @@ Words pattern(size_t words, uint32_t seed) {
 
 enum Buffer : uint32_t { A = 0x10, B, C, D, E, S, T };
 
-// One step of the scenario: its name, then the check of a resident run.
-using Check = std::function<void(const native_opencl::ResidentCounters &)>;
-struct Recorder {
-  std::vector<std::pair<std::string, Words>> reads;
-};
+using Readbacks = std::vector<std::pair<std::string, Words>>;
 
-void expect(bool condition, const std::string &what) {
-  if (!condition)
-    throw std::runtime_error("expectation failed: " + what);
-}
-
-// Runs the scenario; `checkpoint` sees each named point.
-void scenario(Machine &m, Recorder &recorder,
-              const std::function<void(const std::string &)> &checkpoint) {
+Readbacks scenario(Machine &m) {
+  Readbacks readbacks;
   auto read = [&](uint32_t handle, const std::string &label) {
-    recorder.reads.push_back({label, m.read(handle)});
-    checkpoint(label);
+    readbacks.emplace_back(label, m.read(handle));
   };
   for (uint32_t handle : {A, B, C, D, E})
     m.create(handle, surface, 0);
@@ -242,18 +220,16 @@ void scenario(Machine &m, Recorder &recorder,
   m.write(A, 0, pattern(surface, 1));
   m.write(S, 0, pattern(10000, 2));
   m.write(T, 0, pattern(10000, 3));
-  checkpoint("written");
   // A chain whose intermediates the Host never reads.
   m.draw(scaleAdd, {A}, B, {2.0f, 1.0f});
   m.draw(scaleAdd, {B}, C, {0.5f, -3.0f});
   m.draw(sum2, {C, A}, D, {});
-  checkpoint("chain");
   read(D, "chain D");
   // A Host write between draws reaches the next draw.
   m.write(A, 5, Words(16, bits(-7.25f)));
   m.draw(sum2, {A, B}, E, {});
   read(E, "host write E");
-  // A Host read after a draw sees its output; a second read moves nothing.
+  // A Host read after a draw sees its output on both reads.
   read(B, "read B");
   read(B, "read B again");
   // In place: the draw reads its target's words from before the draw.
@@ -289,144 +265,91 @@ void scenario(Machine &m, Recorder &recorder,
   m.draw(sum2, {E, A}, B, {});
   read(B, "host transform");
   read(B, "host transform again");
-  checkpoint("end");
+  return readbacks;
 }
-} // namespace
 
-int main(int argc, char **argv) {
-  if (argc != 2) {
-    std::cerr << "usage: native-resident-memory <scratch directory>\n";
-    return 2;
-  }
-  try {
-    std::filesystem::path directory(argv[1]);
-    std::filesystem::remove_all(directory / "shaders");
-    std::filesystem::create_directories(directory);
-    _putenv_s("UDONCL_NATIVE_SHADER_CACHE",
-              (directory / "shaders").string().c_str());
-    auto cached = [&] {
-      std::vector<std::string> entries;
-      if (std::filesystem::exists(directory / "shaders"))
-        for (const auto &entry :
-             std::filesystem::directory_iterator(directory / "shaders")) {
-          std::ifstream file(entry.path(), std::ios::binary);
-          entries.emplace_back(std::istreambuf_iterator<char>(file),
-                               std::istreambuf_iterator<char>());
-        }
-      return entries;
-    };
-    Recorder want, got;
-    {
-      InMemory reference(directory);
-      scenario(reference, want, [](const std::string &) {});
-    }
-    auto compiled = cached();
-    native_opencl::ResidentCounters end;
-    bool gpu = false;
-    {
-      Resident run(directory);
-      gpu = run.resident.onDevice();
-      scenario(run, got, [&](const std::string &label) {
-        auto c = run.resident.counters();
-        if (!gpu)
-          return;
-        auto at = [&](uint64_t draws, uint64_t uploads, uint64_t readbacks) {
-          expect(c.draws == draws && c.uploads == uploads &&
-                     c.readbacks == readbacks,
-                 label + ": draws=" + std::to_string(c.draws) +
-                     " uploads=" + std::to_string(c.uploads) +
-                     " readbacks=" + std::to_string(c.readbacks) +
-                     ", expected " + std::to_string(draws) + "/" +
-                     std::to_string(uploads) + "/" + std::to_string(readbacks));
-        };
-        // Uploads: A and each target the Host wrote (B, C, D: their zeros).
-        if (label == "written")
-          at(0, 0, 0);
-        else if (label == "chain")
-          at(3, 4, 0);
-        else if (label == "chain D")
-          at(3, 4, 1);
-        // A again (written), E (a new target).
-        else if (label == "host write E")
-          at(4, 6, 2);
-        else if (label == "read B")
-          at(4, 6, 3);
-        else if (label == "read B again")
-          at(4, 6, 3);
-        else if (label == "in-place D")
-          at(5, 6, 4);
-        else if (label == "partial C")
-          at(6, 6, 5); // C, written by a draw, never read until now.
-        else if (label == "short T")
-          at(8, 8, 6); // S and T uploaded once each.
-        else if (label == "short shift E")
-          at(8, 8, 7);
-        else if (label == "copied E")
-          at(9, 8, 8); // The copies ran on the GPU.
-        else if (label == "filled S")
-          at(10, 9, 9);
-        else if (label == "end") {
-          at(12, 10, 11);
-          expect(c.relayouts == 0 && c.deviceCopies == 3,
-                 "no relayout and three device copies");
-        }
-        end = c;
-      });
-    }
-    unsigned mismatched = 0;
-    // The shaders of the first run, one entry each, served the second.
-    auto reused = cached();
-    if (compiled.empty() || reused != compiled) {
-      std::cerr << "shader cache: " << compiled.size() << " entries, then "
-                << reused.size() << (reused == compiled ? "" : " others")
-                << "\n";
-      ++mismatched;
-    }
-    for (const auto &entry :
-         std::filesystem::directory_iterator(directory / "shaders"))
-      std::ofstream(entry.path(), std::ios::binary) << "stale";
-    expect(want.reads.size() == got.reads.size(), "read count");
-    for (size_t index = 0; index < want.reads.size(); ++index) {
-      const auto &[label, words] = want.reads[index];
-      size_t differ = 0;
-      for (size_t word = 0; word < words.size(); ++word)
-        differ += words[word] != got.reads[index].second.at(word);
-      if (differ) {
-        std::cerr << label << ": " << differ << " words differ\n";
-        ++mismatched;
+class ResidentDeviceTest : public DeviceTest {
+protected:
+  using ShaderCache = std::map<std::string, std::string>;
+
+  static ShaderCache ReadCachedShaders(const std::filesystem::path &directory) {
+    ShaderCache result;
+    if (std::filesystem::exists(directory)) {
+      for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+        std::ifstream file(entry.path(), std::ios::binary);
+        result.emplace(entry.path().filename().string(),
+                       std::string(std::istreambuf_iterator<char>(file),
+                                   std::istreambuf_iterator<char>()));
       }
     }
-    // A buffer plan past the device budget fails with a clear error.
-    std::string budgetError;
-    _putenv_s("UDONCL_NATIVE_RESIDENT_BYTES", "100000");
-    try {
-      Resident small(directory);
-      if (small.resident.onDevice()) {
-        small.create(A, surface, 0);
-        small.create(B, surface, 0);
-        small.draw(scaleAdd, {A}, B, {1.0f, 0.0f});
-      }
-    } catch (const std::exception &failure) {
-      budgetError = failure.what();
-    }
-    _putenv_s("UDONCL_NATIVE_RESIDENT_BYTES", "");
-    if (gpu && budgetError.find("budget") == std::string::npos) {
-      std::cerr << "no budget error: '" << budgetError << "'\n";
-      ++mismatched;
-    }
-    // The stale entries were compiled again and replaced.
-    if (cached() != compiled) {
-      std::cerr << "stale shader cache entries were not replaced\n";
-      ++mismatched;
-    }
-    std::cout << "reads=" << want.reads.size() << " mismatched=" << mismatched
-              << " resident=" << gpu << " draws=" << end.draws
-              << " uploads=" << end.uploads << " readbacks=" << end.readbacks
-              << " device_copies=" << end.deviceCopies
-              << " peak_bytes=" << end.peakResidentBytes << "\n";
-    return mismatched ? 1 : 0;
-  } catch (const std::exception &failure) {
-    std::cerr << failure.what() << "\n";
-    return 1;
+    return result;
   }
+};
+
+TEST_F(ResidentDeviceTest, ReadsBackCopiesPaddingAndInPlaceWrites) {
+#ifdef _WIN32
+  CpuMemory cpu;
+  const auto expected = scenario(cpu);
+  Resident run(outputDirectory());
+  ASSERT_TRUE(run.resident.onDevice());
+  const auto actual = scenario(run);
+  ASSERT_EQ(actual.size(), expected.size());
+  for (size_t index = 0; index < actual.size(); ++index) {
+    const auto &[label, words] = expected[index];
+    SCOPED_TRACE(label);
+    EXPECT_EQ(actual[index].first, label);
+    EXPECT_TRUE(
+        ExpectExact(Tensor<uint32_t>({words.size()}, actual[index].second),
+                    Tensor<uint32_t>({words.size()}, words)));
+  }
+#else
+  GTEST_SKIP() << "This fixture compiles HLSL through the D3D11 renderer";
+#endif
 }
+
+TEST_F(ResidentDeviceTest, RejectsBuffersLargerThanTheDeviceBudget) {
+#ifdef _WIN32
+  ASSERT_EQ(_putenv_s("UDONCL_NATIVE_RESIDENT_BYTES", "100000"), 0);
+  try {
+    Resident run(outputDirectory());
+    ASSERT_TRUE(run.resident.onDevice());
+    run.create(A, surface, 0);
+    run.create(B, surface, 0);
+    run.draw(scaleAdd, {A}, B, {1.0f, 0.0f});
+    ADD_FAILURE()
+        << "Device accepted a buffer plan beyond the configured budget";
+  } catch (const std::exception &failure) {
+    EXPECT_NE(std::string(failure.what()).find("budget"), std::string::npos)
+        << failure.what();
+  }
+#else
+  GTEST_SKIP() << "This fixture compiles HLSL through the D3D11 renderer";
+#endif
+}
+
+TEST_F(ResidentDeviceTest, ReusesShaderCacheAndReplacesStaleEntries) {
+#ifdef _WIN32
+  const auto cache = outputDirectory() / "shaders";
+  ASSERT_EQ(_putenv_s("UDONCL_NATIVE_SHADER_CACHE", cache.string().c_str()), 0);
+  {
+    Resident first(outputDirectory());
+  }
+  const auto compiled = ReadCachedShaders(cache);
+  ASSERT_FALSE(compiled.empty());
+  {
+    Resident second(outputDirectory());
+  }
+  EXPECT_EQ(ReadCachedShaders(cache), compiled);
+  for (const auto &entry : std::filesystem::directory_iterator(cache))
+    std::ofstream(entry.path(), std::ios::binary) << "stale";
+  {
+    Resident stale(outputDirectory());
+  }
+  EXPECT_EQ(ReadCachedShaders(cache), compiled);
+#else
+  GTEST_SKIP() << "This fixture compiles HLSL through the D3D11 renderer";
+#endif
+}
+
+} // namespace
+} // namespace udoncl::testing

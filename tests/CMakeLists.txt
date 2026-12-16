@@ -1468,17 +1468,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
       "${PROJECT_BINARY_DIR}/tests/water-md-example/unity/udoncl/water-md-unity-library/artifact")
   set_tests_properties(water-md-sample PROPERTIES TIMEOUT 300
     FIXTURES_REQUIRED water-md-example-artifact)
-  add_executable(raw-word-texel-kernel boundary/raw_word_texel.cpp)
-  target_compile_features(raw-word-texel-kernel PRIVATE cxx_std_20)
-  set_target_properties(raw-word-texel-kernel PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(raw-word-texel-kernel PRIVATE VRCNativeOpenCLRuntime)
-  add_test(NAME raw-word-texel-execution
-    COMMAND Python3::Interpreter
-      "${CMAKE_CURRENT_SOURCE_DIR}/boundary/raw_word_texel.py"
-      $<TARGET_FILE:vrccl> "${VRC_TEST_CLANG}"
-      $<TARGET_FILE:raw-word-texel-kernel>
-      "${PROJECT_BINARY_DIR}/tests/raw-word-texel")
-  set_tests_properties(raw-word-texel-execution PROPERTIES TIMEOUT 600)
   # Four-word RGBA32 signed-integer texels; the D3D11 renderer supports them.
   if(WIN32)
     add_executable(word-texel-kernel boundary/word_texel.cpp)
@@ -1492,41 +1481,6 @@ if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
         $<TARGET_FILE:word-texel-kernel>
         "${PROJECT_BINARY_DIR}/tests/word-texel")
     set_tests_properties(word-texel-execution PROPERTIES TIMEOUT 1800)
-    # A user kernel whose word lanes take different branches, built as a
-    # Unity library with rgba32_float texels and checked against the CPU.
-    add_executable(word-texel-lane-merge-runner
-      boundary/word_texel_lane_merge.cpp)
-    target_compile_features(word-texel-lane-merge-runner PRIVATE cxx_std_20)
-    set_target_properties(word-texel-lane-merge-runner PROPERTIES
-      CXX_EXTENSIONS OFF)
-    target_link_libraries(word-texel-lane-merge-runner PRIVATE
-      VRCNativeOpenCLRuntime)
-    add_test(NAME word-texel-lane-merge-execution
-      COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/boundary/word_texel_lane_merge.py"
-        --cmake "${CMAKE_COMMAND}"
-        --generator "${CMAKE_GENERATOR}"
-        --make-program "${CMAKE_MAKE_PROGRAM}"
-        --compiler $<TARGET_FILE:vrccl>
-        --clang "${VRC_TEST_CLANG}"
-        --llvm-link "${VRC_TEST_LLVM_LINK}"
-        --runner $<TARGET_FILE:word-texel-lane-merge-runner>
-        --output "${PROJECT_BINARY_DIR}/tests/word-texel-lane-merge")
-    set_tests_properties(word-texel-lane-merge-execution PROPERTIES
-      TIMEOUT 600)
-  endif()
-  if(WIN32)
-    # Hand-written HLSL kernels: the D3D11 renderer compiles them directly.
-    add_executable(native-resident-memory boundary/native_resident_memory.cpp)
-    target_compile_features(native-resident-memory PRIVATE cxx_std_20)
-    set_target_properties(native-resident-memory PROPERTIES
-      CXX_EXTENSIONS OFF)
-    target_link_libraries(native-resident-memory PRIVATE
-      VRCNativeOpenCLRuntime)
-    add_test(NAME native-resident-memory
-      COMMAND $<TARGET_FILE:native-resident-memory>
-        "${PROJECT_BINARY_DIR}/tests/native-resident-memory")
-    set_tests_properties(native-resident-memory PROPERTIES TIMEOUT 300)
   endif()
   # Native Stable Diffusion example commands and the focused LFM2 oracle
   # consume this trace renderer. Ordinary ONNX cases use Native AOT in

@@ -109,8 +109,8 @@ stay in the investigation section.
   the truncation is exact for every word. It needs two float-to-integer
   conversions per Load instead of four rounds and four conversions; type
   conversions run at a fraction of the FMA rate on current GPUs and bounded
-  the Q4 MatMulNBits Load loops. `raw-word-texel-execution` checks every byte
-  value in every position, NaN payloads and denormals on the native renderer.
+  the Q4 MatMulNBits Load loops. The `DeviceWordTest.*InByteTexels` cases
+  check every byte value in every position, NaN payloads and denormals.
 - Dynamic arena render textures and static input textures must therefore be
   linear RGBA32, point-filtered, and used without color-space conversion or
   interpolation.
@@ -121,8 +121,7 @@ stay in the investigation section.
 ### Word texels hold four words in one RGBA32 float texel
 
 - Status: exactness is confirmed on the native D3D11 WARP renderer
-  (`raw-word-texel-execution` copies every byte value in every position, NaN
-  payloads and denormals through RGBA32 float texels too); the Unity Editor
+  (`DeviceWordTest.*InFloatTexels`). The Unity Editor
   import and D3D11 runs are confirmed only by the Unity gates that exercise a
   word-texel artifact, and the VRChat client is unverified.
 - A Unity library may set `"device_texel_format": "rgba32_float"`. Every
@@ -149,7 +148,7 @@ stay in the investigation section.
   differs while any lane is active with the carried values of finished lanes
   frozen. No per-lane merge rests on `all()`: D3DCompile folds
   `all((p ? 4u : 0u) >= 4u)` to `p.x`, which made a `!all(c)`-guarded else
-  region lose three lanes (`word-texel-lane-merge-execution` and
+  region lose three lanes (`DeviceWordTest.KeepsDivergentBranchesIndependentInFourWordTexels` and
   `tests/lit/HLSL/word-texel-lane-merge.mlir` cover it).
   A quotient or remainder of a lane-affine value by a run-time uniform is
   computed once when the four lanes do not straddle a multiple of the divisor;

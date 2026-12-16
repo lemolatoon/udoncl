@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 
 ONNX_CASES = {
@@ -105,6 +106,8 @@ ONNX_CASES = {
 }
 
 CORE_CASES = {
+    "DeviceWordTest.PreservesFloatBitsInByteTexels",
+    "DeviceWordTest.PreservesUintBitsInByteTexels",
     "OpenCLTest.DispatchesOneKernelFromTwoBufferSites",
     "OpenCLTest.DisposesAndRecreatesTheKernel",
     "OpenCLTest.EvaluatesEqualityLatchAcrossSeeds",
@@ -120,6 +123,15 @@ CORE_CASES = {
     "WaterMdTest.AdvancesTwelveStepsAndRecreatesTheSimulation",
     "WaterMdTest.MeasuresLiquidFractionFromThePublishedState",
     "WaterMdTest.RestoresTheTemperatureGridAfterPremelting",
+}
+
+WINDOWS_RENDERER_CASES = {
+    "DeviceWordTest.KeepsDivergentBranchesIndependentInFourWordTexels",
+    "DeviceWordTest.PreservesFloatBitsInFloatTexels",
+    "DeviceWordTest.PreservesUintBitsInFloatTexels",
+    "ResidentDeviceTest.ReadsBackCopiesPaddingAndInPlaceWrites",
+    "ResidentDeviceTest.RejectsBuffersLargerThanTheDeviceBudget",
+    "ResidentDeviceTest.ReusesShaderCacheAndReplacesStaleEntries",
 }
 
 TRITON_CASES = {
@@ -159,6 +171,8 @@ def main():
         )
     }
     required = CORE_CASES | ONNX_CASES
+    if sys.platform == "win32":
+        required |= WINDOWS_RENDERER_CASES
     if args.triton:
         required |= TRITON_CASES
     missing = required - enabled
