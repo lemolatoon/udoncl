@@ -1,4 +1,4 @@
-// RUN: vrc-opt --split-input-file --verify-diagnostics %s
+// RUN: %vrc-opt --split-input-file --verify-diagnostics %s
 module {
   func.func @bad() {
     // expected-error @below {{callee must resolve to func.func}}

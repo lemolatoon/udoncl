@@ -741,11 +741,12 @@ Neg nodes and of the re-indexing nodes Slice, Concat, Expand, Transpose and
 the metadata aliases into such kernels. The owners do not change: Add, Mul and
 the activations stay UdonATen operators executed by the UdonDNN OpTensor and
 activation contracts, and the others stay UdonONNXOperators. The synthesized
-kernel repeats their library formulas with alpha 1 and beta 0, and
-`onnx-fusion-execution` runs the kernels Host finalization produces against
-`udondnn_large_op_tensor`, `udondnn_large_activation_forward` and
-`udononnx_unary_f32` on the same renderer, with NaNs, infinities, signed
-zeros and denormals in the inputs.
+kernel repeats their library formulas with alpha 1 and beta 0. The Native
+`OnnxTest.FusionGatedProduct`, `FusionKeyExpandReshapeTransposeScale`,
+`FusionRotarySliceConcatScale`, and `FusionTrigActivationMix` cases compare
+the generated kernels against CPU ONNX Runtime, including special values.
+The `finalize-onnx-host-device-fusion.mlir` pass test checks fusion and
+padding in the finalized IR.
 
 A Softmax may be the root of such a kernel and stays the UdonDNN
 `udondnnSoftmaxForward` operator (cuDNN `CUDNN_SOFTMAX_ACCURATE`, channel
@@ -753,8 +754,8 @@ mode, alpha 1, beta 0): the kernel repeats the formula of its private
 `udondnn_arena_softmax_forward` backend in the same order and evaluates the
 fused pointwise operand where that backend loads its input. This is not a
 masked-softmax API; an additive mask is an ordinary Add read only by the
-Softmax. `onnx-fusion-execution` compares it with the Add and arena Softmax
-dispatches it replaces.
+Softmax. `OnnxTest.FusionMaskedSoftmaxSinglePass` checks the generated
+kernel against CPU ONNX Runtime.
 
 A long Softmax row runs in two passes instead (`deviceSoftmaxSchedule`,
 chosen by the split-K cost model when it saves more than a tenth): a
@@ -767,6 +768,6 @@ identical to the backend. It is still the cuDNN accurate algorithm (the
 maximum is subtracted before every exponential), and the cuDNN contract
 fixes no summation order. A Softmax outside every group with such a
 schedule runs the same two kernels with its input as the only leaf.
-`onnx-fusion-execution` checks a 32 x 512 masked Softmax against the arena
-backend within 4e-6 relative (NaN exactly where the backend has NaN) and for
-determinism.
+`OnnxTest.FusionMaskedSoftmaxTwoPasses` compares the 32 × 512 masked Softmax
+with CPU ONNX Runtime and checks that the Native sync and async results are
+bit-identical for the same inputs.

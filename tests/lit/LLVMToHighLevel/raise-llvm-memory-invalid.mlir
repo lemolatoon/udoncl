@@ -1,4 +1,4 @@
-// RUN: vrc-opt --vrc-raise-llvm-memory --split-input-file --verify-diagnostics %s
+// RUN: %vrc-opt --vrc-raise-llvm-memory --split-input-file --verify-diagnostics %s
 module {
   llvm.func @dynamic(%count: i32) {
     // expected-error @below {{allocation count must be a positive static constant}}

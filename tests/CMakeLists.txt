@@ -660,19 +660,11 @@ add_test(NAME llvm-high-level-recovery
     "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/recovery"
 )
-add_test(NAME llvm-recovery-diagnostics
-  COMMAND vrc-opt --vrc-raise-llvm-to-scalar --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/recovery/invalid.mlir"
-)
 add_test(NAME llvm-memory-recovery
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/recovery/memory.py"
     $<TARGET_FILE:vrc-translate> $<TARGET_FILE:vrc-opt>
     "${VRC_TEST_MLIR_OPT}" "${VRC_TEST_MLIR_TRANSLATE}" "${VRC_TEST_CLANG}"
     "${PROJECT_BINARY_DIR}/tests/memory"
-)
-add_test(NAME llvm-memory-diagnostics
-  COMMAND vrc-opt --vrc-raise-llvm-memory --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/recovery/memory-invalid.mlir"
 )
 # One recovered LLVM fixture each, run natively against its original.
 foreach(fixture IN ITEMS byte-offset-table two-dimensional-table
@@ -690,10 +682,6 @@ add_test(NAME host-runtime-lowering
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/host_runtime.py"
     $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
     "${PROJECT_BINARY_DIR}/tests/host-runtime"
-)
-add_test(NAME host-device-boundary-diagnostics
-  COMMAND vrc-opt --split-input-file --verify-diagnostics
-    "${CMAKE_CURRENT_SOURCE_DIR}/boundary/invalid.mlir"
 )
 add_test(NAME c-boundary-example
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/boundary/c_example.py"

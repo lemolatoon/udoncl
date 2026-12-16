@@ -1,4 +1,4 @@
-// RUN: vrc-opt --vrc-raise-llvm-to-scalar --split-input-file --verify-diagnostics %s
+// RUN: %vrc-opt --vrc-raise-llvm-to-scalar --split-input-file --verify-diagnostics %s
 module {
   // expected-error @below {{cannot raise llvm.func: pointer/aggregate ABI requires memory/provenance recovery}}
   llvm.func @pointer(%p: !llvm.ptr) {
