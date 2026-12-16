@@ -123,6 +123,21 @@ and `hidden_states` float32 `2 x 77 x 768`.
 
 ## Native runs
 
+The optional `SdVaeTest.DecodesTheFullPinnedImage` Native test runs the
+original VAE C Host and decodes the fixed 64×64 latent. It compares all
+512×512 image channels with CPU ONNX Runtime and checks that the synchronous
+and asynchronous outputs are bitwise identical. With
+`UDONCL_ENABLE_NATIVE_ONNX_TESTS=ON`, these commands run the test on the Windows
+hardware adapter.
+
+```powershell
+python scripts/fetch_sd15_vae.py
+cmake --build build/udoncl --target native-onnx-test
+$env:UDONCL_RUN_SD_VAE_NATIVE = '1'
+$env:UDONCL_NATIVE_D3D11_DEVICE = 'hardware'
+ctest --test-dir build/udoncl --output-on-failure -R SdVaeTest.DecodesTheFullPinnedImage
+```
+
 `run_native.py` compiles a generated or exported model with the tools of a
 build tree and runs it once natively against a NumPy reference (for
 example ONNX Runtime's output):

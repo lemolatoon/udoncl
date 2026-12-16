@@ -1,7 +1,7 @@
 include("${PROJECT_SOURCE_DIR}/cmake/UdonCLTestOnnxRuntime.cmake")
 
 add_executable(native-onnx-test OnnxTest.cpp OnnxReference.cpp OnnxDeviceTest.cpp
-  OnnxLinkedSessionsTest.cpp CartPoleTest.cpp)
+  OnnxLinkedSessionsTest.cpp CartPoleTest.cpp SdVaeTest.cpp)
 target_compile_features(native-onnx-test PRIVATE cxx_std_20)
 target_link_libraries(native-onnx-test PRIVATE udoncl-device-test-support
   GTest::gtest_main UdonCLTest::ONNXRuntime LLVMSupport)
@@ -20,3 +20,5 @@ set_tests_properties(OnnxTest.ResizeNearestMaximumDeviceBuffer PROPERTIES
   RUN_SERIAL TRUE)
 set_tests_properties(CartPoleTest.MatchesTrainedPolicy PROPERTIES
   FIXTURES_REQUIRED cartpole-policy TIMEOUT 900)
+set_tests_properties(SdVaeTest.DecodesTheFullPinnedImage PROPERTIES
+  SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]" RUN_SERIAL TRUE TIMEOUT 3600)
