@@ -753,24 +753,16 @@ add_test(NAME unity-device-kernel-derivation
     "${PROJECT_BINARY_DIR}/tests/unity-device-kernel-derivation"
 )
 if(TARGET VRCTritonToGather)
-  set(triton_output_renderer)
-  if(VRC_ENABLE_NATIVE_FRAGMENT_TESTS)
-    add_executable(triton-output-runner triton/multi_output_runner.cpp)
-    target_compile_features(triton-output-runner PRIVATE cxx_std_20)
-    set_target_properties(triton-output-runner PROPERTIES CXX_EXTENSIONS OFF)
-    target_link_libraries(triton-output-runner PRIVATE VRCNativeOpenCLRuntime)
-    set(triton_output_renderer $<TARGET_FILE:triton-output-runner>)
-  endif()
   add_test(NAME triton-multi-output
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/multi_output.py"
       $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
       "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
-      "${PROJECT_BINARY_DIR}/tests/triton-multi-output" ${triton_output_renderer})
+      "${PROJECT_BINARY_DIR}/tests/triton-multi-output")
   add_test(NAME triton-in-place
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/in_place.py"
       $<TARGET_FILE:vrc-opt> $<TARGET_FILE:vrccl>
       "${VRC_TEST_CLANG}" "${VRC_TEST_LLVM_LINK}"
-      "${PROJECT_BINARY_DIR}/tests/triton-in-place" ${triton_output_renderer})
+      "${PROJECT_BINARY_DIR}/tests/triton-in-place")
   set(triton_reduction_sdk)
   if(CMAKE_GENERATOR MATCHES "^Ninja")
     list(APPEND triton_reduction_sdk "${CMAKE_MAKE_PROGRAM}"
@@ -780,7 +772,6 @@ if(TARGET VRCTritonToGather)
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/triton/long_row_sum_launch.py"
       $<TARGET_FILE:vrccl> $<TARGET_FILE:vrc-opt>
       "${PROJECT_BINARY_DIR}/tests/triton-long-row-sum-launch" ${triton_reduction_sdk})
-  unset(triton_output_renderer)
 endif()
 add_test(NAME opencl-user-kernel-declarations
   COMMAND Python3::Interpreter

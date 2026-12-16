@@ -44,6 +44,9 @@ protected:
                     const std::vector<std::string> &arguments,
                     unsigned timeoutSeconds = 180,
                     const std::vector<std::string> &environment = {});
+  ProcessResult
+  PrepareNativeShaders(const std::filesystem::path &artifactDirectory);
+  static std::filesystem::path SoftwareVulkanIcd();
   ProcessResult LinkNativeHost(const std::filesystem::path &artifactDirectory,
                                const std::filesystem::path &mainSource,
                                const std::filesystem::path &executable,

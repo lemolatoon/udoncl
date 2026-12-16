@@ -1,8 +1,13 @@
 #include "ModelDeviceTest.h"
 #include "Tensor.h"
+#include "VRC/Testing/NativeOpenCL/Runtime.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <sstream>
@@ -50,6 +55,105 @@ std::string CommaSeparated(const std::vector<int> &items) {
 
 class TritonTest : public ModelDeviceTest {
 protected:
+  void DualOutput() {
+    constexpr int lanes = 16;
+    const auto output = outputDirectory();
+    const auto source = output / "source.f32";
+    const auto reference = output / "reference.f32";
+    std::vector<float> values(lanes);
+    for (float &value : values)
+      value = static_cast<float>(int(random()() % 513) - 256) / 16.0f;
+    Tensor<float>({lanes}, std::move(values)).Write(source);
+    const auto script =
+        sourceDirectory() / "tests/native/triton/dual_output_reference.py";
+    const auto result = RunTriton(
+        {PythonPath(script), PythonPath(source), PythonPath(reference)}, true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    TritonKernel kernel{"../../triton/dual_output_kernel.py",
+                        "dual_output",
+                        "*fp32,*fp32,*fp32,16",
+                        "1,1,1",
+                        "16,16,16",
+                        {"-DUDONCL_TEST_DUAL_OUTPUT"}};
+    kernel.numWarps = 1;
+    RunAgainstReference(kernel, 1, {2, lanes}, {source});
+  }
+
+  void InPlace() {
+    constexpr size_t updatedWords = 16, totalWords = 20;
+    const auto directory = outputDirectory();
+    const auto source = directory / "source.f32";
+    const auto reference = directory / "reference.f32";
+    std::vector<float> values(totalWords);
+    for (float &value : values)
+      value = static_cast<float>(int(random()() % 513) - 256) / 16.0f;
+    Tensor<float>({totalWords}, values).Write(source);
+    const auto script =
+        sourceDirectory() / "tests/native/triton/in_place_reference.py";
+    auto result = RunTriton(
+        {PythonPath(script), PythonPath(source), PythonPath(reference)}, true);
+    ASSERT_EQ(result.exitCode, 0) << result;
+
+    TritonKernel kernel{"../../triton/in_place_kernel.py",
+                        "increment",
+                        "*fp32,16",
+                        "1,1,1",
+                        "16",
+                        {}};
+    kernel.numWarps = 1;
+    const auto device = directory / "device.mlir";
+    std::filesystem::path metadata;
+    ASSERT_NO_FATAL_FAILURE(CompileDevice(kernel, device, {}, metadata));
+    const auto config = directory / "device.json";
+    std::ofstream(config) << R"({
+  "schema_version": 1, "profile": "gather-f32", "kernel": "increment",
+  "kernel_id": 1, "words": 16, "global_size": [16, 1, 1],
+  "local_size": [1, 1, 1], "global_offset": [0, 0, 0], "input_words": [16]
+})";
+    const auto artifact = directory / "device-artifact";
+    result = Run(compiler(),
+                 {"--emit-native-device-bundle", config.string(),
+                  "--device-mlir", device.string(), "-o", artifact.string()});
+    ASSERT_EQ(result.exitCode, 0) << result;
+    result = PrepareNativeShaders(artifact);
+    ASSERT_EQ(result.exitCode, 0) << result;
+    auto fragment = artifact / "kernels/kernel_1.hlsl";
+    std::string vertex;
+#ifndef _WIN32
+    fragment.replace_extension(".spv");
+    vertex = (artifact / "fullscreen.spv").string();
+    if (const auto icd = SoftwareVulkanIcd(); !icd.empty()) {
+      ASSERT_EQ(setenv("VK_DRIVER_FILES", icd.c_str(), 0), 0);
+      ASSERT_EQ(setenv("VK_ICD_FILENAMES", icd.c_str(), 0), 0);
+    }
+#endif
+
+    // Native Host lowering does not accept an in-place dispatch yet. Run the
+    // verified physical kernel and its copy-back on the Device, leaving the
+    // public launcher and Unity artifact contracts to their SDK tests.
+    constexpr uint32_t sourceHandle = 1, scratchHandle = 2;
+    std::array<uint32_t, totalWords> raw;
+    std::array<uint32_t, updatedWords> scratch{};
+    std::memcpy(raw.data(), values.data(), raw.size() * sizeof(uint32_t));
+    native_opencl::ResidentMemory memory;
+    memory.track(sourceHandle, raw.data(), raw.size());
+    memory.track(scratchHandle, scratch.data(), scratch.size());
+    native_opencl::GatherBinding binding{
+        1, updatedWords, 0, "increment", fragment.string(), updatedWords, 1, 1};
+    binding.inputWidths = {totalWords};
+    binding.inputWords = {updatedWords};
+    native_opencl::Session session("", {binding}, vertex, &memory);
+    for (int launch = 0; launch < 2; ++launch) {
+      session.drawResident(1, &sourceHandle, 1, scratchHandle, nullptr, 0);
+      memory.copy(scratchHandle, sourceHandle, 0, 0, updatedWords);
+    }
+    memory.hostRead(sourceHandle);
+    std::memcpy(values.data(), raw.data(), raw.size() * sizeof(uint32_t));
+    const auto expected = Tensor<float>::Read(reference, {totalWords});
+    EXPECT_TRUE(ExpectBitwiseEqual(
+        Tensor<float>({totalWords}, std::move(values)), expected));
+  }
+
   void Lfm2ArgMax(std::initializer_list<size_t> winners, int32_t winner,
                   bool paddedOutput = false) {
     constexpr size_t vocabulary = 64400;
@@ -389,10 +493,10 @@ protected:
   }
 
 private:
-  void RunKernel(const TritonKernel &kernel, int count, size_t outputWords,
-                 const std::vector<std::filesystem::path> &inputs,
-                 std::filesystem::path ttir = {},
-                 std::filesystem::path metadata = {}) {
+  void CompileDevice(const TritonKernel &kernel,
+                     const std::filesystem::path &device,
+                     std::filesystem::path ttir,
+                     std::filesystem::path &metadata) {
     const auto fixture = sourceDirectory() / "tests/native/triton";
     const auto output = outputDirectory();
     if (ttir.empty()) {
@@ -409,7 +513,6 @@ private:
       ASSERT_EQ(result.exitCode, 0) << result;
     }
 
-    const auto device = output / "device.mlir";
     auto result =
         Run(optimizer(),
             {ttir.string(),
@@ -418,11 +521,21 @@ private:
                  kernel.loweringOptions,
              "-o", device.string()});
     ASSERT_EQ(result.exitCode, 0) << result;
+  }
 
+  void RunKernel(const TritonKernel &kernel, int count, size_t outputWords,
+                 const std::vector<std::filesystem::path> &inputs,
+                 std::filesystem::path ttir = {},
+                 std::filesystem::path metadata = {}) {
+    const auto fixture = sourceDirectory() / "tests/native/triton";
+    const auto output = outputDirectory();
+    const auto device = output / "device.mlir";
+    ASSERT_NO_FATAL_FAILURE(
+        CompileDevice(kernel, device, std::move(ttir), metadata));
     const auto launcher = output / "launcher.mlir";
-    result = Run(compiler(), {"--emit-user-kernel-launcher", metadata.string(),
-                              "--user-device-mlir", device.string(), "-o",
-                              launcher.string()});
+    auto result = Run(compiler(), {"--emit-user-kernel-launcher",
+                                   metadata.string(), "--user-device-mlir",
+                                   device.string(), "-o", launcher.string()});
     ASSERT_EQ(result.exitCode, 0) << result;
 
     const auto host = output / "host.bc";
@@ -542,6 +655,10 @@ TEST_F(TritonTest, MaskedAddPartialSecondProgram) { MaskedAdd(259); }
 TEST_F(TritonTest, MaskedAddFullGrid) { MaskedAdd(512); }
 
 TEST_F(TritonTest, GuardedIndirectGather) { GuardedGather(); }
+
+TEST_F(TritonTest, DualOutputMatchesInterpreter) { DualOutput(); }
+
+TEST_F(TritonTest, InPlaceUpdatesAndPreservesTail) { InPlace(); }
 
 TEST_F(TritonTest, RowSumEmpty) { RowSum(0); }
 

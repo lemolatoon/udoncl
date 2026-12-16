@@ -39,15 +39,15 @@ def main():
     if not tools:
         return
 
-    compiler, clang, llvm_link, output, *renderer = tools
+    compiler, clang, llvm_link, output = tools
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         check_host_launches(device, directory, compiler, clang, llvm_link,
-                            Path(scratch), renderer)
+                            Path(scratch))
 
 
-def check_host_launches(device, directory, compiler, clang, llvm_link, output, renderer):
+def check_host_launches(device, directory, compiler, clang, llvm_link, output):
     root = directory.parents[1]
     kernel = output / "dual_output.mlir"
     kernel.write_text(device, encoding="utf-8")
@@ -130,17 +130,6 @@ def check_host_launches(device, directory, compiler, clang, llvm_link, output, r
         body = async_host[enqueue.end():async_host.index("\n  }", enqueue.end())]
         assert body.count("vrc.cooperative_checkpoint") == 1
         assert body.index("vrc.cooperative_checkpoint") < body.index("vrc.dispatch ")
-        if renderer:
-            vertex = output / "fullscreen.hlsl"
-            vertex.write_text(
-                "float4 vert(uint id : SV_VertexID) : SV_Position "
-                "{ return float4(id == 2 ? 3.0 : -1.0, "
-                "id == 1 ? 3.0 : -1.0, 0, 1); }\n",
-                encoding="utf-8",
-            )
-            fragments = [bundle / f"kernels/kernel_{kernel['id']}.hlsl"
-                         for kernel in device_kernels]
-            print(run(*renderer, *fragments, vertex), end="")
 
 
 if __name__ == "__main__":

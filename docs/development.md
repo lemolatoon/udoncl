@@ -342,6 +342,10 @@ D3D11 WARP on Windows and Vulkan lavapipe on Linux. C++ ONNX Runtime and the CPU
 Triton interpreter supply the expected values. Artifacts, tensors and process
 logs stay under `build/udoncl/test-output` for each case.
 
+The Triton in-place case executes the generated shader and resident
+copy-back directly. The Native Host currently rejects in-place dispatches.
+The SDK test continues to check the public launcher and Unity artifact.
+
 Run the OpenCL Native cases with `ctest --preset udoncl -R '^OpenCLTest[.]'`.
 The [test architecture decision](adr/0006-separate-pass-native-device-and-unity-host-tests.md)
 describes MLIR pass tests, Native Device tests, Unity Host tests, and the

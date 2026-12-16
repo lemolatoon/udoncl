@@ -56,6 +56,11 @@ def main():
         required.update(PYTHON_TESTS)
     if args.native_fragment:
         required.update(FRAGMENT_TESTS)
+    if args.native_fragment and args.python_frontend:
+        required.update({
+            "TritonTest.DualOutputMatchesInterpreter",
+            "TritonTest.InPlaceUpdatesAndPreservesTail",
+        })
     missing = required - enabled
     if missing:
         raise SystemExit("Missing or disabled Triton CTests: " + ", ".join(sorted(missing)))

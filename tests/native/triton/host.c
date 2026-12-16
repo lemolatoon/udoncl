@@ -22,6 +22,11 @@ extern cl_int guarded_indirect_gather_launch(cl_program program,
 #define X_WORDS 16
 #define Y_WORDS 32
 #define OUTPUT_WORDS 32
+#elif defined(UDONCL_TEST_DUAL_OUTPUT)
+extern cl_int dual_output_launch(cl_program program, cl_command_queue queue,
+                                 cl_mem x, cl_mem plus, cl_mem twice);
+#define X_WORDS 16
+#define OUTPUT_WORDS 32
 #elif defined(UDONCL_TEST_ROW_SUM)
 extern cl_int row_sum_kernel_launch(cl_program program, cl_command_queue queue,
                                     cl_mem x, cl_mem output, cl_int count);
@@ -75,6 +80,9 @@ static cl_context context;
 static cl_command_queue queue;
 static cl_program program;
 static cl_mem x, output;
+#ifdef UDONCL_TEST_DUAL_OUTPUT
+static cl_mem twice;
+#endif
 
 UDONCL_EXPORT cl_int fixture_set_input(cl_int port, cl_int index,
                                        uint32_t word) {
@@ -131,6 +139,12 @@ static cl_int release(cl_int status) {
     clReleaseMemObject(output);
     output = 0;
   }
+#ifdef UDONCL_TEST_DUAL_OUTPUT
+  if (twice) {
+    clReleaseMemObject(twice);
+    twice = 0;
+  }
+#endif
 #ifdef Y_WORDS
   if (y) {
     clReleaseMemObject(y);
@@ -198,8 +212,17 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   if (status != CL_SUCCESS)
     return release(status);
 #endif
+#ifdef UDONCL_TEST_DUAL_OUTPUT
+  output = clCreateBuffer(context, CL_MEM_WRITE_ONLY, sizeof(output_words) / 2,
+                          0, &status);
+  if (status != CL_SUCCESS)
+    return release(status);
+  twice = clCreateBuffer(context, CL_MEM_WRITE_ONLY, sizeof(output_words) / 2,
+                         0, &status);
+#else
   output = clCreateBuffer(context, CL_MEM_READ_WRITE, sizeof(output_words), 0,
                           &status);
+#endif
   if (status != CL_SUCCESS)
     return release(status);
 
@@ -236,6 +259,8 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
   status = lfm2_argmax_triton_launch(program, queue, x, output);
 #elif defined(UDONCL_TEST_GUARDED_INDIRECT)
   status = guarded_indirect_gather_launch(program, queue, x, y, output);
+#elif defined(UDONCL_TEST_DUAL_OUTPUT)
+  status = dual_output_launch(program, queue, x, output, twice);
 #elif defined(UDONCL_TEST_ROW_SUM)
   status = row_sum_kernel_launch(program, queue, x, output, count);
 #elif defined(UDONCL_TEST_ROW_SQUARE_SUM)
@@ -255,7 +280,17 @@ UDONCL_EXPORT cl_int fixture_run(cl_int count) {
 #endif
   if (status != CL_SUCCESS)
     return release(status);
+#ifdef UDONCL_TEST_DUAL_OUTPUT
+  status = clEnqueueReadBuffer(queue, output, CL_TRUE, 0,
+                               sizeof(output_words) / 2, output_words, 0, 0, 0);
+  if (status != CL_SUCCESS)
+    return release(status);
+  status =
+      clEnqueueReadBuffer(queue, twice, CL_TRUE, 0, sizeof(output_words) / 2,
+                          output_words + OUTPUT_WORDS / 2, 0, 0, 0);
+#else
   status = clEnqueueReadBuffer(queue, output, CL_TRUE, 0, sizeof(output_words),
                                output_words, 0, 0, 0);
+#endif
   return release(status);
 }

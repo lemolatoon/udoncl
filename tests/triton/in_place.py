@@ -40,7 +40,7 @@ def main():
 
     if not tools:
         return
-    compiler, clang, llvm_link, output, *renderer = tools
+    compiler, clang, llvm_link, output = tools
     root = directory.parents[1]
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -119,16 +119,6 @@ def main():
         assert body.index("vrc.cooperative_checkpoint") < body.index("vrc.dispatch ")
         assert body.index("vrc.dispatch ") < body.index("vrc.buffer_copy ")
         assert body.index("vrc.buffer_copy ") < body.index("call @udoncl_finish_enqueue")
-        if renderer:
-            vertex = output / "fullscreen.hlsl"
-            vertex.write_text(
-                "float4 vert(uint id : SV_VertexID) : SV_Position "
-                "{ return float4(id == 2 ? 3.0 : -1.0, "
-                "id == 1 ? 3.0 : -1.0, 0, 1); }\n",
-                encoding="utf-8",
-            )
-            fragment = bundle / f"kernels/kernel_{device['kernels'][0]['id']}.hlsl"
-            print(run(*renderer, "--in-place", fragment, vertex), end="")
 
 
 if __name__ == "__main__":

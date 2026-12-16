@@ -1,6 +1,6 @@
 add_executable(native-triton-test TritonTest.cpp)
 target_link_libraries(native-triton-test PRIVATE udoncl-device-test-support
-  GTest::gtest_main)
+  GTest::gtest_main VRCNativeOpenCLRuntime)
 vrc_configure_target(native-triton-test)
 add_dependencies(native-triton-test vrccl vrc-opt VRCNativeHostRuntime)
 target_compile_definitions(native-triton-test PRIVATE

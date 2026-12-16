@@ -134,10 +134,8 @@ ProcessResult DeviceTest::Run(const fs::path &executable,
           readLog(stderrPath), std::move(launchError)};
 }
 
-ProcessResult DeviceTest::LinkNativeHost(const fs::path &artifactDirectory,
-                                         const fs::path &mainSource,
-                                         const fs::path &executable,
-                                         bool asyncRuntime) {
+ProcessResult
+DeviceTest::PrepareNativeShaders(const fs::path &artifactDirectory) {
 #ifndef _WIN32
   const fs::path shaders = artifactDirectory / "kernels";
   if (fs::is_directory(shaders)) {
@@ -173,6 +171,16 @@ ProcessResult DeviceTest::LinkNativeHost(const fs::path &artifactDirectory,
     }
   }
 #endif
+  return {};
+}
+
+ProcessResult DeviceTest::LinkNativeHost(const fs::path &artifactDirectory,
+                                         const fs::path &mainSource,
+                                         const fs::path &executable,
+                                         bool asyncRuntime) {
+  auto shaders = PrepareNativeShaders(artifactDirectory);
+  if (shaders.exitCode)
+    return shaders;
   fs::path mainObject = executable;
   mainObject.replace_extension(".o");
   std::vector<std::string> compile = {
@@ -211,13 +219,7 @@ ProcessResult DeviceTest::LinkNativeHost(const fs::path &artifactDirectory,
   return Run(clang(), link);
 }
 
-ProcessResult DeviceTest::RunNativeHost(const fs::path &executable,
-                                        const std::vector<std::string> &args,
-                                        unsigned timeoutSeconds,
-                                        std::vector<std::string> environment) {
-  if (!std::getenv("UDONCL_NATIVE_SHADER_CACHE"))
-    environment.push_back("UDONCL_NATIVE_SHADER_CACHE=" +
-                          (outputDirectory() / "shader-cache").u8string());
+fs::path DeviceTest::SoftwareVulkanIcd() {
 #ifndef _WIN32
   if (!std::getenv("VK_DRIVER_FILES") && !std::getenv("VK_ICD_FILENAMES")) {
     const fs::path icds("/usr/share/vulkan/icd.d");
@@ -226,14 +228,26 @@ ProcessResult DeviceTest::RunNativeHost(const fs::path &executable,
         const auto name = entry.path().filename().u8string();
         if (name.rfind("lvp_icd", 0) == 0 &&
             entry.path().extension() == ".json") {
-          environment.push_back("VK_DRIVER_FILES=" + entry.path().u8string());
-          environment.push_back("VK_ICD_FILENAMES=" + entry.path().u8string());
-          break;
+          return entry.path();
         }
       }
     }
   }
 #endif
+  return {};
+}
+
+ProcessResult DeviceTest::RunNativeHost(const fs::path &executable,
+                                        const std::vector<std::string> &args,
+                                        unsigned timeoutSeconds,
+                                        std::vector<std::string> environment) {
+  if (!std::getenv("UDONCL_NATIVE_SHADER_CACHE"))
+    environment.push_back("UDONCL_NATIVE_SHADER_CACHE=" +
+                          (outputDirectory() / "shader-cache").u8string());
+  if (const auto icd = SoftwareVulkanIcd(); !icd.empty()) {
+    environment.push_back("VK_DRIVER_FILES=" + icd.u8string());
+    environment.push_back("VK_ICD_FILENAMES=" + icd.u8string());
+  }
   return Run(executable, args, timeoutSeconds, environment);
 }
 
