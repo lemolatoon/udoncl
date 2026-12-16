@@ -63,12 +63,15 @@ enum class SiteContract {
 };
 
 /// A guarded logical prefix in words. All operands name signed i32 kernel
-/// arguments. The physical draw may also zero padding on its output.
+/// arguments. Packed factors each contribute two positive unsigned dimensions
+/// encoded in the argument's low and high halfwords. The physical draw may
+/// also zero padding on its output.
 struct BufferWordLimit {
   unsigned bufferArg;
   std::vector<unsigned> factors;
   std::optional<unsigned> ceilDivisor = std::nullopt;
   std::vector<unsigned> scaleFactors = {};
+  std::vector<unsigned> packedU16Factors = {};
 };
 
 /// The Unity access contract of one UdonCL Device library kernel, which the
@@ -128,7 +131,14 @@ const std::vector<LibraryKernelContract> &libraryKernelContracts() {
        "udondnn_large_op_tensor",
        {131072, 131072, 131072},
        {},
-       std::nullopt},
+       std::nullopt,
+       SiteContract::Fixed,
+       // large_pointwise.cl derives each input index from that input's packed
+       // N/C and H/W extents. The previous value and output are linear.
+       {{0, {}, std::nullopt, {}, {5, 6}},
+        {1, {}, std::nullopt, {}, {7, 8}},
+        {2, {4}},
+        {3, {4}}}},
       // (activation, packed weights, scales, previous partials, output, m, n,
       //  k, k blocks, splits, previous partial planes): the planner and the
       // runtime accept the limits of udoncl/onnx_device_limits.h
@@ -371,9 +381,11 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
            cast<StringAttr>(kinds[index]).getValue() == kind;
   };
   auto isI32 = [&](unsigned index) { return hasKind(index, "i32"); };
-  if (!hasKind(limit.bufferArg, "buffer") || limit.factors.empty() ||
+  if (!hasKind(limit.bufferArg, "buffer") ||
+      (limit.factors.empty() && limit.packedU16Factors.empty()) ||
       !llvm::all_of(limit.factors, isI32) ||
       !llvm::all_of(limit.scaleFactors, isI32) ||
+      !llvm::all_of(limit.packedU16Factors, isI32) ||
       (limit.ceilDivisor && !isI32(*limit.ceilDivisor)))
     return dispatch.emitError(
         "Device buffer word limit ABI does not match the kernel");
@@ -403,6 +415,23 @@ LogicalResult verifyBufferWordLimit(runtime::DispatchOp dispatch,
   };
   if (failed(multiply(limit.factors, 0)))
     return failure();
+  for (unsigned index : limit.packedU16Factors) {
+    auto value = constantArgument(dispatch, index);
+    if (!value) {
+      product.reset();
+      continue;
+    }
+    uint32_t packed = static_cast<uint32_t>(*value);
+    uint64_t dimensions = uint64_t(packed & 0xffffu) * (packed >> 16);
+    if (!dimensions)
+      return dispatch.emitError(
+          "Device buffer word limit has a zero packed dimension");
+    if (product) {
+      if (*product > UINT64_MAX / dimensions)
+        return dispatch.emitError("Device buffer word limit overflows");
+      *product *= dimensions;
+    }
+  }
   if (limit.ceilDivisor) {
     auto divisor = constantArgument(dispatch, *limit.ceilDivisor);
     if (divisor && *divisor <= 0)
@@ -746,6 +775,9 @@ struct DescribeUnityDeviceKernelsPass
           if (!limit.scaleFactors.empty())
             fields.push_back(builder.getNamedAttr(
                 "scale_factors", integers(limit.scaleFactors)));
+          if (!limit.packedU16Factors.empty())
+            fields.push_back(builder.getNamedAttr(
+                "packed_u16_factors", integers(limit.packedU16Factors)));
           limits.push_back(builder.getDictionaryAttr(fields));
         }
         entry.push_back(builder.getNamedAttr("buffer_word_limits",

@@ -12,6 +12,7 @@ struct BufferWordLimit {
   std::vector<uint32_t> factors;
   std::optional<uint32_t> ceilDivisor;
   std::vector<uint32_t> scaleFactors;
+  std::vector<uint32_t> packedU16Factors = {};
 };
 
 struct KernelArgument {

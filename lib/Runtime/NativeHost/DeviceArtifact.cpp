@@ -151,7 +151,8 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
   const auto setWordLimit = [&](uint32_t index, BufferWordLimit limit) {
     require(kernel.isGather && index < kernel.args.size() &&
                 kernel.args[index].kind != KernelArgument::Scalar &&
-                !kernel.args[index].wordLimit && !limit.factors.empty(),
+                !kernel.args[index].wordLimit &&
+                (!limit.factors.empty() || !limit.packedU16Factors.empty()),
             "Invalid Native Device buffer word limit");
     kernel.args[index].wordLimit.emplace(std::move(limit));
   };
@@ -172,6 +173,9 @@ DeviceKernel readKernel(const fs::path &directory, const json::Object &value) {
       if (const auto *scale = metadata.get("scale_factors"))
         for (const auto &factor : array(scale->getAsArray()))
           limit.scaleFactors.push_back(scalarIndex(factor.getAsInteger()));
+      if (const auto *packed = metadata.get("packed_u16_factors"))
+        for (const auto &factor : array(packed->getAsArray()))
+          limit.packedU16Factors.push_back(scalarIndex(factor.getAsInteger()));
       setWordLimit(u32(metadata.getInteger("buffer_arg")), std::move(limit));
     }
   }
@@ -280,6 +284,15 @@ requiredBufferBytes(const KernelArgument &argument,
   auto words = product(limit.factors, 1);
   if (!words)
     return std::nullopt;
+  for (uint32_t index : limit.packedU16Factors) {
+    if (index >= packet.size())
+      return std::nullopt;
+    uint32_t packed = packet[index];
+    uint64_t dimensions = uint64_t(packed & 0xffffu) * (packed >> 16);
+    if (!dimensions || *words > UINT64_MAX / dimensions)
+      return std::nullopt;
+    *words *= dimensions;
+  }
   if (limit.ceilDivisor) {
     const auto divisor = signedWord(*limit.ceilDivisor);
     if (!divisor || !*divisor)
