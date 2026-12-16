@@ -468,7 +468,7 @@ namespace Lemolatoon.Udoncl.Editor.Tests
 
         private static IUdonProgram LoadProgram(string path)
         {
-            IUdonProgram program = UdonEditorManager.Instance.Assemble(File.ReadAllText(path));
+            IUdonProgram program = UdonAssemblyCompiler.Assemble(File.ReadAllText(path));
             Assert.NotNull(program, "SDK assembler rejected the lowered program.");
             return program;
         }
