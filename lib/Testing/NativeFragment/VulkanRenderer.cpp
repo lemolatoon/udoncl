@@ -1,6 +1,7 @@
 #include "Renderer.h"
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -563,8 +564,10 @@ private:
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &command;
     check(vkQueueSubmit(queue, 1, &submit, state.fence));
+    // Test runners enforce their own deadlines. Wait for the fence before
+    // reading the output, including when software rendering is slow.
     check(vkWaitForFences(state.device, 1, &state.fence, VK_TRUE,
-                          30000000000ull));
+                          std::numeric_limits<uint64_t>::max()));
     check(vkMapMemory(state.device, state.readback.memory, 0,
                       size_t(width) * height * texelBytes, 0, &mapped));
     std::vector<uint8_t> result(size_t(width) * height * texelBytes);

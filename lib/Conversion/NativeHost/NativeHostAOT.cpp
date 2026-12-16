@@ -60,10 +60,11 @@ LogicalResult wrapAsyncExports(ModuleOp module,
 
 LogicalResult splitCoroutines(llvm::Module &module) {
   llvm::PassBuilder builder;
-  llvm::ModuleAnalysisManager modules;
-  llvm::CGSCCAnalysisManager callGraph;
-  llvm::FunctionAnalysisManager functions;
+  // Keep inner analysis managers alive while outer managers destroy proxies.
   llvm::LoopAnalysisManager loops;
+  llvm::FunctionAnalysisManager functions;
+  llvm::CGSCCAnalysisManager callGraph;
+  llvm::ModuleAnalysisManager modules;
   builder.registerModuleAnalyses(modules);
   builder.registerCGSCCAnalyses(callGraph);
   builder.registerFunctionAnalyses(functions);
