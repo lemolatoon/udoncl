@@ -1,9 +1,10 @@
 # LLVM import and high-level recovery
 
 The independent `VRCLLVMToHighLevelMLIR` library owns import metadata capture
-and raising. The design remains comprehensive high-level recovery as specified
-in PLAN.md §4. This implementation supports scalar/CFG and proven fixed local memory, with explicit
-errors for unimplemented semantics; it is not the completed recovery pipeline.
+and raising. The implementation supports scalar and control-flow recovery and
+proven fixed local memory, with explicit errors for unimplemented semantics.
+See [compiler status](architecture/compiler-status.md#import-and-high-level-recovery)
+for current coverage.
 
 ## P0 OpenCL findings (Clang/LLVM/MLIR 23.1.4)
 

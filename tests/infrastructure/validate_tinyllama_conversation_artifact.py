@@ -598,9 +598,9 @@ class TinyLlamaConversationArtifactValidatorTests(unittest.TestCase):
             '" paced_frames="',
         ):
             self.assertIn(required, timing)
-        plan = (ROOT / "TINYLLAMA_AOT_CONVERSATION_PLAN.md").read_text(
+        guide = (ROOT / "docs/validation/unity-ci.md").read_text(
             encoding="utf-8")
-        self.assertIn("UDONCL_FIXTURE_TARGET_FRAME_RATE", plan)
+        self.assertIn("UDONCL_FIXTURE_TARGET_FRAME_RATE", guide)
         # The run-time frame budget of the traced binding can be overridden
         # per run; the overrides take the binding's own range and are logged.
         for required in (
@@ -621,7 +621,7 @@ class TinyLlamaConversationArtifactValidatorTests(unittest.TestCase):
         for variable in ("UDONCL_FIXTURE_FRAME_BUDGET_US",
                          "UDONCL_FIXTURE_FRAME_CONTINUATIONS",
                          "UDONCL_FIXTURE_FRAME_ADAPTIVE"):
-            self.assertIn(variable, plan)
+            self.assertIn(variable, guide)
         fixtures = {
             "conversation": (
                 'new UdonclFixtureTiming("tinyllama_conversation")',

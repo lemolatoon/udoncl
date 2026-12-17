@@ -8,10 +8,9 @@ UdonSharp bindings.
 
 The application entry is UdonSharp; C is a library. Your UdonSharpBehaviour
 calls the exported C functions through a generated binding, uploads and reads
-back Device buffers, and owns the world logic. [PLAN.md](PLAN.md) is the design
-specification. The implemented fixed AOT subsets compile Host C and OpenCL C
-into importable VRChat Worlds artifacts; the full PLAN and general OpenCL/C11
-coverage remain in progress.
+back Device buffers, and owns the world logic. The compiler supports fixed AOT
+subsets of Host C and OpenCL C. General OpenCL and C11 coverage remain in
+progress.
 
 ## Try it without building
 
@@ -1808,7 +1807,6 @@ development fixtures in `tests/infrastructure/fixtures`.
 
 ## Documentation
 
-- [PLAN.md](PLAN.md): design specification and overall roadmap.
 - [CONTEXT.md](CONTEXT.md): glossary of the project's domain language.
 - [docs/development.md](docs/development.md): developer setup, toolchain
   details, and the commit validation service.
@@ -1823,8 +1821,6 @@ development fixtures in `tests/infrastructure/fixtures`.
   C standard library (UdonLibC) and the UdonHostUtils helpers.
 - [docs/architecture/udon-vrchat-shader-constraints.md](docs/architecture/udon-vrchat-shader-constraints.md):
   confirmed U#, Udon, and VRChat shader platform constraints.
-- [docs/decisions.md](docs/decisions.md): summary of design decisions.
-- [docs/adr/](docs/adr/): architecture decision records.
 - [docs/recovery.md](docs/recovery.md): LLVM import and high-level MLIR recovery.
 - [docs/boundary.md](docs/boundary.md): the Host/Device boundary prototype.
 - [docs/validation.md](docs/validation.md): validation status, gates, and
@@ -1837,19 +1833,6 @@ development fixtures in `tests/infrastructure/fixtures`.
   redistribution notes.
 - [docs/investigations/](docs/investigations/): dated investigation notes.
 - [AGENTS.md](AGENTS.md): repository rules for contributors and agents.
-- Implementation plans:
-  [TINYLLAMA_AOT_CONVERSATION_PLAN.md](TINYLLAMA_AOT_CONVERSATION_PLAN.md)
-  (TinyLlama conversation and chat),
-  [TINYLLAMA_DEVICE_PREFILL_PLAN.md](TINYLLAMA_DEVICE_PREFILL_PLAN.md)
-  (TinyLlama Device prefill),
-  [ONNX_USHARP_BINDING_PLAN.md](ONNX_USHARP_BINDING_PLAN.md) (suspendable C
-  Host exports and U# bindings),
-  [STATIC_OPENCL_RESOURCE_PLAN.md](STATIC_OPENCL_RESOURCE_PLAN.md) (static
-  OpenCL resource specialization),
-  [DEVICE_RESOURCE_ALIAS_PLAN.md](DEVICE_RESOURCE_ALIAS_PLAN.md) (Device
-  resource aliases), and
-  [HOST_STORAGE_ALLOCATOR_PLAN.md](HOST_STORAGE_ALLOCATOR_PLAN.md) (Host
-  storage allocation).
 - [libraries/README.md](libraries/README.md): the Udon compute libraries and
   their layering.
 - [libraries/udonblas/README.md](libraries/udonblas/README.md): the UdonBLAS

@@ -108,7 +108,7 @@ TARGET_ORACLES = {
     "sd-text-encoder": "sd-text-encoder",
 }
 ORACLE_CAPACITY = 512
-# The pinned two-turn chat oracle (TINYLLAMA_AOT_CONVERSATION_PLAN.md 6.11).
+# Inputs for the pinned two-turn TinyLlama chat oracle.
 CHAT_USER = "What is your name?"
 CHAT_NEXT_USER = "Repeat your name."
 # The pinned two-turn LFM2 chat oracle (tests/unity/lfm2_chat_oracle_check.py):

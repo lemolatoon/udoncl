@@ -204,8 +204,8 @@ copy Blits, and Q4 is unchanged.
      capacity (8192x16 for 2048 outputs).
    - Restrict `argmax_finalize` to its single output fragment.
 5. **Batched prefill (M > 1 per run).** The chat prompt costs 22 full runs.
-   One run per prompt chunk amortizes the weight stream; see
-   `TINYLLAMA_DEVICE_PREFILL_PLAN.md`.
+   One run per prompt chunk amortizes the weight stream. See
+   [Prompt processing](#prompt-processing-several-positions-per-run).
 6. **Deeper Host speculation (k > 1) and multiple outstanding readbacks.**
    Not useful until both c and g are about 1 frame. The `sim4.py` predictions
    below assume L = 3 frames.

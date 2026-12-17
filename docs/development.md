@@ -321,6 +321,21 @@ ctest --preset udoncl -R "^triton-"
 The Linux and Windows CI builds both require and validate the native SDK.
 Linux CI also runs the Python frontend tests.
 
+### Test layers
+
+- **MLIR pass tests** in `tests/lit` use lit and FileCheck to check IR
+  transformations and diagnostics.
+- **Native Device tests** in `tests/native` use GoogleTest to run compiled Host
+  code and Device shaders, then compare readback against independent references.
+  OpenCL uses C++ expectations, ONNX uses ONNX Runtime on the CPU, and Triton
+  uses its Python CPU interpreter. Tests compare sync and async modes, with
+  scheduled mode available for cases that check Device work scheduling.
+- **Unity Host tests** import generated artifacts and exercise the Host and
+  Device through the SDK Udon VM. The C# tests run in the
+  [Unity Editor gate](validation/unity-ci.md).
+- **Infrastructure tests** in `tests/infrastructure` cover build, packaging,
+  ABI, SDK, validation service, and Python frontend behavior.
+
 ### Native ONNX and Triton numerical references
 
 Install the test-only ONNX Runtime CPU SDK and the Python ONNXScript fixture
@@ -359,13 +374,10 @@ copy-back directly. The Native Host currently rejects in-place dispatches.
 The SDK test continues to check the public launcher and Unity artifact.
 
 Run the OpenCL Native cases with `ctest --preset udoncl -R '^OpenCLTest[.]'`.
-The [test architecture decision](adr/0006-separate-pass-native-device-and-unity-host-tests.md)
-describes MLIR pass tests, Native Device tests, Unity Host tests, and the
-infrastructure checks that support them. The Stable Diffusion commands compile
-the example's Host C and ONNX graphs into a Native SDK artifact, link the Host
-with Clang and run the Device kernels on the hardware renderer. See the
-[Stable Diffusion example](../examples/sd/README.md) for those commands and
-the opt-in smoke test.
+The Stable Diffusion commands compile the example's Host C and ONNX graphs into
+a Native SDK artifact, link the Host with Clang and run the Device kernels on
+the hardware renderer. The [Stable Diffusion example](../examples/sd/README.md)
+documents those commands and the opt-in smoke test.
 
 ## Commit validation service
 

@@ -65,3 +65,17 @@ result JSON, console JSON, Unity/MCP logs, fresh UdonAsm MLIR, and `scalar.uasm`
 It then runs the repository formatter, re-stages only paths that were staged at
 startup, and checks formatting and staged Git whitespace. A successful complete
 run ends with `precommit=passed`.
+
+## Fixture timing overrides
+
+Set `UDONCL_FIXTURE_TARGET_FRAME_RATE` to a positive frame rate, such as `90`,
+to pace a focused TinyLlama fixture run. With the variable unset, the fixture
+runs unpaced. It restores the Editor's original frame rate and vSync settings
+after the measured interval.
+
+Set `UDONCL_FIXTURE_FRAME_BUDGET_US` or `UDONCL_FIXTURE_FRAME_CONTINUATIONS`
+to a value from 0 through 1,000,000 to override the binding's frame budget or
+continuation limit. Set `UDONCL_FIXTURE_FRAME_ADAPTIVE` to `0` or `1` to disable
+or enable adaptive budgeting. Unset overrides use the artifact's manifest
+defaults. Invalid budget overrides fail the fixture. The fixture logs the
+effective budget so runs of the same artifact can be compared.

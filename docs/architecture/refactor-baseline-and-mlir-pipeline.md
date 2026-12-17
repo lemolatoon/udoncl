@@ -3,8 +3,8 @@
 Date: 2026-11-17
 
 This document records the repository at the November 2026 refactor baseline.
-For the current test layers and layout, see
-[ADR 0006](../adr/0006-separate-pass-native-device-and-unity-host-tests.md).
+For the current test layers and layout, see the
+[developer guide](../development.md#test-layers).
 
 ## Executive summary
 

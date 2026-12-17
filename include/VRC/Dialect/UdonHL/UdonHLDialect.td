@@ -6,6 +6,6 @@ def UdonHL_Dialect : Dialect {
   let useDefaultAttributePrinterParser = 1;
   let useDefaultTypePrinterParser = 1;
   let cppNamespace = "::vrc::udonhl";
-  let summary = "UdonHL dialect; see PLAN.md for the full contract";
+  let summary = "Host memory and calls for Udon lowering";
 }
 #endif

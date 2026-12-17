@@ -6,6 +6,6 @@ def VRCGPU_Dialect : Dialect {
   let useDefaultAttributePrinterParser = 1;
   let useDefaultTypePrinterParser = 1;
   let cppNamespace = "::vrc::vrcgpu";
-  let summary = "VRCGPU dialect; see PLAN.md for the full contract";
+  let summary = "Fragment shader resources and passes";
 }
 #endif

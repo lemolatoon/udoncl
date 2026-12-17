@@ -66,4 +66,4 @@ The compiler install includes `share/licenses/UdonCL/Triton.LICENSE` when enable
 To export TTIR from Python on Linux or WSL, see [Triton Python to TTIR](../scripts/triton/README.md).
 
 The repository's own distribution license has not been selected. This file does
-not relicense PLAN.md or claim rights to redistribute the Unity/VRChat SDK.
+not claim rights to redistribute the Unity/VRChat SDK.
